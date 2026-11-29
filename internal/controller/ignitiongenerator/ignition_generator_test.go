@@ -573,6 +573,7 @@ var _ = Describe("buildTargetIgnition", func() {
 			unit := *dpuAgentUnit.Contents
 			Expect(strings.Count(unit, "--bootstrap-kubeconfig=/var/lib/dpf/dpuagent/bootstrap-kubeconfig")).To(Equal(1))
 			Expect(strings.Contains(unit, "--zero-trust-mode")).To(Equal(zeroTrust))
+			Expect(strings.Contains(unit, "--skip-vf-mac")).To(Equal(zeroTrust))
 			Expect(unit).NotTo(ContainSubstring("{{"))
 		},
 		Entry("trusted", false),
