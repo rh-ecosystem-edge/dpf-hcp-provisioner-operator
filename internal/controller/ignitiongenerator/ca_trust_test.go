@@ -79,7 +79,7 @@ func TestCATrustBundleTemplateGate(t *testing.T) {
 				g := NewWithT(t)
 				ig := &IgnitionGenerator{}
 				live, err := ig.buildLiveIgnition(ignition.NewEmptyIgnition(testIgnitionVersion),
-					buildRealisticHCPIgnition(), &dpuprovisioningv1alpha1.DPUFlavor{}, zeroTrust, zeroTrust || includeCA, false, includeCA)
+					buildRealisticHCPIgnition(), &dpuprovisioningv1alpha1.DPUFlavor{}, zeroTrust, zeroTrust || includeCA, false, includeCA, testMachineOSURL)
 				g.Expect(err).NotTo(HaveOccurred())
 				var anchors []igntypes.File
 				for _, file := range live.Storage.Files {
@@ -111,7 +111,7 @@ func TestCATrustBundleRendering(t *testing.T) {
 				g := NewWithT(t)
 				ig := &IgnitionGenerator{}
 				live, err := ig.buildLiveIgnition(ignition.NewEmptyIgnition(testIgnitionVersion),
-					buildRealisticHCPIgnition(), &dpuprovisioningv1alpha1.DPUFlavor{}, zeroTrust, true, false, true)
+					buildRealisticHCPIgnition(), &dpuprovisioningv1alpha1.DPUFlavor{}, zeroTrust, true, false, true, testMachineOSURL)
 				g.Expect(err).NotTo(HaveOccurred())
 				var anchors []igntypes.File
 				for _, file := range live.Storage.Files {
@@ -197,7 +197,7 @@ with patch('builtins.open', side_effect=live_open), patch('os.path.exists', retu
 			g := NewWithT(t)
 			ig := &IgnitionGenerator{}
 			live, err := ig.buildLiveIgnition(ignition.NewEmptyIgnition(testIgnitionVersion),
-				buildRealisticHCPIgnition(), &dpuprovisioningv1alpha1.DPUFlavor{}, false, true, false, true)
+				buildRealisticHCPIgnition(), &dpuprovisioningv1alpha1.DPUFlavor{}, false, true, false, true, testMachineOSURL)
 			g.Expect(err).NotTo(HaveOccurred())
 			var updater igntypes.File
 			for _, file := range live.Storage.Files {
@@ -266,7 +266,7 @@ func TestCAHandoffPreservesInstallerCommands(t *testing.T) {
 	for _, zeroTrust := range []bool{false, true} {
 		ig := &IgnitionGenerator{}
 		live, err := ig.buildLiveIgnition(ignition.NewEmptyIgnition(testIgnitionVersion),
-			buildRealisticHCPIgnition(), &dpuprovisioningv1alpha1.DPUFlavor{}, zeroTrust, true, false, true)
+			buildRealisticHCPIgnition(), &dpuprovisioningv1alpha1.DPUFlavor{}, zeroTrust, true, false, true, testMachineOSURL)
 		NewWithT(t).Expect(err).NotTo(HaveOccurred())
 		targetIgn := ignition.NewEmptyIgnition(testIgnitionVersion)
 		NewWithT(t).Expect(content.AddContent(targetIgn, target.NewProvider(zeroTrust))).To(Succeed())
