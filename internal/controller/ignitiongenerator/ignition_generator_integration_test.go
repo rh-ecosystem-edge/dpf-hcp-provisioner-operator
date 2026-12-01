@@ -254,9 +254,8 @@ var _ = Describe("generateIgnition integration", func() {
 					ControlPlaneMTU: &mtu,
 				},
 			},
-			// DPF newer than 26.4: bootstrap kubeconfig in host-trusted mode too.
 			Status: operatorv1alpha1.DPFOperatorConfigStatus{
-				Version: ptr.To("v26.5.1"),
+				Version: ptr.To("v26.11.0"),
 			},
 		}
 
@@ -264,73 +263,53 @@ var _ = Describe("generateIgnition integration", func() {
 		return cr, objects
 	}
 
-	DescribeTable("should gate the CA template on the running DPF version",
-		func(version *string, wantCA bool) {
-			server, caCert := startIgnitionServer(buildRealisticHCPIgnition())
-			defer server.Close()
-			for _, mode := range []operatorv1alpha1.DeploymentMode{
-				operatorv1alpha1.DeploymentModeHostTrusted, operatorv1alpha1.DeploymentModeZeroTrust,
-			} {
-				for _, redfish := range []bool{false, true} {
-					By(fmt.Sprintf("deploymentMode=%s, redfish=%t", mode, redfish))
-					cr, objects := setupClusterObjects(server, caCert)
-					cfg := objects[5].(*operatorv1alpha1.DPFOperatorConfig)
-					cfg.Status.Version = version
-					cfg.Spec.DeploymentMode = mode
-					installInterface := &operatorv1alpha1.ProvisioningInstallInterface{
-						InstallViaHostAgent: &operatorv1alpha1.InstallViaHostAgent{},
-					}
-					if redfish {
-						installInterface = &operatorv1alpha1.ProvisioningInstallInterface{
-							InstallViaRedfish: &operatorv1alpha1.InstallViaRedfish{},
-						}
-					}
-					cfg.Spec.ProvisioningController.InstallInterface = installInterface
-					// Keep existing zero-trust URL resolution outside this CA gate test.
-					cfg.Spec.ProvisioningController.Registry = &operatorv1alpha1.RegistryConfiguration{
-						LoadBalancerAddress: ptr.To("https://registry.example.com:30000"),
-					}
-					scheme := newTestScheme()
-					fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cr).WithObjects(
-						cr, objects[0].(*corev1.Secret), objects[1].(*corev1.Secret),
-						objects[2].(*hyperv1.HostedCluster), objects[3].(*dpuservicev1alpha1.DPUDeployment),
-						objects[4].(*dpuprovisioningv1alpha1.DPUFlavor), cfg,
-					).Build()
-					ig := NewIgnitionGenerator(fakeClient, scheme, recorder)
-					result, err := ig.GenerateIgnition(ctx, cr)
-					Expect(err).NotTo(HaveOccurred())
-					Expect(result.RequeueAfter).To(BeZero())
-					cm := &corev1.ConfigMap{}
-					Expect(fakeClient.Get(ctx, types.NamespacedName{
-						Name: ConfigMapName("dpucluster-1"), Namespace: "dpf-operator-system",
-					}, cm)).To(Succeed())
-					var liveIgn igntypes.Config
-					Expect(json.Unmarshal([]byte(cm.Data[configMapKeyName]), &liveIgn)).To(Succeed())
-					var anchors []igntypes.File
-					for _, file := range liveIgn.Storage.Files {
-						if file.Path == caTrustPath {
-							anchors = append(anchors, file)
-						}
-					}
-					if wantCA {
-						Expect(anchors).To(HaveLen(1))
-						Expect(anchors[0].Contents.Source).To(Equal(ptr.To("data:;base64,{{ .CATrustBundle | b64enc }}")))
-					} else {
-						Expect(anchors).To(BeEmpty())
-						Expect(cm.Data[configMapKeyName]).NotTo(ContainSubstring("{{ .CATrustBundle"))
+	It("should always include the CA template", func() {
+		server, caCert := startIgnitionServer(buildRealisticHCPIgnition())
+		defer server.Close()
+		for _, mode := range []operatorv1alpha1.DeploymentMode{
+			operatorv1alpha1.DeploymentModeHostTrusted, operatorv1alpha1.DeploymentModeZeroTrust,
+		} {
+			for _, redfish := range []bool{false, true} {
+				By(fmt.Sprintf("deploymentMode=%s, redfish=%t", mode, redfish))
+				cr, objects := setupClusterObjects(server, caCert)
+				cfg := objects[5].(*operatorv1alpha1.DPFOperatorConfig)
+				cfg.Spec.DeploymentMode = mode
+				installInterface := &operatorv1alpha1.ProvisioningInstallInterface{
+					InstallViaHostAgent: &operatorv1alpha1.InstallViaHostAgent{},
+				}
+				if redfish {
+					installInterface = &operatorv1alpha1.ProvisioningInstallInterface{
+						InstallViaRedfish: &operatorv1alpha1.InstallViaRedfish{},
 					}
 				}
+				cfg.Spec.ProvisioningController.InstallInterface = installInterface
+				scheme := newTestScheme()
+				fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cr).WithObjects(
+					cr, objects[0].(*corev1.Secret), objects[1].(*corev1.Secret),
+					objects[2].(*hyperv1.HostedCluster), objects[3].(*dpuservicev1alpha1.DPUDeployment),
+					objects[4].(*dpuprovisioningv1alpha1.DPUFlavor), cfg,
+				).Build()
+				ig := NewIgnitionGenerator(fakeClient, scheme, recorder)
+				result, err := ig.GenerateIgnition(ctx, cr)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result.RequeueAfter).To(BeZero())
+				cm := &corev1.ConfigMap{}
+				Expect(fakeClient.Get(ctx, types.NamespacedName{
+					Name: ConfigMapName("dpucluster-1"), Namespace: "dpf-operator-system",
+				}, cm)).To(Succeed())
+				var liveIgn igntypes.Config
+				Expect(json.Unmarshal([]byte(cm.Data[configMapKeyName]), &liveIgn)).To(Succeed())
+				var anchors []igntypes.File
+				for _, file := range liveIgn.Storage.Files {
+					if file.Path == caTrustPath {
+						anchors = append(anchors, file)
+					}
+				}
+				Expect(anchors).To(HaveLen(1))
+				Expect(anchors[0].Contents.Source).To(Equal(ptr.To("data:;base64,{{ .CATrustBundle | b64enc }}")))
 			}
-		},
-		Entry("missing version", (*string)(nil), false),
-		Entry("empty version", ptr.To(""), false),
-		Entry("malformed version", ptr.To("not-a-version"), false),
-		Entry("older minor", ptr.To("v26.3.9"), false),
-		Entry("26.4 patch release", ptr.To("v26.4.999"), false),
-		Entry("newer minor", ptr.To("v26.5.0"), true),
-		Entry("26.11 development build", ptr.To("v26.11.0-main.81164ef.hostname-jsonfix.2"), true),
-		Entry("newer major", ptr.To("v27.0.0"), true),
-	)
+		}
+	})
 
 	It("should run the full ignition generation pipeline end-to-end", func() {
 		hcpJSON := buildRealisticHCPIgnition()
@@ -412,8 +391,8 @@ var _ = Describe("generateIgnition integration", func() {
 		Expect(event).To(ContainSubstring("IgnitionConfigured"))
 	})
 
-	DescribeTable("should select the registry template from the configured install interface and DPF version",
-		func(provisioning *operatorv1alpha1.ProvisioningControllerConfiguration, dpfVersion string, wantTemplate, wantLegacyRegistryFile bool) {
+	DescribeTable("should select the registry template from the configured install interface",
+		func(provisioning *operatorv1alpha1.ProvisioningControllerConfiguration, wantTemplate bool) {
 			for _, deploymentMode := range []operatorv1alpha1.DeploymentMode{
 				operatorv1alpha1.DeploymentModeHostTrusted,
 				operatorv1alpha1.DeploymentModeZeroTrust,
@@ -427,11 +406,6 @@ var _ = Describe("generateIgnition integration", func() {
 				operatorConfig := objects[5].(*operatorv1alpha1.DPFOperatorConfig)
 				operatorConfig.Spec.DeploymentMode = deploymentMode
 				operatorConfig.Spec.ProvisioningController = provisioning
-				if dpfVersion != "" {
-					operatorConfig.Status.Version = ptr.To(dpfVersion)
-				} else {
-					operatorConfig.Status.Version = nil
-				}
 				scheme := newTestScheme()
 				fakeClient := fake.NewClientBuilder().
 					WithScheme(scheme).
@@ -475,67 +449,22 @@ var _ = Describe("generateIgnition integration", func() {
 				} else {
 					Expect(envSource).To(ContainSubstring("DPUMode=trusted"))
 				}
-
-				// Legacy path for DPF 26.4 and older: zero-trust embeds the
-				// resolved bfb-registry URL as a target environment file.
-				if deploymentMode == operatorv1alpha1.DeploymentModeZeroTrust && wantLegacyRegistryFile {
-					var targetFile *igntypes.File
-					for i := range liveIgn.Storage.Files {
-						if liveIgn.Storage.Files[i].Path == testTargetIgnitionPath {
-							targetFile = &liveIgn.Storage.Files[i]
-							break
-						}
-					}
-					Expect(targetFile).NotTo(BeNil())
-					compressed, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(*targetFile.Contents.Source, "data:;base64,"))
-					Expect(err).NotTo(HaveOccurred())
-					zr, err := gzip.NewReader(bytes.NewReader(compressed))
-					Expect(err).NotTo(HaveOccurred())
-					targetJSON, err := io.ReadAll(zr)
-					Expect(err).NotTo(HaveOccurred())
-					targetIgn := &igntypes.Config{}
-					Expect(json.Unmarshal(targetJSON, targetIgn)).To(Succeed())
-
-					var registryFile *igntypes.File
-					for i := range targetIgn.Storage.Files {
-						if targetIgn.Storage.Files[i].Path == "/etc/dpf/bfb-registry" {
-							registryFile = &targetIgn.Storage.Files[i]
-							break
-						}
-					}
-					Expect(registryFile).NotTo(BeNil())
-					registryB64, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(*registryFile.Contents.Source, "data:;base64,"))
-					Expect(err).NotTo(HaveOccurred())
-					registryZr, err := gzip.NewReader(bytes.NewReader(registryB64))
-					Expect(err).NotTo(HaveOccurred())
-					registryContent, err := io.ReadAll(registryZr)
-					Expect(err).NotTo(HaveOccurred())
-					Expect(string(registryContent)).To(ContainSubstring("BFBRegistryURL=http://192.168.1.1:30080"))
-				}
 			}
 		},
-		Entry("missing provisioning configuration", (*operatorv1alpha1.ProvisioningControllerConfiguration)(nil), "v26.5.1", false, false),
-		Entry("missing install interface", &operatorv1alpha1.ProvisioningControllerConfiguration{}, "v26.5.1", false, false),
+		Entry("missing provisioning configuration", (*operatorv1alpha1.ProvisioningControllerConfiguration)(nil), false),
+		Entry("missing install interface", &operatorv1alpha1.ProvisioningControllerConfiguration{}, false),
 		Entry("empty install interface", &operatorv1alpha1.ProvisioningControllerConfiguration{
 			InstallInterface: &operatorv1alpha1.ProvisioningInstallInterface{},
-		}, "v26.5.1", false, false),
+		}, false),
 		Entry("hostagent", &operatorv1alpha1.ProvisioningControllerConfiguration{
 			InstallInterface: &operatorv1alpha1.ProvisioningInstallInterface{InstallViaHostAgent: &operatorv1alpha1.InstallViaHostAgent{}},
-		}, "v26.5.1", false, false),
+		}, false),
 		Entry("legacy GNOI", &operatorv1alpha1.ProvisioningControllerConfiguration{
 			InstallInterface: &operatorv1alpha1.ProvisioningInstallInterface{InstallViaGNOI: &operatorv1alpha1.InstallViaGNOI{}},
-		}, "v26.5.1", false, false),
-		Entry("Redfish on DPF newer than 26.4", &operatorv1alpha1.ProvisioningControllerConfiguration{
+		}, false),
+		Entry("Redfish", &operatorv1alpha1.ProvisioningControllerConfiguration{
 			InstallInterface: &operatorv1alpha1.ProvisioningInstallInterface{InstallViaRedfish: &operatorv1alpha1.InstallViaRedfish{}},
-		}, "v26.5.1", true, false),
-		Entry("Redfish on DPF 26.4", &operatorv1alpha1.ProvisioningControllerConfiguration{
-			InstallInterface: &operatorv1alpha1.ProvisioningInstallInterface{InstallViaRedfish: &operatorv1alpha1.InstallViaRedfish{}},
-			Registry:         &operatorv1alpha1.RegistryConfiguration{LoadBalancerAddress: ptr.To("http://192.168.1.1:30080")},
-		}, "v26.4.1", false, true),
-		Entry("Redfish with unset DPF version", &operatorv1alpha1.ProvisioningControllerConfiguration{
-			InstallInterface: &operatorv1alpha1.ProvisioningInstallInterface{InstallViaRedfish: &operatorv1alpha1.InstallViaRedfish{}},
-			Registry:         &operatorv1alpha1.RegistryConfiguration{LoadBalancerAddress: ptr.To("http://192.168.1.1:30080")},
-		}, "", false, true),
+		}, true),
 	)
 
 	It("should produce validated ignition with MTU=1500 (no NM connections)", func() {
@@ -896,7 +825,7 @@ var _ = Describe("generateIgnition integration", func() {
 			filePaths[f.Path] = true
 		}
 		Expect(filePaths).To(HaveKey(testTargetIgnitionPath), "should embed target ignition")
-		Expect(filePaths).To(HaveKey(caTrustPath), "DPF newer than 26.4 should include the CA anchor")
+		Expect(filePaths).To(HaveKey(caTrustPath), "CA anchor should always be included")
 		for _, file := range liveIgn.Storage.Files {
 			if file.Path == caTrustPath {
 				Expect(file.Contents.Source).To(Equal(ptr.To("data:;base64," + base64.StdEncoding.EncodeToString(caCert))))
@@ -913,7 +842,7 @@ var _ = Describe("generateIgnition integration", func() {
 			}
 		}
 
-		// DPF 26.5 (> 26.4) loads the DPUFlavor from the Kubernetes API, so
+		// DPF loads the DPUFlavor from the Kubernetes API, so
 		// dpu-agent must not be started with the deprecated --dpuflavor flag.
 		var targetFile *igntypes.File
 		for i := range liveIgn.Storage.Files {

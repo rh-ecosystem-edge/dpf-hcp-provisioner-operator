@@ -72,31 +72,25 @@ func testCAPEM(t *testing.T) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}))
 }
 
-func TestCATrustBundleTemplateGate(t *testing.T) {
+func TestCATrustBundleAlwaysPresent(t *testing.T) {
 	for _, zeroTrust := range []bool{false, true} {
-		for _, includeCA := range []bool{false, true} {
-			t.Run(fmt.Sprintf("zero-trust=%t/include-ca=%t", zeroTrust, includeCA), func(t *testing.T) {
-				g := NewWithT(t)
-				ig := &IgnitionGenerator{}
-				live, err := ig.buildLiveIgnition(ignition.NewEmptyIgnition(testIgnitionVersion),
-					buildRealisticHCPIgnition(), &dpuprovisioningv1alpha1.DPUFlavor{}, zeroTrust, zeroTrust || includeCA, false, includeCA)
-				g.Expect(err).NotTo(HaveOccurred())
-				var anchors []igntypes.File
-				for _, file := range live.Storage.Files {
-					if file.Path == caTrustPath {
-						anchors = append(anchors, file)
-					}
+		t.Run(fmt.Sprintf("zero-trust=%t", zeroTrust), func(t *testing.T) {
+			g := NewWithT(t)
+			ig := &IgnitionGenerator{}
+			live, err := ig.buildLiveIgnition(ignition.NewEmptyIgnition(testIgnitionVersion),
+				buildRealisticHCPIgnition(), &dpuprovisioningv1alpha1.DPUFlavor{}, zeroTrust, false)
+			g.Expect(err).NotTo(HaveOccurred())
+			var anchors []igntypes.File
+			for _, file := range live.Storage.Files {
+				if file.Path == caTrustPath {
+					anchors = append(anchors, file)
 				}
-				if includeCA {
-					g.Expect(anchors).To(HaveLen(1))
-				} else {
-					g.Expect(anchors).To(BeEmpty())
-				}
-				raw, err := ignition.MarshalJSON(live)
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(strings.Contains(string(raw), "{{ .CATrustBundle | b64enc }}")).To(Equal(includeCA))
-			})
-		}
+			}
+			g.Expect(anchors).To(HaveLen(1))
+			raw, err := ignition.MarshalJSON(live)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(string(raw)).To(ContainSubstring("{{ .CATrustBundle | b64enc }}"))
+		})
 	}
 }
 
@@ -111,7 +105,7 @@ func TestCATrustBundleRendering(t *testing.T) {
 				g := NewWithT(t)
 				ig := &IgnitionGenerator{}
 				live, err := ig.buildLiveIgnition(ignition.NewEmptyIgnition(testIgnitionVersion),
-					buildRealisticHCPIgnition(), &dpuprovisioningv1alpha1.DPUFlavor{}, zeroTrust, true, false, true)
+					buildRealisticHCPIgnition(), &dpuprovisioningv1alpha1.DPUFlavor{}, zeroTrust, false)
 				g.Expect(err).NotTo(HaveOccurred())
 				var anchors []igntypes.File
 				for _, file := range live.Storage.Files {
@@ -197,7 +191,7 @@ with patch('builtins.open', side_effect=live_open), patch('os.path.exists', retu
 			g := NewWithT(t)
 			ig := &IgnitionGenerator{}
 			live, err := ig.buildLiveIgnition(ignition.NewEmptyIgnition(testIgnitionVersion),
-				buildRealisticHCPIgnition(), &dpuprovisioningv1alpha1.DPUFlavor{}, false, true, false, true)
+				buildRealisticHCPIgnition(), &dpuprovisioningv1alpha1.DPUFlavor{}, false, false)
 			g.Expect(err).NotTo(HaveOccurred())
 			var updater igntypes.File
 			for _, file := range live.Storage.Files {
@@ -266,7 +260,7 @@ func TestCAHandoffPreservesInstallerCommands(t *testing.T) {
 	for _, zeroTrust := range []bool{false, true} {
 		ig := &IgnitionGenerator{}
 		live, err := ig.buildLiveIgnition(ignition.NewEmptyIgnition(testIgnitionVersion),
-			buildRealisticHCPIgnition(), &dpuprovisioningv1alpha1.DPUFlavor{}, zeroTrust, true, false, true)
+			buildRealisticHCPIgnition(), &dpuprovisioningv1alpha1.DPUFlavor{}, zeroTrust, false)
 		NewWithT(t).Expect(err).NotTo(HaveOccurred())
 		targetIgn := ignition.NewEmptyIgnition(testIgnitionVersion)
 		NewWithT(t).Expect(content.AddContent(targetIgn, target.NewProvider(zeroTrust))).To(Succeed())

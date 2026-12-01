@@ -1,5 +1,5 @@
 {
-  "26.4": {
+  "26.11": {
     "docaVersion": "3.4",
     "ovn": {
       "chartRepoURL": "oci://ghcr.io/mellanox/charts",
