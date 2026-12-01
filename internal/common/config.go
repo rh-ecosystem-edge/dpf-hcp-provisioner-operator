@@ -91,7 +91,7 @@ func GetSingletonDPFOperatorConfig(ctx context.Context, c client.Client) (*opera
 }
 
 // GetDPFVersion returns the DPF operator version string from
-// DPFOperatorConfig.status.version (e.g. "v26.4.1").
+// DPFOperatorConfig.status.version (e.g. "v26.11.1").
 func GetDPFVersion(ctx context.Context, c client.Client) (string, error) {
 	config, err := GetSingletonDPFOperatorConfig(ctx, c)
 	if err != nil {
@@ -106,7 +106,7 @@ func GetDPFVersion(ctx context.Context, c client.Client) (string, error) {
 }
 
 // DPFMajorMinorFromVersion returns the major.minor component of a DPF version
-// string (e.g. "v26.4.1" -> "26.4").
+// string (e.g. "v26.11.1" -> "26.11").
 func DPFMajorMinorFromVersion(version string) (string, error) {
 	v := strings.TrimPrefix(version, "v")
 	parts := strings.SplitN(v, ".", 3)
@@ -135,21 +135,4 @@ func DPFVersionAtLeast(version, majorMinor string) bool {
 		return false
 	}
 	return v.Major > threshold.Major || (v.Major == threshold.Major && v.Minor >= threshold.Minor)
-}
-
-// DPFVersionGreaterThan reports whether version is strictly newer than
-// majorMinor, comparing major and minor only.
-//
-// Deprecated: the remaining caller is a 26.4 feature gate being removed;
-// delete this once that gate is gone.
-func DPFVersionGreaterThan(version, majorMinor string) bool {
-	v, err := semver.ParseTolerant(version)
-	if err != nil {
-		return false
-	}
-	threshold, err := semver.ParseTolerant(majorMinor)
-	if err != nil {
-		return false
-	}
-	return v.Major > threshold.Major || (v.Major == threshold.Major && v.Minor > threshold.Minor)
 }

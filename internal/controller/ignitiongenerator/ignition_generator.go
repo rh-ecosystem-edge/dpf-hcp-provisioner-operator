@@ -46,7 +46,6 @@ import (
 
 	igntypes "github.com/coreos/ignition/v2/config/v3_4/types"
 	dpuservicev1alpha1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
-	operatorv1alpha1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	dpuprovisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	hyperv1 "github.com/openshift/hypershift/api/hypershift/v1beta1"
 	provisioningv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
@@ -217,7 +216,7 @@ func (ig *IgnitionGenerator) generateIgnition(ctx context.Context, cr *provision
 		return fmt.Errorf("failed to get DPFOperatorConfig: %w", err)
 	}
 
-	// Retrieve DPU Flavor configuration (needed for flavor content and 26.4 dpuMode fallback)
+	// Retrieve DPU Flavor configuration (needed for flavor content)
 	log.V(1).Info("Retrieving DPU Flavor configuration")
 	dpuFlavor, err := ig.retrieveDPUFlavor(ctx, cr)
 	if err != nil {
@@ -238,16 +237,6 @@ func (ig *IgnitionGenerator) generateIgnition(ctx context.Context, cr *provision
 		"dpuFlavorDpuMode", dpuFlavor.Spec.DpuMode,
 		"description", dpuModeDescription(dpuMode),
 		"zeroTrust", zeroTrust)
-
-	// Temporary gates: DPF newer than 26.4 changed the dpu-agent interface —
-	// it loads the DPUFlavor from the Kubernetes API (deprecating --dpuflavor)
-	// and supports --bootstrap-kubeconfig in every mode; 26.4 and older keep
-	// the legacy flags.
-	dpfVersion := ptr.Deref(dpfOperatorConfig.Status.Version, "")
-	dpfNewerThan26x4 := operatorcommon.DPFVersionGreaterThan(dpfVersion, "26.4")
-	bootstrapKubeconfig := zeroTrust || dpfNewerThan26x4
-	dpuFlavorFlag := !dpfNewerThan26x4
-	skipNodeLabeling := dpfNewerThan26x4
 
 	// Build target ignition (HCP + DPF modifications)
 	log.V(1).Info("Building target ignition")
@@ -270,20 +259,7 @@ func (ig *IgnitionGenerator) generateIgnition(ctx context.Context, cr *provision
 		return fmt.Errorf("no machine OS URL available: spec.machineOSURL is empty and status.blueFieldOCPLayerImage is not set")
 	}
 
-	// Legacy path for DPF 26.4 and older (zero-trust mode): the operator
-	// resolves the bfb-registry URL and embeds it as a target environment
-	// file. DPF newer than 26.4 consumes the BFBRegistryURL template
-	// parameter instead (see the live ignition gate below).
-	var bfbRegistryURL string
-	if zeroTrust && !dpfNewerThan26x4 {
-		bfbRegistryURL, err = ig.resolveBFBRegistryURL(ctx, dpfOperatorConfig)
-		if err != nil {
-			return fmt.Errorf("failed to resolve bfb-registry URL for zero-trust mode: %w", err)
-		}
-		log.Info("Resolved bfb-registry URL for zero-trust mode", "url", bfbRegistryURL)
-	}
-
-	targetIgnition, err := ig.buildTargetIgnition(hcpIgnitionBytes, dpuFlavor, machineOSURL, mtu, zeroTrust, bootstrapKubeconfig, dpuFlavorFlag, skipNodeLabeling, bfbRegistryURL)
+	targetIgnition, err := ig.buildTargetIgnition(hcpIgnitionBytes, dpuFlavor, machineOSURL, mtu, zeroTrust)
 	if err != nil {
 		return fmt.Errorf("failed to build target ignition: %w", err)
 	}
@@ -303,13 +279,10 @@ func (ig *IgnitionGenerator) generateIgnition(ctx context.Context, cr *provision
 	log.V(1).Info("Building live ignition")
 	// We are adding DPU Flavor in JSON format for early setup tasks, such as nvconfig parameters setup.
 	// JSON is easier to parse with the tooling we have in Live RHCOS install media.
-	// Temporary gate: include the BFBRegistryURL template parameter only when
-	// DPF populates it — Redfish installs on DPF newer than 26.4. Older
-	// versions leave the parameter unresolved.
-	bfbRegistryURLTemplate := isRedfishInstall(dpfOperatorConfig) && dpfNewerThan26x4
-	// CATrustBundle is unavailable on DPF 26.4 and older, regardless of transport.
-	caTrustBundleTemplate := dpfNewerThan26x4
-	liveIgnition, err := ig.buildLiveIgnition(targetIgnition, hcpIgnitionBytes, dpuFlavor, zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrustBundleTemplate)
+	// DPF populates BFBRegistryURL for Redfish installs, independently of
+	// security mode.
+	bfbRegistryURLTemplate := isRedfishInstall(dpfOperatorConfig)
+	liveIgnition, err := ig.buildLiveIgnition(targetIgnition, hcpIgnitionBytes, dpuFlavor, zeroTrust, bfbRegistryURLTemplate)
 	if err != nil {
 		return fmt.Errorf("failed to build live ignition: %w", err)
 	}
@@ -666,7 +639,7 @@ func (ig *IgnitionGenerator) retrieveDPUFlavor(ctx context.Context, cr *provisio
 }
 
 // buildTargetIgnition builds the target ignition with HCP ignition + DPF modifications
-func (ig *IgnitionGenerator) buildTargetIgnition(hcpIgnitionBytes []byte, dpuFlavor *dpuprovisioningv1alpha1.DPUFlavor, machineOSURL string, mtu uint16, zeroTrust, bootstrapKubeconfig, dpuFlavorFlag, skipNodeLabeling bool, bfbRegistryURL string) (*igntypes.Config, error) {
+func (ig *IgnitionGenerator) buildTargetIgnition(hcpIgnitionBytes []byte, dpuFlavor *dpuprovisioningv1alpha1.DPUFlavor, machineOSURL string, mtu uint16, zeroTrust bool) (*igntypes.Config, error) {
 	// Parse HCP ignition
 	targetIgnition := &igntypes.Config{}
 	if err := json.Unmarshal(hcpIgnitionBytes, targetIgnition); err != nil {
@@ -685,7 +658,7 @@ func (ig *IgnitionGenerator) buildTargetIgnition(hcpIgnitionBytes []byte, dpuFla
 	}
 
 	// Add templated dpu-agent.service unit (ZT mode adds --zero-trust-mode)
-	unitName, unitContents, err := target.RenderDPUAgentServiceUnit(zeroTrust, bootstrapKubeconfig, dpuFlavorFlag, skipNodeLabeling)
+	unitName, unitContents, err := target.RenderDPUAgentServiceUnit(zeroTrust)
 	if err != nil {
 		return nil, fmt.Errorf("failed to render dpu-agent.service: %w", err)
 	}
@@ -718,29 +691,11 @@ func (ig *IgnitionGenerator) buildTargetIgnition(hcpIgnitionBytes []byte, dpuFla
 		ignition.EnableMTU(targetIgnition, mtu)
 	}
 
-	// Legacy path for DPF 26.4 and older: bfb-registry URL as a target
-	// environment file consumed by install-dpu-agent.service.
-	if bfbRegistryURL != "" {
-		source := fmt.Sprintf("data:,BFBRegistryURL=%s%%0A", bfbRegistryURL)
-		targetIgnition.Storage.Files = append(targetIgnition.Storage.Files, igntypes.File{
-			Node: igntypes.Node{
-				Path:      "/etc/dpf/bfb-registry",
-				Overwrite: ignition.Ptr(true),
-			},
-			FileEmbedded1: igntypes.FileEmbedded1{
-				Mode: ignition.Ptr(0644),
-				Contents: igntypes.Resource{
-					Source: &source,
-				},
-			},
-		})
-	}
-
 	return targetIgnition, nil
 }
 
 // buildLiveIgnition builds the live ignition with embedded target ignition
-func (ig *IgnitionGenerator) buildLiveIgnition(targetIgnition *igntypes.Config, hcpIgnitionBytes []byte, dpuFlavor *dpuprovisioningv1alpha1.DPUFlavor, zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrustBundleTemplate bool) (*igntypes.Config, error) {
+func (ig *IgnitionGenerator) buildLiveIgnition(targetIgnition *igntypes.Config, hcpIgnitionBytes []byte, dpuFlavor *dpuprovisioningv1alpha1.DPUFlavor, zeroTrust, bfbRegistryURLTemplate bool) (*igntypes.Config, error) {
 	// Parse HCP to extract passwd
 	hcpIgnition := &igntypes.Config{}
 	if err := json.Unmarshal(hcpIgnitionBytes, hcpIgnition); err != nil {
@@ -756,7 +711,7 @@ func (ig *IgnitionGenerator) buildLiveIgnition(targetIgnition *igntypes.Config, 
 	}
 
 	// Add live content files and systemd units
-	liveProvider := live.NewProvider(zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrustBundleTemplate)
+	liveProvider := live.NewProvider(zeroTrust, bfbRegistryURLTemplate)
 	if err := igncontent.AddContent(liveIgnition, liveProvider); err != nil {
 		return nil, fmt.Errorf("failed to add live content: %w", err)
 	}
@@ -883,69 +838,4 @@ func (ig *IgnitionGenerator) createOrUpdateConfigMap(ctx context.Context, cr *pr
 
 	log.Info("Updated ignition ConfigMap", "name", cmName, "namespace", cmNamespace)
 	return nil
-}
-
-// resolveBFBRegistryURL resolves the bfb-registry URL for zero-trust mode on
-// DPF 26.4 and older. It checks the DPFOperatorConfig registry configuration
-// first, then falls back to discovering the bfb-registry NodePort service.
-func (ig *IgnitionGenerator) resolveBFBRegistryURL(ctx context.Context, dpfOperatorConfig *operatorv1alpha1.DPFOperatorConfig) (string, error) {
-	log := logf.FromContext(ctx)
-
-	if reg := dpfOperatorConfig.Spec.ProvisioningController.Registry; reg != nil {
-		if reg.LoadBalancerAddress != nil && *reg.LoadBalancerAddress != "" {
-			log.V(1).Info("Using LoadBalancerAddress from DPFOperatorConfig", "address", *reg.LoadBalancerAddress)
-			return strings.TrimRight(*reg.LoadBalancerAddress, "/"), nil
-		}
-		if reg.Address != nil && *reg.Address != "" {
-			log.V(1).Info("Using Address from DPFOperatorConfig", "address", *reg.Address)
-			return strings.TrimRight(*reg.Address, "/"), nil
-		}
-	}
-
-	log.V(1).Info("No registry address configured, discovering bfb-registry NodePort service")
-
-	svc := &corev1.Service{}
-	svcKey := types.NamespacedName{
-		Name:      operatorv1alpha1.BFBRegistryName.String(),
-		Namespace: dpfOperatorConfig.Namespace,
-	}
-	if err := ig.Client.Get(ctx, svcKey, svc); err != nil {
-		return "", fmt.Errorf("failed to get bfb-registry service %s: %w", svcKey, err)
-	}
-
-	var nodePort int32
-	for _, port := range svc.Spec.Ports {
-		if port.NodePort != 0 {
-			nodePort = port.NodePort
-			break
-		}
-	}
-	if nodePort == 0 {
-		return "", fmt.Errorf("bfb-registry service %s has no NodePort", svcKey)
-	}
-
-	nodeList := &corev1.NodeList{}
-	if err := ig.Client.List(ctx, nodeList); err != nil {
-		return "", fmt.Errorf("failed to list nodes: %w", err)
-	}
-
-	var nodeIP string
-	for i := range nodeList.Items {
-		for _, addr := range nodeList.Items[i].Status.Addresses {
-			if addr.Type == corev1.NodeInternalIP {
-				nodeIP = addr.Address
-				break
-			}
-		}
-		if nodeIP != "" {
-			break
-		}
-	}
-	if nodeIP == "" {
-		return "", fmt.Errorf("no node with InternalIP found")
-	}
-
-	url := fmt.Sprintf("http://%s:%d", nodeIP, nodePort)
-	log.Info("Discovered bfb-registry via NodePort", "url", url, "service", svcKey)
-	return url, nil
 }

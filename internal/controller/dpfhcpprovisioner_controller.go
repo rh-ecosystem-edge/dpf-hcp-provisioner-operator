@@ -1377,11 +1377,11 @@ func (r *DPFHCPProvisionerReconciler) updatePhaseFromConditions(ctx context.Cont
 		negative bool // true if ConditionTrue = bad, false if ConditionFalse = bad
 	}{
 		{provisioningv1alpha1.DPFVersionSupported, false}, // False = installed DPF is too old
-		{"DPUClusterMissing", true},            // True = cluster missing = bad
-		{"ClusterTypeValid", false},            // False = type invalid = bad
-		{"DPUClusterInUse", true},              // True = cluster already in use = bad
-		{"SecretsValid", false},                // False = secrets invalid = bad
-		{"BlueFieldOCPLayerImageFound", false}, // False = OCP layer image not found = bad
+		{"DPUClusterMissing", true},                       // True = cluster missing = bad
+		{"ClusterTypeValid", false},                       // False = type invalid = bad
+		{"DPUClusterInUse", true},                         // True = cluster already in use = bad
+		{"SecretsValid", false},                           // False = secrets invalid = bad
+		{"BlueFieldOCPLayerImageFound", false},            // False = OCP layer image not found = bad
 	}
 
 	// Check all validation conditions
