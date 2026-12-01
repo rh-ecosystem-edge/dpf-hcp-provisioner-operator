@@ -116,12 +116,16 @@ func DPFMajorMinorFromVersion(version string) (string, error) {
 	return parts[0] + "." + parts[1], nil
 }
 
-// DPFVersionGreaterThan reports whether the given DPF version string
-// (e.g. "v26.4.1") is newer than the given major.minor version (e.g. "26.4").
-// Only major and minor are compared, so patch releases of the threshold minor
-// (e.g. "v26.4.2" vs "26.4") are not greater. Returns false when either
+// MinimumSupportedDPFVersion is the oldest DPF major.minor version this
+// operator supports. Older versions are rejected at reconcile time.
+const MinimumSupportedDPFVersion = "26.11"
+
+// DPFVersionAtLeast reports whether the given DPF version string
+// (e.g. "v26.11.1") is at least the given major.minor version (e.g. "26.11").
+// Only major and minor are compared, so any patch release or development build
+// of the threshold minor satisfies the requirement. Returns false when either
 // version is empty or unparseable.
-func DPFVersionGreaterThan(version, majorMinor string) bool {
+func DPFVersionAtLeast(version, majorMinor string) bool {
 	v, err := semver.ParseTolerant(version)
 	if err != nil {
 		return false
@@ -130,5 +134,5 @@ func DPFVersionGreaterThan(version, majorMinor string) bool {
 	if err != nil {
 		return false
 	}
-	return v.Major > threshold.Major || (v.Major == threshold.Major && v.Minor > threshold.Minor)
+	return v.Major > threshold.Major || (v.Major == threshold.Major && v.Minor >= threshold.Minor)
 }
