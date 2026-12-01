@@ -77,6 +77,10 @@ type DPFHCPProvisionerReconciler struct {
 	IgnitionGenerator    *ignitiongenerator.IgnitionGenerator
 	HugepagesManager     *ovshugepages.Manager
 
+	// DPFVersionReader returns the installed DPF version. When nil,
+	// common.GetDPFVersion is used. Tests override it.
+	DPFVersionReader func(context.Context, client.Client) (string, error)
+
 	ignitionReconciled bool
 }
 
@@ -114,6 +118,42 @@ const (
 //
 // For more details, check Reconcile and its Result here:
 // - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.21.0/pkg/reconcile
+// enforceMinimumDPFVersion sets the DPFVersionSupported condition on cr and
+// reports whether the installed DPF version is below the minimum supported
+// version. A version that cannot be read is returned as an error so the caller
+// can retry.
+func (r *DPFHCPProvisionerReconciler) enforceMinimumDPFVersion(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner) (bool, error) {
+	readVersion := r.DPFVersionReader
+	if readVersion == nil {
+		readVersion = common.GetDPFVersion
+	}
+	version, err := readVersion(ctx, r.Client)
+	if err != nil {
+		return false, fmt.Errorf("reading DPF version: %w", err)
+	}
+
+	supported := common.DPFVersionAtLeast(version, common.MinimumSupportedDPFVersion)
+	condition := metav1.Condition{
+		Type:               provisioningv1alpha1.DPFVersionSupported,
+		ObservedGeneration: cr.Generation,
+		LastTransitionTime: metav1.Now(),
+	}
+	if supported {
+		condition.Status = metav1.ConditionTrue
+		condition.Reason = provisioningv1alpha1.ReasonDPFVersionSupported
+		condition.Message = fmt.Sprintf("DPF version %s meets the minimum supported version %s", version, common.MinimumSupportedDPFVersion)
+	} else {
+		condition.Status = metav1.ConditionFalse
+		condition.Reason = provisioningv1alpha1.ReasonUnsupportedDPFVersion
+		condition.Message = fmt.Sprintf("DPF version %s is below the minimum supported version %s", version, common.MinimumSupportedDPFVersion)
+	}
+	changed := meta.SetStatusCondition(&cr.Status.Conditions, condition)
+	if !supported && changed && r.Recorder != nil {
+		r.Recorder.Event(cr, corev1.EventTypeWarning, provisioningv1alpha1.ReasonUnsupportedDPFVersion, condition.Message)
+	}
+	return !supported, nil
+}
+
 func (r *DPFHCPProvisionerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 	log.Info("Reconciling DPFHCPProvisioner", "namespace", req.Namespace, "name", req.Name)
@@ -156,6 +196,24 @@ func (r *DPFHCPProvisionerReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		}
 		// Return and requeue to continue with the updated CR
 		return ctrl.Result{Requeue: true}, nil
+	}
+
+	// Enforce the minimum supported DPF version before any feature that depends
+	// on the DPF API.
+	unsupported, err := r.enforceMinimumDPFVersion(ctx, &cr)
+	if err != nil {
+		log.Error(err, "Failed to read the installed DPF version")
+		return ctrl.Result{}, err
+	}
+	if unsupported {
+		log.Info("Installed DPF version is below the minimum supported version; skipping reconciliation",
+			"minimum", common.MinimumSupportedDPFVersion)
+		r.updatePhaseFromConditions(ctx, &cr)
+		if err := r.Status().Update(ctx, &cr); err != nil {
+			log.Error(err, "Failed to update status for unsupported DPF version")
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, nil
 	}
 
 	// Feature: DPUCluster Validation
@@ -1318,6 +1376,7 @@ func (r *DPFHCPProvisionerReconciler) updatePhaseFromConditions(ctx context.Cont
 		condType string
 		negative bool // true if ConditionTrue = bad, false if ConditionFalse = bad
 	}{
+		{provisioningv1alpha1.DPFVersionSupported, false}, // False = installed DPF is too old
 		{"DPUClusterMissing", true},            // True = cluster missing = bad
 		{"ClusterTypeValid", false},            // False = type invalid = bad
 		{"DPUClusterInUse", true},              // True = cluster already in use = bad

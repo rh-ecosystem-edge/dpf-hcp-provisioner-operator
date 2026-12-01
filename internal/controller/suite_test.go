@@ -188,6 +188,10 @@ var _ = BeforeSuite(func() {
 		Client:   k8sManager.GetClient(),
 		Scheme:   k8sManager.GetScheme(),
 		Recorder: k8sManager.GetEventRecorderFor(common.ProvisionerControllerName),
+		// envtest has no DPFOperatorConfig CRD; report a supported version.
+		DPFVersionReader: func(context.Context, client.Client) (string, error) {
+			return "v26.11.0", nil
+		},
 		ImageLookup: func() *bfocplookup.ImageLookup {
 			lookup := bfocplookup.NewImageLookup(dpfVersionClient{k8sManager.GetClient()},
 				k8sManager.GetEventRecorderFor("bluefield-ocp-layer-lookup"))
