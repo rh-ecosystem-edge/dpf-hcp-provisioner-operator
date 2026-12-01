@@ -132,7 +132,10 @@ func (r *DPFHCPProvisionerReconciler) enforceMinimumDPFVersion(ctx context.Conte
 		return false, fmt.Errorf("reading DPF version: %w", err)
 	}
 
-	supported := common.DPFVersionAtLeast(version, common.MinimumSupportedDPFVersion)
+	supported, err := common.DPFVersionAtLeast(version, common.MinimumSupportedDPFVersion)
+	if err != nil {
+		return false, fmt.Errorf("validating DPF version: %w", err)
+	}
 	condition := metav1.Condition{
 		Type:               provisioningv1alpha1.DPFVersionSupported,
 		ObservedGeneration: cr.Generation,

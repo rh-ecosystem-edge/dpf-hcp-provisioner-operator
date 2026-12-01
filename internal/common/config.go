@@ -123,16 +123,17 @@ const MinimumSupportedDPFVersion = "26.11"
 // DPFVersionAtLeast reports whether the given DPF version string
 // (e.g. "v26.11.1") is at least the given major.minor version (e.g. "26.11").
 // Only major and minor are compared, so any patch release or development build
-// of the threshold minor satisfies the requirement. Returns false when either
-// version is empty or unparseable.
-func DPFVersionAtLeast(version, majorMinor string) bool {
+// of the threshold minor satisfies the requirement. Returns an error when
+// either version is empty or unparseable, so callers can treat it as transient
+// rather than as an unsupported version.
+func DPFVersionAtLeast(version, majorMinor string) (bool, error) {
 	v, err := semver.ParseTolerant(version)
 	if err != nil {
-		return false
+		return false, fmt.Errorf("parsing DPF version %q: %w", version, err)
 	}
 	threshold, err := semver.ParseTolerant(majorMinor)
 	if err != nil {
-		return false
+		return false, fmt.Errorf("parsing minimum DPF version %q: %w", majorMinor, err)
 	}
-	return v.Major > threshold.Major || (v.Major == threshold.Major && v.Minor >= threshold.Minor)
+	return v.Major > threshold.Major || (v.Major == threshold.Major && v.Minor >= threshold.Minor), nil
 }

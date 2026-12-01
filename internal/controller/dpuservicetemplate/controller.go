@@ -94,7 +94,12 @@ func (r *DPUServiceTemplateReconciler) Reconcile(ctx context.Context, req ctrl.R
 		log.Error(err, "Failed to read the installed DPF version")
 		return ctrl.Result{}, err
 	}
-	if !common.DPFVersionAtLeast(dpfVersion, common.MinimumSupportedDPFVersion) {
+	supported, err := common.DPFVersionAtLeast(dpfVersion, common.MinimumSupportedDPFVersion)
+	if err != nil {
+		log.Error(err, "Failed to validate the installed DPF version")
+		return ctrl.Result{}, err
+	}
+	if !supported {
 		log.Info("Installed DPF version is below the minimum supported version; skipping DPUServiceTemplate management",
 			"installed", dpfVersion, "minimum", common.MinimumSupportedDPFVersion)
 		return ctrl.Result{}, nil

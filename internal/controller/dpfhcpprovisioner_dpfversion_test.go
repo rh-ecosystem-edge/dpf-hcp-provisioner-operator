@@ -116,6 +116,22 @@ func TestEnforceMinimumDPFVersionReadError(t *testing.T) {
 	}
 }
 
+func TestEnforceMinimumDPFVersionUnparseable(t *testing.T) {
+	r := &DPFHCPProvisionerReconciler{DPFVersionReader: versionReader("not-a-version")}
+	cr := &provisioningv1alpha1.DPFHCPProvisioner{}
+
+	unsupported, err := r.enforceMinimumDPFVersion(context.Background(), cr)
+	if err == nil {
+		t.Fatal("expected an error when the version cannot be parsed")
+	}
+	if unsupported {
+		t.Fatal("a parse error must not be reported as an unsupported version")
+	}
+	if cond := meta.FindStatusCondition(cr.Status.Conditions, provisioningv1alpha1.DPFVersionSupported); cond != nil {
+		t.Fatalf("condition must not be set on a parse error, got %+v", cond)
+	}
+}
+
 func TestUnsupportedDPFVersionFailsPhase(t *testing.T) {
 	r := &DPFHCPProvisionerReconciler{}
 	cr := &provisioningv1alpha1.DPFHCPProvisioner{}
