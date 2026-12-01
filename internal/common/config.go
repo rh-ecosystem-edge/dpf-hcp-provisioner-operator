@@ -136,3 +136,20 @@ func DPFVersionAtLeast(version, majorMinor string) bool {
 	}
 	return v.Major > threshold.Major || (v.Major == threshold.Major && v.Minor >= threshold.Minor)
 }
+
+// DPFVersionGreaterThan reports whether version is strictly newer than
+// majorMinor, comparing major and minor only.
+//
+// Deprecated: the remaining caller is a 26.4 feature gate being removed;
+// delete this once that gate is gone.
+func DPFVersionGreaterThan(version, majorMinor string) bool {
+	v, err := semver.ParseTolerant(version)
+	if err != nil {
+		return false
+	}
+	threshold, err := semver.ParseTolerant(majorMinor)
+	if err != nil {
+		return false
+	}
+	return v.Major > threshold.Major || (v.Major == threshold.Major && v.Minor > threshold.Minor)
+}
