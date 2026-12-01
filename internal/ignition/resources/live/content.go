@@ -64,20 +64,18 @@ func NewProvider(zeroTrust, bfbRegistryURLTemplate bool) *content.EmbeddedProvid
 			Mode:          0755,
 			ContentSource: f("update_ignition.py"),
 		},
+		{
+			// DPF supplies raw PEM; encode it when the outer bf.cfg template is rendered.
+			Path:          "/etc/pki/ca-trust/source/anchors/dpf-ca.crt",
+			Mode:          0644,
+			ContentSource: "data:;base64,{{ .CATrustBundle | b64enc }}",
+		},
+		{
+			Path:          "/var/lib/dpf/dpuagent/bootstrap-kubeconfig",
+			Mode:          0600,
+			ContentSource: "data:;base64,{{ .BootstrapKubeconfig | b64enc }}",
+		},
 	}
-
-	files = append(files, content.FileDefinition{
-		// DPF supplies raw PEM; encode it when the outer bf.cfg template is rendered.
-		Path:          "/etc/pki/ca-trust/source/anchors/dpf-ca.crt",
-		Mode:          0644,
-		ContentSource: "data:;base64,{{ .CATrustBundle | b64enc }}",
-	})
-
-	files = append(files, content.FileDefinition{
-		Path:          "/var/lib/dpf/dpuagent/bootstrap-kubeconfig",
-		Mode:          0600,
-		ContentSource: "data:;base64,{{ .BootstrapKubeconfig | b64enc }}",
-	})
 
 	return &content.EmbeddedProvider{
 		Files:     files,
