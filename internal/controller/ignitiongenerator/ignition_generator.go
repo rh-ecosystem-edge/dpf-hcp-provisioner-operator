@@ -227,7 +227,7 @@ func (ig *IgnitionGenerator) generateIgnition(ctx context.Context, cr *provision
 		return fmt.Errorf("retrieved DPU Flavor is nil")
 	}
 
-	zeroTrust, dpuMode, err := isZeroTrustMode(dpfOperatorConfig, dpuFlavor)
+	zeroTrust, dpuMode, err := isZeroTrustMode(dpfOperatorConfig)
 	if err != nil {
 		log.Error(err, "Failed to detect DPU mode for ignition")
 		return fmt.Errorf("failed to detect DPU mode: %w", err)
