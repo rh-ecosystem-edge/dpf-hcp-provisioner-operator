@@ -89,6 +89,17 @@ func (r *DPUServiceTemplateReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return ctrl.Result{}, nil
 	}
 
+	dpfVersion, err := common.GetDPFVersion(ctx, r.Client)
+	if err != nil {
+		log.Error(err, "Failed to read the installed DPF version")
+		return ctrl.Result{}, err
+	}
+	if !common.DPFVersionAtLeast(dpfVersion, common.MinimumSupportedDPFVersion) {
+		log.Info("Installed DPF version is below the minimum supported version; skipping DPUServiceTemplate management",
+			"installed", dpfVersion, "minimum", common.MinimumSupportedDPFVersion)
+		return ctrl.Result{}, nil
+	}
+
 	if err := r.Manager.EnsureTemplates(ctx, dpuClusterNS, operatorConfig); err != nil {
 		log.Error(err, "Failed to ensure DPUServiceTemplates")
 		return ctrl.Result{}, err
