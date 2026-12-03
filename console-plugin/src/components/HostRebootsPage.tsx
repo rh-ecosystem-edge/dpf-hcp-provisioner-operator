@@ -17,8 +17,10 @@ import {
   ListPageHeader,
 } from '@openshift-console/dynamic-plugin-sdk';
 import { useMemo, useState } from 'react';
-import { filterRows } from '../filter';
+import { filterMapRows, filterRows } from '../filter';
+import { STATUS } from '../hostmap';
 import { useHostReboots } from '../hooks/useHostReboots';
+import { HostMapTable } from './HostMapTable';
 import { HostRebootsTable } from './HostRebootsTable';
 import { UnmappedTable } from './UnmappedTable';
 
@@ -30,18 +32,32 @@ function summary(count: number, clusters: number): string {
 }
 
 export const HostRebootsPage = () => {
-  const { rows, invalidRows, parseErrors, clusterNames, loaded, error } =
+  const { rows, mapRows, invalidRows, parseErrors, clusterNames, loaded, error } =
     useHostReboots();
   const [search, setSearch] = useState('');
   const [cluster, setCluster] = useState('');
+  const [status, setStatus] = useState('');
 
-  const filtered = useMemo(
+  const usingMap = mapRows.length > 0;
+  const filteredMap = useMemo(
+    () => filterMapRows(mapRows, { search, cluster, status }),
+    [mapRows, search, cluster, status],
+  );
+  const filteredHosts = useMemo(
     () => filterRows(rows, { search, cluster }),
     [rows, search, cluster],
   );
-  const clusterCount = useMemo(
-    () => new Set(rows.map((row) => row.cluster)).size,
-    [rows],
+
+  const rebootRows = usingMap
+    ? mapRows.filter((row) => row.status === STATUS.rebootRequired)
+    : [];
+  const rebootCount = usingMap ? rebootRows.length : rows.length;
+  const rebootClusters = new Set(
+    (usingMap ? rebootRows : rows).map((row) => row.cluster),
+  ).size;
+  const statuses = useMemo(
+    () => Array.from(new Set(mapRows.map((row) => row.status))).sort(),
+    [mapRows],
   );
 
   return (
@@ -58,17 +74,17 @@ export const HostRebootsPage = () => {
             {error.message}
           </Alert>
         ) : null}
-        {rows.length > 0 ? (
+        {rebootCount > 0 ? (
           <Alert
             variant="warning"
-            title={summary(rows.length, clusterCount)}
+            title={summary(rebootCount, rebootClusters)}
             isInline
           />
         ) : null}
         {parseErrors.length > 0 ? (
           <Alert
             variant="warning"
-            title="Some clusters have unreadable reboot data"
+            title="Some clusters have unreadable host data"
             isInline
           >
             {parseErrors
@@ -99,27 +115,50 @@ export const HostRebootsPage = () => {
                 ))}
               </FormSelect>
             </ToolbarItem>
+            {usingMap ? (
+              <ToolbarItem>
+                <FormSelect
+                  aria-label="Filter by status"
+                  value={status}
+                  onChange={(_event, value) => setStatus(value)}
+                >
+                  <FormSelectOption value="" label="All statuses" />
+                  {statuses.map((name) => (
+                    <FormSelectOption key={name} value={name} label={name} />
+                  ))}
+                </FormSelect>
+              </ToolbarItem>
+            ) : null}
           </ToolbarContent>
         </Toolbar>
 
         {!loaded && !error ? (
           <Spinner aria-label="Loading host reboot data" />
         ) : null}
-        {loaded && rows.length === 0 && !error ? (
+        {loaded && usingMap && filteredMap.length > 0 ? (
+          <HostMapTable rows={filteredMap} />
+        ) : null}
+        {loaded && usingMap && filteredMap.length === 0 ? (
+          <EmptyState
+            titleText="No DPUs match the current filters"
+            variant={EmptyStateVariant.sm}
+          />
+        ) : null}
+        {loaded && !usingMap && rows.length === 0 && !error ? (
           <EmptyState
             titleText="No hosts require a reboot"
             icon={CheckCircleIcon}
             variant={EmptyStateVariant.sm}
           />
         ) : null}
-        {loaded && rows.length > 0 && filtered.length === 0 ? (
+        {loaded && !usingMap && rows.length > 0 && filteredHosts.length === 0 ? (
           <EmptyState
             titleText="No hosts match the current filters"
             variant={EmptyStateVariant.sm}
           />
         ) : null}
-        {loaded && filtered.length > 0 ? (
-          <HostRebootsTable rows={filtered} />
+        {loaded && !usingMap && filteredHosts.length > 0 ? (
+          <HostRebootsTable rows={filteredHosts} />
         ) : null}
         {invalidRows.length > 0 ? <UnmappedTable rows={invalidRows} /> : null}
       </PageSection>

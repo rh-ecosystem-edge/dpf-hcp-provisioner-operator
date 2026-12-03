@@ -1,0 +1,79 @@
+import { Label } from '@patternfly/react-core';
+import { Table, Tbody, Td, Th, Thead, Tr } from '@patternfly/react-table';
+import type { FC } from 'react';
+import { STATUS, type HostMapEntry } from '../hostmap';
+import {
+  agentLink,
+  bmhLink,
+  clusterLink,
+  dpuLink,
+  dpuNodeLink,
+  machineLink,
+  nodeLink,
+} from '../links';
+import type { SourceRef } from '../types';
+
+const colors: Record<string, 'green' | 'orange' | 'red' | 'blue' | 'grey'> = {
+  [STATUS.synced]: 'green',
+  [STATUS.rebootRequired]: 'orange',
+  [STATUS.unmapped]: 'red',
+  [STATUS.ambiguous]: 'red',
+  [STATUS.agentMissing]: 'red',
+  [STATUS.invalid]: 'red',
+  [STATUS.nodeJoining]: 'blue',
+  [STATUS.orphan]: 'grey',
+};
+
+function RefLink({ href, name }: { href?: string; name?: string }) {
+  if (!href || !name) {
+    return <>—</>;
+  }
+  return <a href={href}>{name}</a>;
+}
+
+function refCell(ref: SourceRef | undefined, link: (r: SourceRef) => string | undefined) {
+  return <RefLink href={ref ? link(ref) : undefined} name={ref?.name} />;
+}
+
+type Props = { rows: HostMapEntry[] };
+
+export const HostMapTable: FC<Props> = ({ rows }) => (
+  <Table aria-label="DPU host mapping">
+    <Thead>
+      <Tr>
+        <Th>DPU</Th>
+        <Th>DPUNode</Th>
+        <Th>Serial</Th>
+        <Th>BMH</Th>
+        <Th>Agent</Th>
+        <Th>Machine</Th>
+        <Th>Node</Th>
+        <Th>Cluster</Th>
+        <Th>Status</Th>
+      </Tr>
+    </Thead>
+    <Tbody>
+      {rows.map((row) => (
+        <Tr key={`${row.dpu.namespace}/${row.dpu.name}`}>
+          <Td dataLabel="DPU">{refCell(row.dpu, dpuLink)}</Td>
+          <Td dataLabel="DPUNode">{refCell(row.dpuNode, dpuNodeLink)}</Td>
+          <Td dataLabel="Serial">{row.serial || '—'}</Td>
+          <Td dataLabel="BMH">{refCell(row.bmh, bmhLink)}</Td>
+          <Td dataLabel="Agent">{refCell(row.agent, agentLink)}</Td>
+          <Td dataLabel="Machine">{refCell(row.machine, machineLink)}</Td>
+          <Td dataLabel="Node">
+            {row.node ? <a href={nodeLink(row.node)}>{row.node}</a> : '—'}
+          </Td>
+          <Td dataLabel="Cluster">
+            <a href={clusterLink(row.cluster)}>{row.cluster}</a>
+          </Td>
+          <Td dataLabel="Status">
+            <span title={row.reason}>
+              <Label color={colors[row.status] ?? 'grey'}>{row.status}</Label>
+            </span>
+          </Td>
+        </Tr>
+      ))}
+    </Tbody>
+  </Table>
+);

@@ -95,6 +95,34 @@ describe('useHostReboots', () => {
     expect(result.current.loaded).toBe(false);
   });
 
+  it('reads the host map annotation', () => {
+    const hostMap = JSON.stringify({
+      version: 1,
+      dpus: [
+        {
+          dpu: { namespace: 'dpf-operator-system', name: 'dpu-1' },
+          cluster: 'tenant',
+          status: 'Synced',
+        },
+      ],
+    });
+    watch.mockReturnValue([
+      [
+        {
+          metadata: {
+            name: 'tenant',
+            annotations: { 'host.dpu.hcp.io/dpu-map': hostMap },
+          },
+        },
+      ],
+      true,
+      null,
+    ]);
+    const { result } = renderHook(() => useHostReboots());
+    expect(result.current.mapRows).toHaveLength(1);
+    expect(result.current.mapRows[0].status).toBe('Synced');
+  });
+
   it('keeps valid hosts when an entry is malformed', () => {
     const annotation = JSON.stringify({
       version: 1,

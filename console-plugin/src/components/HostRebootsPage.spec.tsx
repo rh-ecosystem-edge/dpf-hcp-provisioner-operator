@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 
 jest.mock('../hooks/useHostReboots', () => ({
@@ -11,6 +11,7 @@ jest.mock('@openshift-console/dynamic-plugin-sdk', () => ({
 }));
 
 import { useHostReboots } from '../hooks/useHostReboots';
+import type { HostMapEntry } from '../hostmap';
 import type { HostRow, InvalidRow } from '../types';
 import { HostRebootsPage } from './HostRebootsPage';
 
@@ -34,6 +35,7 @@ function hostRow(overrides: Partial<HostRow> = {}): HostRow {
 
 function setHook(overrides: {
   rows?: HostRow[];
+  mapRows?: HostMapEntry[];
   invalidRows?: InvalidRow[];
   parseErrors?: Array<{ cluster: string; error: string }>;
   clusterNames?: string[];
@@ -42,6 +44,7 @@ function setHook(overrides: {
 }) {
   hook.mockReturnValue({
     rows: [],
+    mapRows: [],
     invalidRows: [],
     parseErrors: [],
     clusterNames: [],
@@ -50,6 +53,26 @@ function setHook(overrides: {
     ...overrides,
   });
 }
+
+const mapSynced: HostMapEntry = {
+  dpu: { namespace: 'dpf-operator-system', name: 'dpu-1' },
+  dpuNode: { namespace: 'dpf-operator-system', name: 'dpu-node-worker-1' },
+  serial: 'MT2536600EMJ',
+  bmh: { namespace: 'clusters-tenant', name: 'nvd-srv-23' },
+  agent: { namespace: 'clusters-tenant', name: 'agent-1' },
+  machine: { namespace: 'clusters-tenant', name: 'machine-1' },
+  node: 'worker-1',
+  cluster: 'tenant',
+  status: 'Synced',
+};
+
+const mapReboot: HostMapEntry = {
+  ...mapSynced,
+  dpu: { namespace: 'dpf-operator-system', name: 'dpu-2' },
+  dpuNode: { namespace: 'dpf-operator-system', name: 'dpu-node-worker-2' },
+  bmh: { namespace: 'clusters-tenant', name: 'nvd-srv-24' },
+  status: 'RebootRequired',
+};
 
 const twoRows = [
   hostRow(),
@@ -139,5 +162,39 @@ describe('HostRebootsPage', () => {
     });
 
     expect(screen.getByText('No hosts match the current filters')).toBeInTheDocument();
+  });
+
+  it('renders the full DPU mapping with links and statuses', () => {
+    setHook({ mapRows: [mapSynced, mapReboot], clusterNames: ['tenant'] });
+    render(<HostRebootsPage />);
+
+    const table = screen
+      .getByRole('link', { name: 'dpu-1' })
+      .closest('table') as HTMLElement;
+    expect(within(table).getByText('Synced')).toBeInTheDocument();
+    expect(within(table).getByText('RebootRequired')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'dpu-1' })).toHaveAttribute(
+      'href',
+      '/k8s/ns/dpf-operator-system/provisioning.dpu.nvidia.com~v1alpha1~DPU/dpu-1',
+    );
+    expect(screen.getByRole('link', { name: 'nvd-srv-23' })).toHaveAttribute(
+      'href',
+      '/k8s/ns/clusters-tenant/metal3.io~v1alpha1~BareMetalHost/nvd-srv-23',
+    );
+    expect(
+      screen.getByText('1 host in 1 cluster requires a reboot'),
+    ).toBeInTheDocument();
+  });
+
+  it('filters mapping rows by status', () => {
+    setHook({ mapRows: [mapSynced, mapReboot], clusterNames: ['tenant'] });
+    render(<HostRebootsPage />);
+
+    fireEvent.change(screen.getByLabelText('Filter by status'), {
+      target: { value: 'RebootRequired' },
+    });
+
+    expect(screen.queryByText('dpu-1')).not.toBeInTheDocument();
+    expect(screen.getByText('dpu-2')).toBeInTheDocument();
   });
 });
