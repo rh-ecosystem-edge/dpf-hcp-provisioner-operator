@@ -42,6 +42,40 @@ rules:
   - update
   - watch
 - apiGroups:
+  - agent-install.openshift.io
+  resources:
+  - agents
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - cluster.open-cluster-management.io
+  resources:
+  - managedclusters
+  verbs:
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - cluster.open-cluster-management.io
+  resources:
+  - managedclusters/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - cluster.x-k8s.io
+  resources:
+  - machines
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
   - coordination.k8s.io
   resources:
   - leases
@@ -73,6 +107,23 @@ rules:
   - nodepools/status
   verbs:
   - get
+- apiGroups:
+  - infrastructure.cluster.x-k8s.io
+  resources:
+  - agentmachines
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - metal3.io
+  resources:
+  - baremetalhosts
+  verbs:
+  - get
+  - list
+  - patch
+  - watch
 - apiGroups:
   - metallb.io
   resources:
@@ -121,4 +172,14 @@ rules:
   - list
   - patch
   - update
+  - watch
+- apiGroups:
+  - provisioning.dpu.nvidia.com
+  resources:
+  - dpudevices
+  - dpunodes
+  - dpus
+  verbs:
+  - get
+  - list
   - watch

@@ -21,14 +21,17 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	clusterv1 "open-cluster-management.io/api/cluster/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
@@ -43,9 +46,11 @@ import (
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/common"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/bluefield"
+	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/bmhinventory"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/dpucluster"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/finalizer"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/hostedcluster"
+	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/hostreboot"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/kubeconfiginjection"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/metallb"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/secrets"
@@ -65,6 +70,8 @@ func init() {
 	utilruntime.Must(dpuprovisioningv1alpha1.AddToScheme(scheme))
 	utilruntime.Must(hyperv1.AddToScheme(scheme))
 	utilruntime.Must(metallbv1beta1.AddToScheme(scheme))
+	utilruntime.Must(bmov1alpha1.AddToScheme(scheme))
+	utilruntime.Must(clusterv1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
@@ -278,6 +285,39 @@ func main() {
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "DPFHCPProvisioner")
 		os.Exit(1)
+	}
+
+	if supported, err := bmhinventory.IsBMHAPISupported(mgr.GetRESTMapper()); err != nil {
+		setupLog.Error(err, "unable to discover BareMetalHost API")
+		os.Exit(1)
+	} else if supported {
+		if err := (&bmhinventory.Resolver{
+			Client:   client,
+			Redfish:  bmhinventory.NewHTTPRedfishClient(),
+			Recorder: mgr.GetEventRecorderFor("bmhinventory"),
+			Resync:   10 * time.Minute,
+		}).SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "BMHInventory")
+			os.Exit(1)
+		}
+	} else {
+		setupLog.Info("BareMetalHost API not found; BMH inventory resolver disabled")
+	}
+
+	if supported, err := hostreboot.IsHostRebootAPISupported(mgr.GetRESTMapper()); err != nil {
+		setupLog.Error(err, "unable to discover host reboot APIs")
+		os.Exit(1)
+	} else if supported {
+		if err := (&hostreboot.Reconciler{
+			Client:    client,
+			APIReader: mgr.GetAPIReader(),
+			Recorder:  mgr.GetEventRecorderFor("hostreboot"),
+		}).SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "HostReboot")
+			os.Exit(1)
+		}
+	} else {
+		setupLog.Info("ManagedCluster/Agent/AgentMachine/Machine APIs not found; host reboot notifier disabled")
 	}
 	// +kubebuilder:scaffold:builder
 

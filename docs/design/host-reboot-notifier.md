@@ -1,0 +1,112 @@
+# Host reboot notifier
+
+Phase 1 surfaces a DPF external host-reboot request on the tenant cluster's ACM
+`ManagedCluster`. It does not drain or reboot anything; phase 2 will.
+
+## Mapping chain
+
+The DPU and the host meet physically at PCIe. The one value both sides expose is
+the DPU serial:
+
+```
+DPUNode  ←  DPU.spec.dpuNodeName  ←  DPU.spec.dpuDeviceName  ←  DPUDevice.spec.serialNumber
+DPUDevice.serial  ↔  BareMetalHost  host.dpu.hcp.io/dpu-serials
+BMH  ←  Agent label agent-install.openshift.io/bmh
+Agent.spec.clusterDeploymentName  →  ManagedCluster
+Agent label agentMachineRef + annotation agentMachineRefNamespace
+  →  AgentMachine  →  owner Machine.status.nodeRef  →  tenant Node
+```
+
+## BMH inventory resolver
+
+`internal/controller/bmhinventory` is the only component that reads BMC secrets
+and calls Redfish. It watches `BareMetalHost`s and:
+
+1. Reads `spec.bmc.address`, `spec.bmc.credentialsName`, and
+   `spec.bmc.disableCertificateVerification`.
+2. Reads the credentials Secret (`username`/`password`); credentials are never
+   logged.
+3. Walks `/redfish/v1/Chassis` and `/redfish/v1/Systems`, following
+   `PCIeDevices` and `NetworkAdapters` where present. On iDRAC the BlueField
+   appears under `Chassis/System.Embedded.1/PCIeDevices` and
+   `NetworkAdapters/NIC.Slot.7`.
+4. Collects NVIDIA/Mellanox `SerialNumber` values, trims them, and keeps only
+   the serials DPF actually manages (`DPUDevice.spec.serialNumber`). A ConnectX
+   NIC on the same host is filtered out by that intersection.
+5. Merge-patches only `host.dpu.hcp.io/dpu-serials` on the BMH.
+
+No serial found → no annotation, `DPUSerialNotFound` event. BMC error → no
+annotation, `BMCRedfishError` event. A periodic resync handles card replacement.
+
+## Notifier
+
+`internal/controller/hostreboot` reconciles each `ManagedCluster`:
+
+1. Lists live DPUNodes (external method, DPF reboot annotation,
+   `DPUNodeRebootInProgress=True` with reason `WaitForExternalReboot`).
+2. Resolves DPU → serial → BMH → Agent → cluster/Node as above.
+3. Groups hosts by BMH and writes `host.dpu.hcp.io/reboot-required` on the
+   ManagedCluster plus the `HostRebootRequired` condition.
+
+The annotation is the machine snapshot:
+
+```json
+{
+  "version": 1,
+  "clusterUID": "c3137fec-...",
+  "hosts": [
+    {
+      "bmh": {"namespace": "clusters-tenant", "name": "nvd-srv-23", "uid": "..."},
+      "node": "e8-9e-49-91-b1-3e",
+      "agent": {"namespace": "clusters-tenant", "name": "827ceea8-...", "uid": "..."},
+      "dpuNodes": [{"namespace": "dpf-operator-system", "name": "dpu-node-worker-1", "uid": "..."}],
+      "dpuDevices": ["mt2536600emj"],
+      "method": "",
+      "since": "2026-12-02T10:00:00Z"
+    }
+  ],
+  "invalidSources": []
+}
+```
+
+The condition is the human summary: `True/HostRebootPending` with a count and at
+most five host names, `True/HostMappingInvalid` for live sources that resolve to
+this cluster but lack an AgentMachine/Machine, `True/HostRebootRecordTooLarge`
+above 200 KiB, and `False/NoHostRebootRequired` otherwise.
+
+## Trigger
+
+Only the DPF external hold publishes. The `script` path also sets
+`DPUNodeRebootInProgress=True`, but only after creating the reboot Job, so it
+cannot distinguish "please reboot" from "I already rebooted". The lab's current
+`custom-reboot-script` DPUNode is therefore ignored; switch the DPUNode to
+`external` for the pre-reboot notification.
+
+## Activation
+
+Each controller registers only when its APIs exist:
+
+- Resolver: `metal3.io/v1alpha1 BareMetalHost`.
+- Notifier: `ManagedCluster`, `BareMetalHost`, `Agent`, `AgentMachine`,
+  `Machine`.
+
+Installing those APIs later requires an operator restart.
+
+## Failure modes
+
+- No BMH / no Agent: `HostNotBound` event, no record; the DPUNode condition
+  remains the provider-side signal.
+- Two BMHs claim the same serial, or two Agents claim one BMH: event, no record.
+- Missing AgentMachine/Machine: `HostMappingInvalid`, the DPUNode is listed in
+  `invalidSources`.
+- Machine has no `status.nodeRef`: the host is joining; no entry.
+- Agent deleted: the entry drops on the next reconcile.
+- BMC vendor that does not expose the serial: fall back to an inventory-written
+  `host.dpu.hcp.io/dpu-serials` annotation.
+
+## Identity for phase 2
+
+`Machine.status.nodeRef.uid` is empty in this deployment. The record carries the
+Agent UID (`clusterUID` for the cluster). Phase 2 must revalidate the BMH, Agent
+and ManagedCluster UIDs and verify the Node through ACM before draining; a
+vanished cluster or host cancels the operation.
