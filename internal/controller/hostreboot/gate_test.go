@@ -14,7 +14,7 @@ func TestIsHostRebootAPISupported(t *testing.T) {
 		clusterv1.GroupVersion,
 		bmov1alpha1.GroupVersion,
 		{Group: "agent-install.openshift.io", Version: "v1beta1"},
-		{Group: "infrastructure.cluster.x-k8s.io", Version: "v1beta1"},
+		{Group: "capi-provider.agent-install.openshift.io", Version: "v1beta1"},
 		{Group: "cluster.x-k8s.io", Version: "v1beta1"},
 	}
 	complete := meta.NewDefaultRESTMapper(gvs)

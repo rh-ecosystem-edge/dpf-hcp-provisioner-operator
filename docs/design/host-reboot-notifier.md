@@ -14,7 +14,8 @@ DPUDevice.serial  ↔  BareMetalHost  host.dpu.hcp.io/dpu-serials
 BMH  ←  Agent label agent-install.openshift.io/bmh
 Agent.spec.clusterDeploymentName  →  ManagedCluster
 Agent label agentMachineRef + annotation agentMachineRefNamespace
-  →  AgentMachine  →  owner Machine.status.nodeRef  →  tenant Node
+  →  AgentMachine (capi-provider.agent-install.openshift.io)
+  →  owner Machine.status.nodeRef  →  tenant Node
 ```
 
 ## BMH inventory resolver

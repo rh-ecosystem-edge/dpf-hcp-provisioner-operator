@@ -11,7 +11,7 @@ var hostRebootAPIs = []schema.GroupVersionKind{
 	clusterv1.GroupVersion.WithKind("ManagedCluster"),
 	bmov1alpha1.GroupVersion.WithKind("BareMetalHost"),
 	{Group: "agent-install.openshift.io", Version: "v1beta1", Kind: "Agent"},
-	{Group: "infrastructure.cluster.x-k8s.io", Version: "v1beta1", Kind: "AgentMachine"},
+	{Group: "capi-provider.agent-install.openshift.io", Version: "v1beta1", Kind: "AgentMachine"},
 	{Group: "cluster.x-k8s.io", Version: "v1beta1", Kind: "Machine"},
 }
 

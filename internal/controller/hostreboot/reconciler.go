@@ -37,7 +37,7 @@ var (
 		Group: "agent-install.openshift.io", Version: "v1beta1", Kind: "Agent",
 	}
 	agentMachineGVK = schema.GroupVersionKind{
-		Group: "infrastructure.cluster.x-k8s.io", Version: "v1beta1", Kind: "AgentMachine",
+		Group: "capi-provider.agent-install.openshift.io", Version: "v1beta1", Kind: "AgentMachine",
 	}
 	machineGVK = schema.GroupVersionKind{
 		Group: "cluster.x-k8s.io", Version: "v1beta1", Kind: "Machine",
@@ -63,7 +63,7 @@ type resolution struct {
 // +kubebuilder:rbac:groups=provisioning.dpu.nvidia.com,resources=dpudevices,verbs=get;list;watch
 // +kubebuilder:rbac:groups=metal3.io,resources=baremetalhosts,verbs=get;list;watch
 // +kubebuilder:rbac:groups=agent-install.openshift.io,resources=agents,verbs=get;list;watch
-// +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=agentmachines,verbs=get;list;watch
+// +kubebuilder:rbac:groups=capi-provider.agent-install.openshift.io,resources=agentmachines,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machines,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cluster.open-cluster-management.io,resources=managedclusters,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=cluster.open-cluster-management.io,resources=managedclusters/status,verbs=get;update;patch
