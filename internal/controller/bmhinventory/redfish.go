@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -72,18 +73,38 @@ func (c *HTTPRedfishClient) SerialNumbers(ctx context.Context, bmcURL string, cr
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	httpClient := &http.Client{Timeout: timeout, Transport: transport}
+	httpClient := &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		// BMC credentials are sent as Basic auth; never let a redirect strip
+		// TLS or move them to another host.
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many BMC redirects")
+			}
+			if req.URL.Scheme != "https" {
+				return fmt.Errorf("refusing BMC redirect to %s", req.URL.Scheme)
+			}
+			if req.URL.Host != via[0].URL.Host {
+				return errors.New("refusing BMC redirect to another host")
+			}
+			return nil
+		},
+	}
 
 	serials := make(map[string]struct{})
-	var failures int
-	if err := collectRoot(ctx, httpClient, base, "/redfish/v1/Chassis", creds, serials); err != nil {
-		failures++
+	var lastErr error
+	for _, rootPath := range []string{"/redfish/v1/Chassis", "/redfish/v1/Systems"} {
+		if err := collectRoot(ctx, httpClient, base, rootPath, creds, serials); err != nil {
+			if isNotFound(err) {
+				continue
+			}
+			// A partial inventory would overwrite a good mapping on the BMH.
+			lastErr = err
+		}
 	}
-	if err := collectRoot(ctx, httpClient, base, "/redfish/v1/Systems", creds, serials); err != nil {
-		failures++
-	}
-	if failures == 2 {
-		return nil, fmt.Errorf("redfish inventory unavailable at %s", base)
+	if lastErr != nil {
+		return nil, fmt.Errorf("redfish inventory incomplete at %s: %w", base, lastErr)
 	}
 
 	out := make([]string, 0, len(serials))
@@ -151,6 +172,21 @@ func isNVIDIAMellanox(manufacturer string) bool {
 	return strings.Contains(value, "mellanox") || strings.Contains(value, "nvidia")
 }
 
+type statusError struct {
+	code   int
+	url    string
+	status string
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("GET %s: %s", e.url, e.status)
+}
+
+func isNotFound(err error) bool {
+	var statusErr *statusError
+	return errors.As(err, &statusErr) && statusErr.code == http.StatusNotFound
+}
+
 func getJSON(ctx context.Context, httpClient *http.Client, rawURL string, creds Credentials, out any) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -163,10 +199,10 @@ func getJSON(ctx context.Context, httpClient *http.Client, rawURL string, creds 
 	if err != nil {
 		return err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		_, _ = io.Copy(io.Discard, response.Body)
-		return fmt.Errorf("GET %s: %s", rawURL, response.Status)
+		return &statusError{code: response.StatusCode, url: rawURL, status: response.Status}
 	}
 	return json.NewDecoder(response.Body).Decode(out)
 }
@@ -181,24 +217,36 @@ func baseFromURL(rawURL string) string {
 	return strings.TrimRight(parsed.String(), "/")
 }
 
-// NormalizeBMCURL converts the BMH BMC address into an HTTP(S) base URL.
-// It accepts redfish-virtualmedia+https://..., redfish://... and plain
-// http(s)://... and strips a trailing /redfish/v1.
+// NormalizeBMCURL converts the BMH BMC address into an HTTPS base URL. BMC
+// credentials are sent as Basic auth, so plain HTTP and embedded userinfo are
+// rejected. It accepts redfish-virtualmedia+https://..., redfish-virtualmedia://
+// (Metal3's alternate spelling), redfish://... and plain https://... and strips
+// a trailing /redfish/v1.
 func NormalizeBMCURL(raw string) (string, error) {
 	value := strings.TrimSpace(raw)
 	if value == "" {
 		return "", fmt.Errorf("empty BMC address")
 	}
-	value = strings.TrimPrefix(value, "redfish-virtualmedia+")
-	if strings.HasPrefix(value, "redfish://") {
-		value = "https://" + strings.TrimPrefix(value, "redfish://")
+	lower := strings.ToLower(value)
+	switch {
+	case strings.HasPrefix(lower, "redfish-virtualmedia+https://"):
+		value = "https://" + value[len("redfish-virtualmedia+https://"):]
+	case strings.HasPrefix(lower, "redfish-virtualmedia+http://"):
+		return "", fmt.Errorf("unsupported BMC scheme %q; https is required", "http")
+	case strings.HasPrefix(lower, "redfish-virtualmedia://"):
+		value = "https://" + value[len("redfish-virtualmedia://"):]
+	case strings.HasPrefix(lower, "redfish://"):
+		value = "https://" + value[len("redfish://"):]
 	}
 	parsed, err := url.Parse(value)
 	if err != nil {
 		return "", fmt.Errorf("parse BMC address: %w", err)
 	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return "", fmt.Errorf("unsupported BMC scheme %q", parsed.Scheme)
+	if parsed.Scheme != "https" {
+		return "", fmt.Errorf("unsupported BMC scheme %q; https is required", parsed.Scheme)
+	}
+	if parsed.User != nil {
+		return "", fmt.Errorf("BMC address must not embed credentials")
 	}
 	if parsed.Host == "" {
 		return "", fmt.Errorf("BMC address has no host")
@@ -207,4 +255,29 @@ func NormalizeBMCURL(raw string) (string, error) {
 	parsed.RawQuery = ""
 	parsed.Fragment = ""
 	return strings.TrimRight(parsed.String(), "/"), nil
+}
+
+// BMCAddressHost returns the host portion of a BMC address for logs and events.
+// It never includes userinfo.
+func BMCAddressHost(raw string) string {
+	value := strings.TrimSpace(raw)
+	lower := strings.ToLower(value)
+	switch {
+	case strings.HasPrefix(lower, "redfish-virtualmedia+"):
+		value = value[len("redfish-virtualmedia+"):]
+	case strings.HasPrefix(lower, "redfish-virtualmedia://"):
+		value = "https://" + value[len("redfish-virtualmedia://"):]
+	case strings.HasPrefix(lower, "redfish://"):
+		value = "https://" + value[len("redfish://"):]
+	}
+	if parsed, err := url.Parse(value); err == nil && parsed.Host != "" {
+		return parsed.Host
+	}
+	if i := strings.IndexAny(value, "/?#"); i >= 0 {
+		value = value[:i]
+	}
+	if i := strings.LastIndex(value, "@"); i >= 0 {
+		value = value[i+1:]
+	}
+	return strings.TrimSpace(value)
 }

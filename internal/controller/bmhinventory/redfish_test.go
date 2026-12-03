@@ -99,14 +99,14 @@ func idracHandler(user, pass string) http.Handler {
 }
 
 func TestHTTPRedfishClientSerialNumbers(t *testing.T) {
-	server := httptest.NewServer(idracHandler("root", "calvin"))
+	server := httptest.NewTLSServer(idracHandler("root", "calvin"))
 	defer server.Close()
 
 	got, err := NewHTTPRedfishClient().SerialNumbers(
 		context.Background(),
 		server.URL,
 		Credentials{Username: "root", Password: "calvin"},
-		false,
+		true,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +137,7 @@ func TestHTTPRedfishClientInsecureTLS(t *testing.T) {
 }
 
 func TestHTTPRedfishClientError(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
 	defer server.Close()
@@ -146,9 +146,58 @@ func TestHTTPRedfishClientError(t *testing.T) {
 		context.Background(),
 		server.URL,
 		Credentials{Username: "root", Password: "calvin"},
-		false,
+		true,
 	); err == nil {
 		t.Fatal("want an error for HTTP 500")
+	}
+}
+
+func TestHTTPRedfishClientPartialInventoryFails(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/redfish/v1/Chassis", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	})
+	mux.HandleFunc("/redfish/v1/Systems", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"Members":[]}`))
+	})
+	server := httptest.NewTLSServer(mux)
+	defer server.Close()
+
+	// One reachable root must not produce a partial list that would overwrite
+	// a good mapping on the BMH.
+	if _, err := NewHTTPRedfishClient().SerialNumbers(
+		context.Background(),
+		server.URL,
+		Credentials{Username: "root", Password: "calvin"},
+		true,
+	); err == nil {
+		t.Fatal("want an error when one inventory root fails")
+	}
+}
+
+func TestHTTPRedfishClientRefusesTLSRedirect(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"Members":[]}`))
+	}))
+	defer plain.Close()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/redfish/v1/Chassis", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL+"/redfish/v1/Chassis", http.StatusTemporaryRedirect)
+	})
+	mux.HandleFunc("/redfish/v1/Systems", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"Members":[]}`))
+	})
+	server := httptest.NewTLSServer(mux)
+	defer server.Close()
+
+	if _, err := NewHTTPRedfishClient().SerialNumbers(
+		context.Background(),
+		server.URL,
+		Credentials{Username: "root", Password: "calvin"},
+		true,
+	); err == nil {
+		t.Fatal("want an error for an HTTPS-to-HTTP redirect")
 	}
 }
 
@@ -160,12 +209,16 @@ func TestNormalizeBMCURL(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "redfish virtual media", raw: "redfish-virtualmedia+https://10.6.136.2", want: "https://10.6.136.2"},
+		{name: "redfish virtual media alternate", raw: "redfish-virtualmedia://10.6.136.2", want: "https://10.6.136.2"},
 		{name: "redfish scheme", raw: "redfish://10.6.136.2", want: "https://10.6.136.2"},
 		{name: "trailing slash", raw: "https://10.6.136.2/", want: "https://10.6.136.2"},
 		{name: "redfish root path", raw: "https://10.6.136.2/redfish/v1", want: "https://10.6.136.2"},
 		{name: "plain https", raw: "https://10.6.136.2", want: "https://10.6.136.2"},
 		{name: "empty", raw: "", wantErr: true},
 		{name: "unsupported scheme", raw: "ftp://10.6.136.2", wantErr: true},
+		{name: "plain http rejected", raw: "http://10.6.136.2", wantErr: true},
+		{name: "virtual media http rejected", raw: "redfish-virtualmedia+http://10.6.136.2", wantErr: true},
+		{name: "embedded credentials rejected", raw: "https://root:calvin@10.6.136.2", wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
