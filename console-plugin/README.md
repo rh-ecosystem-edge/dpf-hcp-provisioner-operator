@@ -24,9 +24,12 @@ since) and a separate table for DPU nodes the operator could not map to a host.
 
 ```bash
 docker build --platform linux/amd64 \
-  -t quay.io/itsoiref/dpu-host-reboot-console-plugin:<tag> console-plugin
-docker push quay.io/itsoiref/dpu-host-reboot-console-plugin:<tag>
+  -t quay.io/itsoiref/dpf-hcp-provisioner-operator:console-plugin-<tag> console-plugin
+docker push quay.io/itsoiref/dpf-hcp-provisioner-operator:console-plugin-<tag>
 ```
+
+The plugin image shares the public operator repository. The chart defaults to
+the tested `console-plugin-b17da8a3` tag.
 
 ## Install
 
@@ -35,7 +38,7 @@ helm upgrade --install dpu-host-reboot-console-plugin \
   helm/dpu-host-reboot-console-plugin \
   --namespace dpf-hcp-provisioner-system \
   --create-namespace \
-  --set plugin.image.tag=<tag>
+  --set plugin.image.tag=console-plugin-<tag>
 ```
 
 The post-install Job appends `dpu-host-reboot-plugin` to the console operator's
