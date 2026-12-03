@@ -1,6 +1,6 @@
 {
   "name": "dpu-host-reboot-plugin",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "commonjs",
   "scripts": {
@@ -34,7 +34,7 @@
   },
   "consolePlugin": {
     "name": "dpu-host-reboot-plugin",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "displayName": "DPUs",
     "description": "Hosts that requested an external reboot from DPF",
     "exposedModules": {

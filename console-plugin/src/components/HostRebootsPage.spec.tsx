@@ -11,7 +11,7 @@ jest.mock('@openshift-console/dynamic-plugin-sdk', () => ({
 }));
 
 import { useHostReboots } from '../hooks/useHostReboots';
-import type { HostMapEntry } from '../hostmap';
+import type { HostMap, HostMapEntry } from '../hostmap';
 import type { HostRow, InvalidRow } from '../types';
 import { HostRebootsPage } from './HostRebootsPage';
 
@@ -36,6 +36,8 @@ function hostRow(overrides: Partial<HostRow> = {}): HostRow {
 function setHook(overrides: {
   rows?: HostRow[];
   mapRows?: HostMapEntry[];
+  maps?: HostMap[];
+  truncated?: boolean;
   invalidRows?: InvalidRow[];
   parseErrors?: Array<{ cluster: string; error: string }>;
   clusterNames?: string[];
@@ -45,6 +47,8 @@ function setHook(overrides: {
   hook.mockReturnValue({
     rows: [],
     mapRows: [],
+    maps: [],
+    truncated: false,
     invalidRows: [],
     parseErrors: [],
     clusterNames: [],
@@ -196,5 +200,58 @@ describe('HostRebootsPage', () => {
 
     expect(screen.queryByText('dpu-1')).not.toBeInTheDocument();
     expect(screen.getByText('dpu-2')).toBeInTheDocument();
+  });
+
+  it('keeps reboot rows from clusters that have no map', () => {
+    setHook({
+      mapRows: [mapReboot],
+      rows: [
+        hostRow({
+          cluster: 'other',
+          bmh: { namespace: 'clusters-other', name: 'nvd-srv-99' },
+          node: 'worker-9',
+          agent: { namespace: 'clusters-other', name: 'agent-9' },
+          dpuNodes: [{ namespace: 'other', name: 'dpu-node-worker-9' }],
+        }),
+      ],
+      clusterNames: ['other', 'tenant'],
+    });
+    render(<HostRebootsPage />);
+
+    expect(screen.getByText('nvd-srv-99')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'dpu-2' })).toBeInTheDocument();
+    expect(
+      screen.getByText('2 hosts in 2 clusters require a reboot'),
+    ).toBeInTheDocument();
+  });
+
+  it('counts two DPUs on one host once', () => {
+    setHook({
+      mapRows: [
+        mapReboot,
+        {
+          ...mapReboot,
+          dpu: { namespace: 'dpf-operator-system', name: 'dpu-3' },
+          dpuNode: { namespace: 'dpf-operator-system', name: 'dpu-node-worker-3' },
+        },
+      ],
+      clusterNames: ['tenant'],
+    });
+    render(<HostRebootsPage />);
+    expect(
+      screen.getByText('1 host in 1 cluster requires a reboot'),
+    ).toBeInTheDocument();
+  });
+
+  it('warns when the map was truncated', () => {
+    const map: HostMap = {
+      version: 1,
+      truncated: true,
+      cluster: 'tenant',
+      dpus: [],
+    };
+    setHook({ maps: [map], truncated: true, mapRows: [mapSynced] });
+    render(<HostRebootsPage />);
+    expect(screen.getByText('The DPU map is truncated')).toBeInTheDocument();
   });
 });

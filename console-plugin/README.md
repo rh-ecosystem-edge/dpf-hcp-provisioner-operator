@@ -1,24 +1,33 @@
 # DPUs console plugin
 
-An OpenShift/ACM console dynamic plugin that shows which hosts in which managed
-clusters currently require an external reboot. It reads the
-`host.dpu.hcp.io/reboot-required` annotation published by the
-`dpf-hcp-provisioner-operator` host reboot notifier on each `ManagedCluster`.
+An OpenShift/ACM console dynamic plugin that shows, per managed cluster, how
+each DPF `DPU` maps to its physical host — BareMetalHost, Agent, AgentMachine,
+Machine and Node — together with a status, and which hosts currently require an
+external reboot. It reads two annotations the `dpf-hcp-provisioner-operator`
+publishes on each `ManagedCluster`:
 
-The page appears under **DPU → Hosts** in the administrator perspective. It
-shows one row per host (BareMetalHost, cluster, node, agent, DPU nodes, method,
-since) and a separate table for DPU nodes the operator could not map to a host.
+- `host.dpu.hcp.io/dpu-map` — the versioned DPU-to-host snapshot.
+- `host.dpu.hcp.io/reboot-required` — the smaller reboot record. It is used as
+  the fallback for clusters whose operator does not publish a map.
+
+The page appears under **Fleet management → Infrastructure → DPUs**.
+
+Statuses: `Synced`, `RebootRequired`, `NodeJoining`, `Invalid`, `AgentMissing`,
+`Ambiguous`, `Unmapped`, `Orphan`. The alert counts hosts, not DPUs, so two DPUs
+on one BareMetalHost count once. If the map exceeds its annotation budget the
+operator keeps the rows that need attention first and sets `truncated: true`;
+the page shows an information alert.
 
 ## Prerequisites
 
-- OpenShift 4.22 with the ACM console (`acm` plugin) installed.
+- OpenShift 4.22 with MCE/ACM, which provides the `acm` console perspective.
 - `cluster-admin` for the install: the chart creates a `ConsolePlugin`, a
   cluster-scoped patcher `ClusterRole`, and a hook Job that edits
   `consoles.operator.openshift.io/cluster.spec.plugins`.
-- The `dpf-hcp-provisioner-operator` notifier running on the hub and writing
-  reboot records (otherwise the page shows the empty state).
-- Console users need permission to list `ManagedCluster` objects; the standard
-  ACM roles provide it.
+- The `dpf-hcp-provisioner-operator` notifier running on the hub and publishing
+  the annotations (otherwise the page shows the empty state).
+- Console users need permission to get, list and watch `ManagedCluster`
+  objects; the standard ACM roles provide it.
 
 ## Build and push the image
 
@@ -28,8 +37,9 @@ docker build --platform linux/amd64 \
 docker push quay.io/itsoiref/dpf-hcp-provisioner-operator:console-plugin-<tag>
 ```
 
-The plugin image shares the public operator repository. The chart defaults to
-the tested `console-plugin-b17da8a3` tag.
+The plugin image shares the public operator repository. Update
+`plugin.image.tag` in `values.yaml` (or pass `--set`) after a push; the chart
+default is the last tested build.
 
 ## Install
 
@@ -38,11 +48,16 @@ helm upgrade --install dpu-host-reboot-console-plugin \
   helm/dpu-host-reboot-console-plugin \
   --namespace dpf-hcp-provisioner-system \
   --create-namespace \
+  --reset-values \
   --set plugin.image.tag=console-plugin-<tag>
 ```
 
-The post-install Job appends `dpu-host-reboot-plugin` to the console operator's
-plugin list. Reload the console after the Job completes.
+`--reset-values` matters on an upgrade: Helm otherwise reuses the values stored
+in the release and ignores changes in `values.yaml`.
+
+The post-install/post-upgrade Job appends `dpu-host-reboot-plugin` to the
+console operator's plugin list, preserving the existing order. Reload the
+console after the Job completes.
 
 ## Verify
 
@@ -51,11 +66,14 @@ oc get consoleplugin dpu-host-reboot-plugin
 oc get consoles.operator.openshift.io cluster -o jsonpath='{.spec.plugins}'
 oc -n dpf-hcp-provisioner-system get deploy,svc dpu-host-reboot-plugin
 oc -n dpf-hcp-provisioner-system get job dpu-host-reboot-plugin-patcher
+
+# The operator's snapshot for one cluster:
+oc get managedcluster tenant \
+  -o jsonpath='{.metadata.annotations.host\.dpu\.hcp\.io/dpu-map}' | jq .
 ```
 
-Then open the console, switch to the administrator perspective, and select
-**DPU → Hosts**. With no pending external reboot the page shows
-"No hosts require a reboot".
+Then open the console, switch to **Fleet management**, and select
+**Infrastructure → DPUs**.
 
 ## Uninstall
 

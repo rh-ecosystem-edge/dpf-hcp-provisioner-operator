@@ -20,6 +20,7 @@ import { useMemo, useState } from 'react';
 import { filterMapRows, filterRows } from '../filter';
 import { STATUS } from '../hostmap';
 import { useHostReboots } from '../hooks/useHostReboots';
+import type { SourceRef } from '../types';
 import { HostMapTable } from './HostMapTable';
 import { HostRebootsTable } from './HostRebootsTable';
 import { UnmappedTable } from './UnmappedTable';
@@ -31,14 +32,37 @@ function summary(count: number, clusters: number): string {
   return `${hosts} in ${clusterText} ${verb} a reboot`;
 }
 
+// Reboots are counted per host, not per DPU: two DPUs on one BMH are one
+// physical machine. Map rows and legacy rows can describe the same host, so
+// the key is the BMH (falling back to the node) within the cluster.
+function hostKey(
+  cluster: string,
+  bmh: SourceRef | undefined,
+  node: string | undefined,
+  fallback: string,
+): string {
+  if (bmh?.name) {
+    return `${cluster}|${bmh.namespace}/${bmh.name}`;
+  }
+  return `${cluster}|node:${node ?? ''}|${fallback}`;
+}
+
 export const HostRebootsPage = () => {
-  const { rows, mapRows, invalidRows, parseErrors, clusterNames, loaded, error } =
-    useHostReboots();
+  const {
+    rows,
+    mapRows,
+    maps,
+    truncated,
+    invalidRows,
+    parseErrors,
+    clusterNames,
+    loaded,
+    error,
+  } = useHostReboots();
   const [search, setSearch] = useState('');
   const [cluster, setCluster] = useState('');
   const [status, setStatus] = useState('');
 
-  const usingMap = mapRows.length > 0;
   const filteredMap = useMemo(
     () => filterMapRows(mapRows, { search, cluster, status }),
     [mapRows, search, cluster, status],
@@ -48,17 +72,35 @@ export const HostRebootsPage = () => {
     [rows, search, cluster],
   );
 
-  const rebootRows = usingMap
-    ? mapRows.filter((row) => row.status === STATUS.rebootRequired)
-    : [];
-  const rebootCount = usingMap ? rebootRows.length : rows.length;
-  const rebootClusters = new Set(
-    (usingMap ? rebootRows : rows).map((row) => row.cluster),
-  ).size;
+  const rebootHosts = useMemo(() => {
+    const keys = new Map<string, string>();
+    for (const row of mapRows) {
+      if (row.status !== STATUS.rebootRequired) {
+        continue;
+      }
+      keys.set(
+        hostKey(row.cluster, row.bmh, row.node, row.dpu.name),
+        row.cluster,
+      );
+    }
+    for (const row of rows) {
+      keys.set(hostKey(row.cluster, row.bmh, row.node, ''), row.cluster);
+    }
+    return keys;
+  }, [mapRows, rows]);
+  const rebootClusters = new Set(rebootHosts.values()).size;
+
   const statuses = useMemo(
     () => Array.from(new Set(mapRows.map((row) => row.status))).sort(),
     [mapRows],
   );
+  const machineApiVersion = maps.find(
+    (map) => map.machineApiVersion,
+  )?.machineApiVersion;
+  const agentMachineApiVersion = maps.find(
+    (map) => map.agentMachineApiVersion,
+  )?.agentMachineApiVersion;
+  const hasRows = mapRows.length > 0 || rows.length > 0;
 
   return (
     <>
@@ -74,12 +116,22 @@ export const HostRebootsPage = () => {
             {error.message}
           </Alert>
         ) : null}
-        {rebootCount > 0 ? (
+        {rebootHosts.size > 0 ? (
           <Alert
             variant="warning"
-            title={summary(rebootCount, rebootClusters)}
+            title={summary(rebootHosts.size, rebootClusters)}
             isInline
           />
+        ) : null}
+        {truncated ? (
+          <Alert
+            variant="info"
+            title="The DPU map is truncated"
+            isInline
+          >
+            The snapshot exceeded its annotation budget; hosts that need
+            attention are kept first and some synced DPUs are not shown.
+          </Alert>
         ) : null}
         {parseErrors.length > 0 ? (
           <Alert
@@ -115,7 +167,7 @@ export const HostRebootsPage = () => {
                 ))}
               </FormSelect>
             </ToolbarItem>
-            {usingMap ? (
+            {mapRows.length > 0 ? (
               <ToolbarItem>
                 <FormSelect
                   aria-label="Filter by status"
@@ -135,31 +187,40 @@ export const HostRebootsPage = () => {
         {!loaded && !error ? (
           <Spinner aria-label="Loading host reboot data" />
         ) : null}
-        {loaded && usingMap && filteredMap.length > 0 ? (
-          <HostMapTable rows={filteredMap} />
+
+        {/* Clusters without a usable map keep their reboot rows. */}
+        {loaded && rows.length > 0 && filteredHosts.length > 0 ? (
+          <HostRebootsTable rows={filteredHosts} />
         ) : null}
-        {loaded && usingMap && filteredMap.length === 0 ? (
+        {loaded && rows.length > 0 && filteredHosts.length === 0 ? (
+          <EmptyState
+            titleText="No hosts match the current filters"
+            variant={EmptyStateVariant.sm}
+          />
+        ) : null}
+
+        {loaded && mapRows.length > 0 && filteredMap.length > 0 ? (
+          <HostMapTable
+            rows={filteredMap}
+            machineApiVersion={machineApiVersion}
+            agentMachineApiVersion={agentMachineApiVersion}
+          />
+        ) : null}
+        {loaded && mapRows.length > 0 && filteredMap.length === 0 ? (
           <EmptyState
             titleText="No DPUs match the current filters"
             variant={EmptyStateVariant.sm}
           />
         ) : null}
-        {loaded && !usingMap && rows.length === 0 && !error ? (
+
+        {loaded && !hasRows && !error ? (
           <EmptyState
             titleText="No hosts require a reboot"
             icon={CheckCircleIcon}
             variant={EmptyStateVariant.sm}
           />
         ) : null}
-        {loaded && !usingMap && rows.length > 0 && filteredHosts.length === 0 ? (
-          <EmptyState
-            titleText="No hosts match the current filters"
-            variant={EmptyStateVariant.sm}
-          />
-        ) : null}
-        {loaded && !usingMap && filteredHosts.length > 0 ? (
-          <HostRebootsTable rows={filteredHosts} />
-        ) : null}
+
         {invalidRows.length > 0 ? <UnmappedTable rows={invalidRows} /> : null}
       </PageSection>
     </>

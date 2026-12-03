@@ -4,6 +4,7 @@ import type { FC } from 'react';
 import { STATUS, type HostMapEntry } from '../hostmap';
 import {
   agentLink,
+  agentMachineLink,
   bmhLink,
   clusterLink,
   dpuLink,
@@ -31,13 +32,24 @@ function RefLink({ href, name }: { href?: string; name?: string }) {
   return <a href={href}>{name}</a>;
 }
 
-function refCell(ref: SourceRef | undefined, link: (r: SourceRef) => string | undefined) {
+function refCell(
+  ref: SourceRef | undefined,
+  link: (r: SourceRef) => string | undefined,
+) {
   return <RefLink href={ref ? link(ref) : undefined} name={ref?.name} />;
 }
 
-type Props = { rows: HostMapEntry[] };
+type Props = {
+  rows: HostMapEntry[];
+  machineApiVersion?: string;
+  agentMachineApiVersion?: string;
+};
 
-export const HostMapTable: FC<Props> = ({ rows }) => (
+export const HostMapTable: FC<Props> = ({
+  rows,
+  machineApiVersion,
+  agentMachineApiVersion,
+}) => (
   <Table aria-label="DPU host mapping">
     <Thead>
       <Tr>
@@ -46,6 +58,7 @@ export const HostMapTable: FC<Props> = ({ rows }) => (
         <Th>Serial</Th>
         <Th>BMH</Th>
         <Th>Agent</Th>
+        <Th>AgentMachine</Th>
         <Th>Machine</Th>
         <Th>Node</Th>
         <Th>Cluster</Th>
@@ -60,7 +73,16 @@ export const HostMapTable: FC<Props> = ({ rows }) => (
           <Td dataLabel="Serial">{row.serial || '—'}</Td>
           <Td dataLabel="BMH">{refCell(row.bmh, bmhLink)}</Td>
           <Td dataLabel="Agent">{refCell(row.agent, agentLink)}</Td>
-          <Td dataLabel="Machine">{refCell(row.machine, machineLink)}</Td>
+          <Td dataLabel="AgentMachine">
+            {refCell(row.agentMachine, (ref) =>
+              agentMachineLink(ref, agentMachineApiVersion),
+            )}
+          </Td>
+          <Td dataLabel="Machine">
+            {refCell(row.machine, (ref) =>
+              machineLink(ref, machineApiVersion),
+            )}
+          </Td>
           <Td dataLabel="Node">
             {row.node ? <a href={nodeLink(row.node)}>{row.node}</a> : '—'}
           </Td>

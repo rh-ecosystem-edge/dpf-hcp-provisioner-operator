@@ -101,7 +101,6 @@ describe('useHostReboots', () => {
       dpus: [
         {
           dpu: { namespace: 'dpf-operator-system', name: 'dpu-1' },
-          cluster: 'tenant',
           status: 'Synced',
         },
       ],
@@ -121,6 +120,74 @@ describe('useHostReboots', () => {
     const { result } = renderHook(() => useHostReboots());
     expect(result.current.mapRows).toHaveLength(1);
     expect(result.current.mapRows[0].status).toBe('Synced');
+    expect(result.current.mapRows[0].cluster).toBe('tenant');
+  });
+
+  it('keeps the record for a cluster whose operator publishes no map', () => {
+    const hostMap = JSON.stringify({
+      version: 1,
+      dpus: [
+        {
+          dpu: { namespace: 'dpf-operator-system', name: 'dpu-1' },
+          status: 'Synced',
+        },
+      ],
+    });
+    watch.mockReturnValue([
+      [
+        {
+          metadata: {
+            name: 'tenant',
+            annotations: { 'host.dpu.hcp.io/dpu-map': hostMap },
+          },
+        },
+        {
+          metadata: {
+            name: 'legacy',
+            annotations: { 'host.dpu.hcp.io/reboot-required': validAnnotation },
+          },
+        },
+      ],
+      true,
+      null,
+    ]);
+    const { result } = renderHook(() => useHostReboots());
+    expect(result.current.mapRows).toHaveLength(1);
+    expect(result.current.rows).toHaveLength(1);
+    expect(result.current.rows[0].cluster).toBe('legacy');
+  });
+
+  it('ignores a snapshot left by a recreated cluster and uses the record', () => {
+    const hostMap = JSON.stringify({
+      version: 1,
+      clusterUID: 'uid-old',
+      dpus: [
+        {
+          dpu: { namespace: 'dpf-operator-system', name: 'dpu-1' },
+          status: 'Synced',
+        },
+      ],
+    });
+    watch.mockReturnValue([
+      [
+        {
+          metadata: {
+            name: 'tenant',
+            uid: 'uid-new',
+            annotations: {
+              'host.dpu.hcp.io/dpu-map': hostMap,
+              'host.dpu.hcp.io/reboot-required': validAnnotation,
+            },
+          },
+        },
+      ],
+      true,
+      null,
+    ]);
+    const { result } = renderHook(() => useHostReboots());
+    expect(result.current.mapRows).toEqual([]);
+    expect(result.current.rows).toHaveLength(1);
+    expect(result.current.parseErrors[0].error).toMatch(/stale/i);
   });
 
   it('keeps valid hosts when an entry is malformed', () => {

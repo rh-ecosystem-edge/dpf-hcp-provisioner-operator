@@ -32,11 +32,16 @@ export type HostMapEntry = {
 export type HostMap = {
   version: number;
   clusterUID?: string;
+  machineApiVersion?: string;
+  agentMachineApiVersion?: string;
+  truncated?: boolean;
   dpus: HostMapEntry[];
+  cluster: string;
 };
 
 export function parseHostMap(
   raw: string | undefined,
+  cluster: string,
 ): { map: HostMap | null; error: string | null } {
   if (!raw) {
     return { map: null, error: null };
@@ -60,7 +65,7 @@ export function parseHostMap(
 
   const rawEntries = Array.isArray(value.dpus) ? (value.dpus as unknown[]) : [];
   const dpus = rawEntries
-    .map(parseEntry)
+    .map((entry) => parseEntry(entry, cluster))
     .filter((entry): entry is HostMapEntry => entry !== null);
   const dropped = rawEntries.length - dpus.length;
 
@@ -69,6 +74,16 @@ export function parseHostMap(
       version: HOST_MAP_VERSION,
       clusterUID:
         typeof value.clusterUID === 'string' ? value.clusterUID : undefined,
+      machineApiVersion:
+        typeof value.machineApiVersion === 'string'
+          ? value.machineApiVersion
+          : undefined,
+      agentMachineApiVersion:
+        typeof value.agentMachineApiVersion === 'string'
+          ? value.agentMachineApiVersion
+          : undefined,
+      truncated: value.truncated === true,
+      cluster,
       dpus,
     },
     error:
@@ -98,31 +113,47 @@ function parseRef(value: unknown): SourceRef | null {
   return ref;
 }
 
-function optionalRef(value: unknown): SourceRef | undefined {
+function optionalRef(value: unknown): SourceRef | undefined | null {
   if (value === undefined || value === null) {
     return undefined;
   }
-  return parseRef(value) ?? undefined;
+  // A present but malformed ref makes the row untrustworthy: drop it rather
+  // than render a row with a silently missing link.
+  return parseRef(value);
 }
 
-function parseEntry(value: unknown): HostMapEntry | null {
+function parseEntry(value: unknown, cluster: string): HostMapEntry | null {
   if (!isObject(value)) {
     return null;
   }
   const dpu = parseRef(value.dpu);
-  if (!dpu || typeof value.cluster !== 'string' || typeof value.status !== 'string') {
+  if (!dpu || typeof value.status !== 'string') {
+    return null;
+  }
+  const dpuNode = optionalRef(value.dpuNode);
+  const bmh = optionalRef(value.bmh);
+  const agent = optionalRef(value.agent);
+  const agentMachine = optionalRef(value.agentMachine);
+  const machine = optionalRef(value.machine);
+  if (
+    dpuNode === null ||
+    bmh === null ||
+    agent === null ||
+    agentMachine === null ||
+    machine === null
+  ) {
     return null;
   }
   return {
     dpu,
-    dpuNode: optionalRef(value.dpuNode),
+    dpuNode,
     serial: typeof value.serial === 'string' ? value.serial : undefined,
-    bmh: optionalRef(value.bmh),
-    agent: optionalRef(value.agent),
-    agentMachine: optionalRef(value.agentMachine),
-    machine: optionalRef(value.machine),
+    bmh,
+    agent,
+    agentMachine,
+    machine,
     node: typeof value.node === 'string' ? value.node : undefined,
-    cluster: value.cluster,
+    cluster,
     status: value.status,
     reason: typeof value.reason === 'string' ? value.reason : undefined,
     since: typeof value.since === 'string' ? value.since : undefined,
