@@ -91,6 +91,25 @@ describe('HostRebootsPage', () => {
     ).toBeInTheDocument();
   });
 
+  it('does not keep a spinner after the watch fails', () => {
+    setHook({ error: new Error('forbidden'), loaded: false });
+    render(<HostRebootsPage />);
+    expect(
+      screen.queryByLabelText('Loading host reboot data'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('links each cluster to the ACM cluster details page', () => {
+    setHook({ rows: twoRows, clusterNames: ['tenant'] });
+    render(<HostRebootsPage />);
+    expect(
+      screen.getAllByRole('link', { name: 'tenant' })[0],
+    ).toHaveAttribute(
+      'href',
+      '/multicloud/infrastructure/clusters/details/~managed-cluster/tenant/overview',
+    );
+  });
+
   it('names clusters whose annotation could not be read', () => {
     setHook({
       parseErrors: [{ cluster: 'broken', error: 'invalid reboot record' }],

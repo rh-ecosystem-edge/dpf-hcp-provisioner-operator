@@ -1,9 +1,11 @@
 import {
   RECORD_VERSION,
   type ClusterRecord,
+  type Entry,
   type HostRow,
   type InvalidRow,
   type Record,
+  type SourceRef,
 } from './types';
 
 export function parseRecord(
@@ -27,7 +29,12 @@ export function parseRecord(
     return { record: null, error: 'invalid reboot record: not an object' };
   }
 
-  const candidate = value as Partial<Record>;
+  const candidate = value as {
+    version?: unknown;
+    clusterUID?: unknown;
+    hosts?: unknown;
+    invalidSources?: unknown;
+  };
   if (candidate.version !== RECORD_VERSION) {
     return {
       record: null,
@@ -35,16 +42,85 @@ export function parseRecord(
     };
   }
 
+  const rawHosts = Array.isArray(candidate.hosts)
+    ? (candidate.hosts as unknown[])
+    : [];
+  const hosts = rawHosts
+    .map(parseEntry)
+    .filter((entry): entry is Entry => entry !== null);
+
+  const rawInvalid = Array.isArray(candidate.invalidSources)
+    ? (candidate.invalidSources as unknown[])
+    : [];
+  const invalidSources = rawInvalid
+    .map(parseSourceRef)
+    .filter((ref): ref is SourceRef => ref !== null);
+
+  const dropped = rawHosts.length - hosts.length + (rawInvalid.length - invalidSources.length);
+
   return {
     record: {
       version: RECORD_VERSION,
-      clusterUID: candidate.clusterUID,
-      hosts: Array.isArray(candidate.hosts) ? candidate.hosts : [],
-      invalidSources: Array.isArray(candidate.invalidSources)
-        ? candidate.invalidSources
-        : [],
+      clusterUID:
+        typeof candidate.clusterUID === 'string'
+          ? candidate.clusterUID
+          : undefined,
+      hosts,
+      invalidSources,
     },
-    error: null,
+    error: dropped > 0 ? `invalid reboot record: dropped ${dropped} malformed entries` : null,
+  };
+}
+
+function isObject(value: unknown): value is { [key: string]: unknown } {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function asString(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function parseSourceRef(value: unknown): SourceRef | null {
+  if (!isObject(value)) {
+    return null;
+  }
+  const namespace = asString(value.namespace);
+  const name = asString(value.name);
+  if (!namespace || !name) {
+    return null;
+  }
+  const ref: SourceRef = { namespace, name };
+  if (typeof value.uid === 'string') {
+    ref.uid = value.uid;
+  }
+  return ref;
+}
+
+function parseEntry(value: unknown): Entry | null {
+  if (!isObject(value)) {
+    return null;
+  }
+  const bmh = parseSourceRef(value.bmh);
+  const agent = parseSourceRef(value.agent);
+  if (!bmh || !agent) {
+    return null;
+  }
+  return {
+    bmh,
+    node: asString(value.node),
+    agent,
+    dpuNodes: Array.isArray(value.dpuNodes)
+      ? (value.dpuNodes as unknown[])
+          .map(parseSourceRef)
+          .filter((ref): ref is SourceRef => ref !== null)
+      : [],
+    dpuDevices: Array.isArray(value.dpuDevices)
+      ? (value.dpuDevices as unknown[]).filter(
+          (device): device is string => typeof device === 'string',
+        )
+      : [],
+    method: typeof value.method === 'string' ? value.method : undefined,
+    since: asString(value.since),
   };
 }
 

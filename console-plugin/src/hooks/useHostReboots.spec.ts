@@ -89,9 +89,32 @@ describe('useHostReboots', () => {
 
   it('surfaces a watch error', () => {
     const error = new Error('forbidden');
-    watch.mockReturnValue([undefined, true, error]);
+    watch.mockReturnValue([[], false, error]);
     const { result } = renderHook(() => useHostReboots());
     expect(result.current.error).toBe(error);
-    expect(result.current.loaded).toBe(true);
+    expect(result.current.loaded).toBe(false);
+  });
+
+  it('keeps valid hosts when an entry is malformed', () => {
+    const annotation = JSON.stringify({
+      version: 1,
+      hosts: [{}, JSON.parse(validAnnotation).hosts[0]],
+    });
+    watch.mockReturnValue([
+      [
+        {
+          metadata: {
+            name: 'tenant',
+            annotations: { 'host.dpu.hcp.io/reboot-required': annotation },
+          },
+        },
+      ],
+      true,
+      null,
+    ]);
+    const { result } = renderHook(() => useHostReboots());
+    expect(result.current.rows).toHaveLength(1);
+    expect(result.current.rows[0].node).toBe('worker-1');
+    expect(result.current.parseErrors[0].cluster).toBe('tenant');
   });
 });

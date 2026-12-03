@@ -36,6 +36,33 @@ describe('parseRecord', () => {
     expect(result.record?.hosts[0].bmh.name).toBe('nvd-srv-23');
     expect(result.record?.invalidSources).toEqual([]);
   });
+
+  it('drops malformed entries and reports them', () => {
+    const result = parseRecord(
+      JSON.stringify({
+        version: 1,
+        hosts: [{}, null, validEntry],
+        invalidSources: [null, { namespace: 'ns', name: 'dpu-ok' }],
+      }),
+    );
+    expect(result.record?.hosts).toHaveLength(1);
+    expect(result.record?.hosts[0].bmh.name).toBe('nvd-srv-23');
+    expect(result.record?.invalidSources).toEqual([
+      { namespace: 'ns', name: 'dpu-ok' },
+    ]);
+    expect(result.error).toMatch(/malformed/i);
+  });
+
+  it('defaults null DPU arrays to empty', () => {
+    const result = parseRecord(
+      JSON.stringify({
+        version: 1,
+        hosts: [{ ...validEntry, dpuNodes: null, dpuDevices: null }],
+      }),
+    );
+    expect(result.record?.hosts[0].dpuNodes).toEqual([]);
+    expect(result.record?.hosts[0].dpuDevices).toEqual([]);
+  });
 });
 
 describe('row flattening', () => {

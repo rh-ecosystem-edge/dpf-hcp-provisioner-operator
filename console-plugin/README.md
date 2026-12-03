@@ -23,7 +23,8 @@ since) and a separate table for DPU nodes the operator could not map to a host.
 ## Build and push the image
 
 ```bash
-docker build -t quay.io/itsoiref/dpu-host-reboot-console-plugin:<tag> console-plugin
+docker build --platform linux/amd64 \
+  -t quay.io/itsoiref/dpu-host-reboot-console-plugin:<tag> console-plugin
 docker push quay.io/itsoiref/dpu-host-reboot-console-plugin:<tag>
 ```
 

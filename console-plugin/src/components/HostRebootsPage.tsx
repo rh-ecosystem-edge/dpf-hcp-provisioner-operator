@@ -102,7 +102,9 @@ export const HostRebootsPage = () => {
           </ToolbarContent>
         </Toolbar>
 
-        {!loaded ? <Spinner aria-label="Loading host reboot data" /> : null}
+        {!loaded && !error ? (
+          <Spinner aria-label="Loading host reboot data" />
+        ) : null}
         {loaded && rows.length === 0 && !error ? (
           <EmptyState
             titleText="No hosts require a reboot"

@@ -28,7 +28,7 @@ export const HostRebootsTable: FC<Props> = ({ rows }) => (
           </Td>
           <Td dataLabel="Cluster">
             <a
-              href={`/multicloud/infrastructure/clusters/details/${row.cluster}/overview`}
+              href={`/multicloud/infrastructure/clusters/details/~managed-cluster/${row.cluster}/overview`}
             >
               {row.cluster}
             </a>
