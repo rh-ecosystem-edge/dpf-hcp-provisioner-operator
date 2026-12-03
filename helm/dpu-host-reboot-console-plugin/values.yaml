@@ -3,7 +3,7 @@ plugin:
   displayName: DPUs
   image:
     repository: quay.io/itsoiref/dpf-hcp-provisioner-operator
-    tag: console-plugin-5be8f591
+    tag: console-plugin-5f25eaa7
     pullPolicy: IfNotPresent
   replicas: 2
   port: 9443
