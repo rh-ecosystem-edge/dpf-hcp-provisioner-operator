@@ -1,16 +1,12 @@
 [
   {
-    "type": "console.navigation/section",
-    "properties": { "id": "dpu", "name": "DPU", "perspective": "acm" }
-  },
-  {
     "type": "console.navigation/href",
     "properties": {
       "id": "dpu-hosts",
-      "name": "Hosts",
+      "name": "DPU hosts",
       "href": "/dpu/hosts",
       "perspective": "acm",
-      "section": "dpu"
+      "section": "mce-infrastructure"
     }
   },
   {
