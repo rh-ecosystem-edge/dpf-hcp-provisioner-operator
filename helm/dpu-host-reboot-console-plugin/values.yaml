@@ -3,7 +3,7 @@ plugin:
   displayName: DPU Host Reboots
   image:
     repository: quay.io/itsoiref/dpf-hcp-provisioner-operator
-    tag: console-plugin-b17da8a3
+    tag: console-plugin-a1c0dbd2
     pullPolicy: IfNotPresent
   replicas: 2
   port: 9443
