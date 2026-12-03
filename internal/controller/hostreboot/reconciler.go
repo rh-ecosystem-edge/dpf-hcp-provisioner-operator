@@ -133,16 +133,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 
-	if !participating && !previouslyMarked(&mc) {
-		logger.Info("host reboot state evaluated",
-			"liveDPUNodes", len(nodes), "hosts", len(hosts), "invalidSources", len(invalid), "participating", false)
-		return ctrl.Result{}, nil
-	}
 	logger.Info("host reboot state evaluated",
 		"liveDPUNodes", len(nodes), "hosts", len(hosts), "invalidSources", len(invalid), "participating", participating)
 
 	record := BuildRecord(hosts, invalid)
 	record.ClusterUID = string(mc.UID)
+
+	hostMap, err := r.buildHostMap(ctx, req.Name)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	hostMap.ClusterUID = string(mc.UID)
+
+	if len(record.Hosts) == 0 && len(record.InvalidSources) == 0 && len(hostMap.DPUs) == 0 &&
+		!previouslyMarked(&mc) && !previouslyMapped(&mc) {
+		return ctrl.Result{}, nil
+	}
 
 	base := mc.DeepCopy()
 	changed, err := SetRebootAnnotation(&mc, record)
@@ -154,15 +160,35 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	default:
 		return ctrl.Result{}, err
 	}
-	if changed && !overflow {
+
+	mapChanged := false
+	mapOverflow := false
+	if mapChanged, err = SetHostMapAnnotation(&mc, hostMap); err != nil {
+		if !errors.Is(err, ErrHostMapTooLarge) {
+			return ctrl.Result{}, err
+		}
+		mapOverflow = true
+		mapChanged = false
+	}
+
+	if (changed && !overflow) || (mapChanged && !mapOverflow) {
 		if err := r.Patch(ctx, &mc, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 			return ctrl.Result{}, err
 		}
-		logger.Info("published host reboot record",
-			"hosts", len(record.Hosts), "invalidSources", len(record.InvalidSources), "clusterUID", record.ClusterUID)
+		if changed && !overflow {
+			logger.Info("published host reboot record",
+				"hosts", len(record.Hosts), "invalidSources", len(record.InvalidSources), "clusterUID", record.ClusterUID)
+		}
+		if mapChanged && !mapOverflow {
+			logger.Info("published host map",
+				"dpus", len(hostMap.DPUs), "clusterUID", hostMap.ClusterUID)
+		}
 	}
 	if overflow {
 		logger.Info("host reboot record too large; keeping the previous snapshot")
+	}
+	if mapOverflow {
+		logger.Info("host map too large; keeping the previous snapshot")
 	}
 
 	return ctrl.Result{}, r.updateCondition(ctx, req.NamespacedName, record, overflow)
@@ -372,6 +398,11 @@ func previouslyMarked(mc *clusterv1.ManagedCluster) bool {
 		return true
 	}
 	return meta.FindStatusCondition(mc.Status.Conditions, ConditionHostRebootRequired) != nil
+}
+
+func previouslyMapped(mc *clusterv1.ManagedCluster) bool {
+	_, ok := mc.Annotations[HostMapAnnotation]
+	return ok
 }
 
 func nodeSourceRef(node *provisioningv1alpha1.DPUNode) SourceRef {

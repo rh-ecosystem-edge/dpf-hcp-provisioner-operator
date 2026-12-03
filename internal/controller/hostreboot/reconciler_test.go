@@ -33,6 +33,9 @@ type hostFixture struct {
 	nodeRef       string
 	agentCluster  string
 	bmhSerial     string
+	dpuCluster    string
+	extraBMH      bool
+	orphanDPU     bool
 	live          bool
 	omitMC        bool
 	omitBMH       bool
@@ -90,16 +93,39 @@ func fixtureObjects(f hostFixture) []client.Object {
 		})
 	}
 
+	if f.extraBMH {
+		objs = append(objs, &bmov1alpha1.BareMetalHost{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "nvd-srv-99",
+				Namespace: "clusters-tenant",
+				Annotations: map[string]string{
+					hostmapping.BMHSerialsAnnotation: f.serial,
+				},
+			},
+			Spec: bmov1alpha1.BareMetalHostSpec{
+				BMC: bmov1alpha1.BMCDetails{
+					Address:         "redfish-virtualmedia+https://10.6.136.9",
+					CredentialsName: "nvd-srv-99-bmc-secret",
+				},
+			},
+		})
+	}
+
 	objs = append(objs, &provisioningv1alpha1.DPUDevice{
 		ObjectMeta: metav1.ObjectMeta{Name: device, Namespace: "dpf-operator-system"},
 		Spec:       provisioningv1alpha1.DPUDeviceSpec{SerialNumber: f.serial},
 	})
+	nodeName := f.nodeName
+	if f.orphanDPU {
+		nodeName = ""
+	}
 	objs = append(objs, &provisioningv1alpha1.DPU{
 		ObjectMeta: metav1.ObjectMeta{Name: f.nodeName + "-" + device, Namespace: "dpf-operator-system"},
 		Spec: provisioningv1alpha1.DPUSpec{
-			DPUNodeName:   f.nodeName,
+			DPUNodeName:   nodeName,
 			DPUDeviceName: device,
 			SerialNumber:  f.serial,
+			Cluster:       provisioningv1alpha1.K8sCluster{Name: f.dpuCluster},
 		},
 	})
 
