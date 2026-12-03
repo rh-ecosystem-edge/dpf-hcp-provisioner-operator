@@ -1,0 +1,17 @@
+apiVersion: console.openshift.io/v1
+kind: ConsolePlugin
+metadata:
+  name: {{ include "dpu-host-reboot-console-plugin.name" . }}
+  labels:
+    {{- include "dpu-host-reboot-console-plugin.labels" . | nindent 4 }}
+spec:
+  displayName: {{ .Values.plugin.displayName | quote }}
+  i18n:
+    loadType: Preload
+  backend:
+    type: Service
+    service:
+      name: {{ include "dpu-host-reboot-console-plugin.name" . }}
+      namespace: {{ .Release.Namespace }}
+      port: {{ .Values.plugin.port }}
+      basePath: /

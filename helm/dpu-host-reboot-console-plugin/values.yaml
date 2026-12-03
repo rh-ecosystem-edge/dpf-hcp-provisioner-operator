@@ -1,0 +1,19 @@
+plugin:
+  name: dpu-host-reboot-plugin
+  displayName: DPU Host Reboots
+  image:
+    repository: quay.io/itsoiref/dpu-host-reboot-console-plugin
+    tag: dev
+    pullPolicy: IfNotPresent
+  replicas: 2
+  port: 9443
+  certificateSecretName: ""
+  resources:
+    requests:
+      cpu: 10m
+      memory: 50Mi
+    limits:
+      cpu: 100m
+      memory: 128Mi
+  patchConsoles:
+    enabled: true
