@@ -40,3 +40,17 @@ Service account name.
 {{- define "dpu-host-reboot-console-plugin.serviceAccountName" -}}
 {{- include "dpu-host-reboot-console-plugin.name" . }}
 {{- end }}
+
+{{/*
+Console operator patcher name.
+*/}}
+{{- define "dpu-host-reboot-console-plugin.patcherName" -}}
+{{- printf "%s-patcher" (include "dpu-host-reboot-console-plugin.name" .) }}
+{{- end }}
+
+{{/*
+Console operator patcher service account name.
+*/}}
+{{- define "dpu-host-reboot-console-plugin.patcherServiceAccountName" -}}
+{{- include "dpu-host-reboot-console-plugin.patcherName" . }}
+{{- end }}

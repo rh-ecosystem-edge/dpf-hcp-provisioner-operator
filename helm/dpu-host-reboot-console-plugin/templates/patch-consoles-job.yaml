@@ -1,0 +1,46 @@
+{{- if .Values.plugin.patchConsoles.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "dpu-host-reboot-console-plugin.patcherName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "dpu-host-reboot-console-plugin.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  parallelism: 1
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        {{- include "dpu-host-reboot-console-plugin.selectorLabels" . | nindent 8 }}
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ include "dpu-host-reboot-console-plugin.patcherServiceAccountName" . }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: patcher
+          image: registry.redhat.io/openshift4/ose-tools-rhel9@sha256:ee65b244fc94d5765514c604dc0a288517dcdce68de65128d047622b6b30a618
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -euo pipefail
+              existing=$(oc get consoles.operator.openshift.io cluster -o json | jq -c '.spec.plugins // []')
+              merged=$(jq -c --argjson existing "${existing}" --arg plugin "{{ include "dpu-host-reboot-console-plugin.name" . }}" -n '$existing + [$plugin] | unique')
+              oc patch consoles.operator.openshift.io cluster --type=merge --patch "{\"spec\":{\"plugins\":${merged}}}"
+          resources:
+            requests:
+              cpu: 10m
+              memory: 50Mi
+{{- end }}
