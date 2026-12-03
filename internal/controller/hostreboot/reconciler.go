@@ -36,11 +36,11 @@ var (
 	agentGVK = schema.GroupVersionKind{
 		Group: "agent-install.openshift.io", Version: "v1beta1", Kind: "Agent",
 	}
-	agentMachineGVK = schema.GroupVersionKind{
+	defaultAgentMachineGVK = schema.GroupVersionKind{
 		Group: "capi-provider.agent-install.openshift.io", Version: "v1beta1", Kind: "AgentMachine",
 	}
-	machineGVK = schema.GroupVersionKind{
-		Group: "cluster.x-k8s.io", Version: "v1beta1", Kind: "Machine",
+	defaultMachineGVK = schema.GroupVersionKind{
+		Group: "cluster.x-k8s.io", Version: "v1beta2", Kind: "Machine",
 	}
 )
 
@@ -49,6 +49,24 @@ type Reconciler struct {
 	client.Client
 	APIReader client.Reader
 	Recorder  record.EventRecorder
+	// MachineGVK and AgentMachineGVK are selected at startup from the served
+	// APIs. Leave them empty to use the defaults.
+	MachineGVK      schema.GroupVersionKind
+	AgentMachineGVK schema.GroupVersionKind
+}
+
+func (r *Reconciler) machineGVK() schema.GroupVersionKind {
+	if r.MachineGVK.Kind != "" {
+		return r.MachineGVK
+	}
+	return defaultMachineGVK
+}
+
+func (r *Reconciler) agentMachineGVK() schema.GroupVersionKind {
+	if r.AgentMachineGVK.Kind != "" {
+		return r.AgentMachineGVK
+	}
+	return defaultAgentMachineGVK
 }
 
 type resolution struct {
@@ -64,6 +82,7 @@ type resolution struct {
 // +kubebuilder:rbac:groups=metal3.io,resources=baremetalhosts,verbs=get;list;watch
 // +kubebuilder:rbac:groups=agent-install.openshift.io,resources=agents,verbs=get;list;watch
 // +kubebuilder:rbac:groups=capi-provider.agent-install.openshift.io,resources=agentmachines,verbs=get;list;watch
+// +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=agentmachines,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machines,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cluster.open-cluster-management.io,resources=managedclusters,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=cluster.open-cluster-management.io,resources=managedclusters/status,verbs=get;update;patch
@@ -223,7 +242,7 @@ func (r *Reconciler) resolve(ctx context.Context, node *provisioningv1alpha1.DPU
 		return outcome, nil
 	}
 
-	agentMachine := newUnstructured(agentMachineGVK)
+	agentMachine := newUnstructured(r.agentMachineGVK())
 	if err := r.Get(ctx, types.NamespacedName{Namespace: agentMachineNamespace, Name: agentMachineName}, agentMachine); err != nil {
 		ref := nodeSourceRef(node)
 		outcome.invalid = &ref
@@ -252,7 +271,7 @@ func (r *Reconciler) resolve(ctx context.Context, node *provisioningv1alpha1.DPU
 		return outcome, nil
 	}
 
-	machine := newUnstructured(machineGVK)
+	machine := newUnstructured(r.machineGVK())
 	if err := r.Get(ctx, types.NamespacedName{Namespace: agentMachineNamespace, Name: machineName}, machine); err != nil {
 		ref := nodeSourceRef(node)
 		outcome.invalid = &ref
@@ -449,8 +468,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&provisioningv1alpha1.DPUDevice{}, enqueueAll).
 		Watches(&bmov1alpha1.BareMetalHost{}, enqueueAll).
 		Watches(newUnstructured(agentGVK), enqueueAll).
-		Watches(newUnstructured(agentMachineGVK), enqueueAll).
-		Watches(newUnstructured(machineGVK), enqueueAll).
+		Watches(newUnstructured(r.agentMachineGVK()), enqueueAll).
+		Watches(newUnstructured(r.machineGVK()), enqueueAll).
 		Named("hostreboot").
 		Complete(r)
 }

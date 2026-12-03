@@ -155,8 +155,8 @@ func fixtureObjects(f hostFixture) []client.Object {
 
 	if !f.omitAgentMach {
 		objs = append(objs, &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": agentMachineGVK.GroupVersion().String(),
-			"kind":       agentMachineGVK.Kind,
+			"apiVersion": defaultAgentMachineGVK.GroupVersion().String(),
+			"kind":       defaultAgentMachineGVK.Kind,
 			"metadata": map[string]any{
 				"name":      f.machineName,
 				"namespace": "clusters-tenant",
@@ -181,8 +181,8 @@ func fixtureObjects(f hostFixture) []client.Object {
 			status["nodeRef"] = map[string]any{"name": f.nodeRef}
 		}
 		objs = append(objs, &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": machineGVK.GroupVersion().String(),
-			"kind":       machineGVK.Kind,
+			"apiVersion": defaultMachineGVK.GroupVersion().String(),
+			"kind":       defaultMachineGVK.Kind,
 			"metadata": map[string]any{
 				"name":      f.machineName,
 				"namespace": "clusters-tenant",
@@ -208,7 +208,7 @@ func newReconciler(t *testing.T, objs ...client.Object) (*Reconciler, client.Cli
 			t.Fatal(err)
 		}
 	}
-	for _, gvk := range []schema.GroupVersionKind{agentGVK, agentMachineGVK, machineGVK} {
+	for _, gvk := range []schema.GroupVersionKind{agentGVK, defaultAgentMachineGVK, defaultMachineGVK} {
 		scheme.AddKnownTypeWithName(gvk, &unstructured.Unstructured{})
 		scheme.AddKnownTypeWithName(gvk.GroupVersion().WithKind(gvk.Kind+"List"), &unstructured.UnstructuredList{})
 	}

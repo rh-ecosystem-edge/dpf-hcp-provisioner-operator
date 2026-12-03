@@ -14,7 +14,8 @@ DPUDevice.serial  ↔  BareMetalHost  host.dpu.hcp.io/dpu-serials
 BMH  ←  Agent label agent-install.openshift.io/bmh
 Agent.spec.clusterDeploymentName  →  ManagedCluster
 Agent label agentMachineRef + annotation agentMachineRefNamespace
-  →  AgentMachine (capi-provider.agent-install.openshift.io)
+  →  AgentMachine (capi-provider.agent-install.openshift.io, or the older
+     infrastructure.cluster.x-k8s.io group)
   →  owner Machine.status.nodeRef  →  tenant Node
 ```
 
@@ -92,6 +93,11 @@ Each controller registers only when its APIs exist:
   `Machine`.
 
 Installing those APIs later requires an operator restart.
+
+The CAPI `Machine` version and the AgentMachine group are chosen once at
+startup from the served APIs: `cluster.x-k8s.io/v1beta2` is preferred over
+`v1beta1`, and `capi-provider.agent-install.openshift.io` is preferred over
+`infrastructure.cluster.x-k8s.io`. The same clusters are supported either way.
 
 ## Failure modes
 

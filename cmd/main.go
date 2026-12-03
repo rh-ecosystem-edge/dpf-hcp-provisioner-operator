@@ -304,14 +304,16 @@ func main() {
 		setupLog.Info("BareMetalHost API not found; BMH inventory resolver disabled")
 	}
 
-	if supported, err := hostreboot.IsHostRebootAPISupported(mgr.GetRESTMapper()); err != nil {
+	if apis, supported, err := hostreboot.DiscoverAPIs(mgr.GetRESTMapper()); err != nil {
 		setupLog.Error(err, "unable to discover host reboot APIs")
 		os.Exit(1)
 	} else if supported {
 		if err := (&hostreboot.Reconciler{
-			Client:    client,
-			APIReader: mgr.GetAPIReader(),
-			Recorder:  mgr.GetEventRecorderFor("hostreboot"),
+			Client:          client,
+			APIReader:       mgr.GetAPIReader(),
+			Recorder:        mgr.GetEventRecorderFor("hostreboot"),
+			MachineGVK:      apis.Machine,
+			AgentMachineGVK: apis.AgentMachine,
 		}).SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create controller", "controller", "HostReboot")
 			os.Exit(1)
