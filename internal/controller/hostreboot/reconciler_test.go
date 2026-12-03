@@ -1,0 +1,539 @@
+package hostreboot
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
+	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/hostmapping"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
+	clusterv1 "open-cluster-management.io/api/cluster/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+)
+
+type hostFixture struct {
+	bmhName       string
+	nodeName      string
+	serial        string
+	agentName     string
+	machineName   string
+	mcName        string
+	nodeRef       string
+	agentCluster  string
+	bmhSerial     string
+	live          bool
+	omitMC        bool
+	omitBMH       bool
+	omitAgent     bool
+	omitAgentMach bool
+	omitNodeRef   bool
+}
+
+func defaultFixture() hostFixture {
+	return hostFixture{
+		bmhName:     "nvd-srv-23",
+		nodeName:    "dpu-node-worker-1",
+		serial:      "MT2536600EMJ",
+		agentName:   "agent-1",
+		machineName: "tenant-workers-zjx7t-6xq4z",
+		mcName:      "tenant",
+		nodeRef:     "e8-9e-49-91-b1-3e",
+		live:        true,
+	}
+}
+
+func fixtureObjects(f hostFixture) []client.Object {
+	if f.serial == "" {
+		f.serial = "MT2536600EMJ"
+	}
+	device := strings.ToLower(f.serial)
+	objs := make([]client.Object, 0, 8)
+
+	if !f.omitMC {
+		objs = append(objs, &clusterv1.ManagedCluster{
+			ObjectMeta: metav1.ObjectMeta{Name: f.mcName, UID: types.UID("mc-uid")},
+		})
+	}
+
+	if !f.omitBMH {
+		serial := f.serial
+		if f.bmhSerial != "" {
+			serial = f.bmhSerial
+		}
+		objs = append(objs, &bmov1alpha1.BareMetalHost{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      f.bmhName,
+				Namespace: "clusters-tenant",
+				Annotations: map[string]string{
+					hostmapping.BMHSerialsAnnotation: serial,
+				},
+			},
+			Spec: bmov1alpha1.BareMetalHostSpec{
+				BMC: bmov1alpha1.BMCDetails{
+					Address:                        "redfish-virtualmedia+https://10.6.136.2",
+					CredentialsName:                f.bmhName + "-bmc-secret",
+					DisableCertificateVerification: true,
+				},
+			},
+		})
+	}
+
+	objs = append(objs, &provisioningv1alpha1.DPUDevice{
+		ObjectMeta: metav1.ObjectMeta{Name: device, Namespace: "dpf-operator-system"},
+		Spec:       provisioningv1alpha1.DPUDeviceSpec{SerialNumber: f.serial},
+	})
+	objs = append(objs, &provisioningv1alpha1.DPU{
+		ObjectMeta: metav1.ObjectMeta{Name: f.nodeName + "-" + device, Namespace: "dpf-operator-system"},
+		Spec: provisioningv1alpha1.DPUSpec{
+			DPUNodeName:   f.nodeName,
+			DPUDeviceName: device,
+			SerialNumber:  f.serial,
+		},
+	})
+
+	node := &provisioningv1alpha1.DPUNode{
+		ObjectMeta: metav1.ObjectMeta{Name: f.nodeName, Namespace: "dpf-operator-system"},
+		Spec: provisioningv1alpha1.DPUNodeSpec{
+			DPUs: []provisioningv1alpha1.DPURef{{Name: device}},
+		},
+	}
+	if f.live {
+		node.Spec.NodeRebootMethod = &provisioningv1alpha1.NodeRebootMethod{External: &provisioningv1alpha1.External{}}
+		node.Annotations = map[string]string{
+			provisioningv1alpha1.DPUNodeExternalRebootRequiredAnnotation: "",
+		}
+		since := metav1.NewTime(time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC))
+		node.Status.Conditions = []metav1.Condition{{
+			Type:               string(provisioningv1alpha1.DPUNodeConditionRebootInProgress),
+			Status:             metav1.ConditionTrue,
+			Reason:             ReasonWaitForExternalReboot,
+			LastTransitionTime: since,
+		}}
+	}
+	objs = append(objs, node)
+
+	if !f.omitAgent {
+		cluster := f.agentCluster
+		if cluster == "" {
+			cluster = f.mcName
+		}
+		objs = append(objs, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": agentGVK.GroupVersion().String(),
+			"kind":       agentGVK.Kind,
+			"metadata": map[string]any{
+				"name":      f.agentName,
+				"namespace": "clusters-tenant",
+				"uid":       "agent-uid",
+				"labels": map[string]any{
+					agentBMHLabel:        f.bmhName,
+					agentMachineRefLabel: f.machineName,
+				},
+				"annotations": map[string]any{
+					agentMachineRefNamespaceAnnotation: "clusters-tenant",
+				},
+			},
+			"spec": map[string]any{
+				"clusterDeploymentName": map[string]any{
+					"name":      cluster,
+					"namespace": "clusters-tenant",
+				},
+			},
+		}})
+	}
+
+	if !f.omitAgentMach {
+		objs = append(objs, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": agentMachineGVK.GroupVersion().String(),
+			"kind":       agentMachineGVK.Kind,
+			"metadata": map[string]any{
+				"name":      f.machineName,
+				"namespace": "clusters-tenant",
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": "cluster.x-k8s.io/v1beta1",
+					"kind":       "Machine",
+					"name":       f.machineName,
+					"uid":        "machine-uid",
+					"controller": true,
+				}},
+			},
+			"status": map[string]any{
+				"agentRef": map[string]any{
+					"namespace": "clusters-tenant",
+					"name":      f.agentName,
+				},
+			},
+		}})
+
+		status := map[string]any{}
+		if !f.omitNodeRef {
+			status["nodeRef"] = map[string]any{"name": f.nodeRef}
+		}
+		objs = append(objs, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": machineGVK.GroupVersion().String(),
+			"kind":       machineGVK.Kind,
+			"metadata": map[string]any{
+				"name":      f.machineName,
+				"namespace": "clusters-tenant",
+				"uid":       "machine-uid",
+			},
+			"status": status,
+		}})
+	}
+
+	return objs
+}
+
+func newReconciler(t *testing.T, objs ...client.Object) (*Reconciler, client.Client, *record.FakeRecorder) {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{
+		corev1.AddToScheme,
+		provisioningv1alpha1.AddToScheme,
+		bmov1alpha1.AddToScheme,
+		clusterv1.AddToScheme,
+	} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, gvk := range []schema.GroupVersionKind{agentGVK, agentMachineGVK, machineGVK} {
+		scheme.AddKnownTypeWithName(gvk, &unstructured.Unstructured{})
+		scheme.AddKnownTypeWithName(gvk.GroupVersion().WithKind(gvk.Kind+"List"), &unstructured.UnstructuredList{})
+	}
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&clusterv1.ManagedCluster{}).
+		WithObjects(objs...).
+		WithIndex(&provisioningv1alpha1.DPU{}, dpuNodeIndexField, dpuNodeIndex).
+		WithIndex(&bmov1alpha1.BareMetalHost{}, bmhSerialIndexField, bmhSerialIndex).
+		WithIndex(newUnstructured(agentGVK), agentBMHIndexField, agentBMHIndex).
+		Build()
+	recorder := record.NewFakeRecorder(30)
+	return &Reconciler{Client: c, APIReader: c, Recorder: recorder}, c, recorder
+}
+
+func drainEvents(recorder *record.FakeRecorder) string {
+	var out strings.Builder
+	for {
+		select {
+		case event := <-recorder.Events:
+			out.WriteString(event)
+			out.WriteString("\n")
+		default:
+			return out.String()
+		}
+	}
+}
+
+func reconcileNamed(t *testing.T, r *Reconciler, name string) {
+	t.Helper()
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: name}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func getMC(t *testing.T, c client.Client, name string) clusterv1.ManagedCluster {
+	t.Helper()
+	var mc clusterv1.ManagedCluster
+	if err := c.Get(context.Background(), types.NamespacedName{Name: name}, &mc); err != nil {
+		t.Fatal(err)
+	}
+	return mc
+}
+
+func decodeMC(t *testing.T, mc clusterv1.ManagedCluster) Record {
+	t.Helper()
+	raw, ok := mc.Annotations[RebootRequiredAnnotation]
+	if !ok {
+		t.Fatalf("annotation %s missing", RebootRequiredAnnotation)
+	}
+	record, err := DecodeRecord(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+func TestReconcilePublishes(t *testing.T) {
+	r, c, _ := newReconciler(t, fixtureObjects(defaultFixture())...)
+	reconcileNamed(t, r, "tenant")
+
+	mc := getMC(t, c, "tenant")
+	record := decodeMC(t, mc)
+	if record.ClusterUID != "mc-uid" {
+		t.Fatalf("clusterUID = %q, want mc-uid", record.ClusterUID)
+	}
+	if len(record.Hosts) != 1 {
+		t.Fatalf("hosts = %#v, want one", record.Hosts)
+	}
+	host := record.Hosts[0]
+	if host.BMH.Name != "nvd-srv-23" || host.Node != "e8-9e-49-91-b1-3e" || host.Agent.Name != "agent-1" {
+		t.Fatalf("host = %#v, want BMH/Node/Agent", host)
+	}
+	condition := meta.FindStatusCondition(mc.Status.Conditions, ConditionHostRebootRequired)
+	if condition == nil || condition.Status != metav1.ConditionTrue || condition.Reason != ReasonHostRebootPending {
+		t.Fatalf("condition = %#v, want True/HostRebootPending", condition)
+	}
+}
+
+func TestReconcileSerialTrim(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.bmhSerial = "  mt2536600emj "
+	r, c, _ := newReconciler(t, fixtureObjects(fixture)...)
+	reconcileNamed(t, r, "tenant")
+	if record := decodeMC(t, getMC(t, c, "tenant")); len(record.Hosts) != 1 {
+		t.Fatalf("hosts = %#v, want one after trimming", record.Hosts)
+	}
+}
+
+func TestReconcileMissingBMHSerial(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.omitBMH = true
+	r, c, recorder := newReconciler(t, fixtureObjects(fixture)...)
+	reconcileNamed(t, r, "tenant")
+
+	mc := getMC(t, c, "tenant")
+	if _, ok := mc.Annotations[RebootRequiredAnnotation]; ok {
+		t.Fatal("annotation present, want none")
+	}
+	if events := drainEvents(recorder); !strings.Contains(events, EventHostNotBound) {
+		t.Fatalf("events = %q, want %s", events, EventHostNotBound)
+	}
+}
+
+func TestReconcileAmbiguousSerial(t *testing.T) {
+	objs := fixtureObjects(defaultFixture())
+	objs = append(objs, &bmov1alpha1.BareMetalHost{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "nvd-srv-24",
+			Namespace: "clusters-tenant",
+			Annotations: map[string]string{
+				hostmapping.BMHSerialsAnnotation: "MT2536600EMJ",
+			},
+		},
+	})
+	r, c, recorder := newReconciler(t, objs...)
+	reconcileNamed(t, r, "tenant")
+
+	mc := getMC(t, c, "tenant")
+	if _, ok := mc.Annotations[RebootRequiredAnnotation]; ok {
+		t.Fatal("annotation present, want none")
+	}
+	if events := drainEvents(recorder); !strings.Contains(events, EventHostMappingInvalid) {
+		t.Fatalf("events = %q, want %s", events, EventHostMappingInvalid)
+	}
+}
+
+func TestReconcileMissingAgent(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.omitAgent = true
+	r, c, recorder := newReconciler(t, fixtureObjects(fixture)...)
+	reconcileNamed(t, r, "tenant")
+
+	mc := getMC(t, c, "tenant")
+	if _, ok := mc.Annotations[RebootRequiredAnnotation]; ok {
+		t.Fatal("annotation present, want none")
+	}
+	if events := drainEvents(recorder); !strings.Contains(events, EventHostNotBound) {
+		t.Fatalf("events = %q, want %s", events, EventHostNotBound)
+	}
+}
+
+func TestReconcileMissingAgentMachine(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.omitAgentMach = true
+	r, c, _ := newReconciler(t, fixtureObjects(fixture)...)
+	reconcileNamed(t, r, "tenant")
+
+	mc := getMC(t, c, "tenant")
+	record := decodeMC(t, mc)
+	if len(record.Hosts) != 0 || len(record.InvalidSources) != 1 {
+		t.Fatalf("record = %#v, want one invalid source and no hosts", record)
+	}
+	condition := meta.FindStatusCondition(mc.Status.Conditions, ConditionHostRebootRequired)
+	if condition == nil || condition.Reason != ReasonHostMappingInvalid {
+		t.Fatalf("condition = %#v, want HostMappingInvalid", condition)
+	}
+}
+
+func TestReconcileMissingNodeRef(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.omitNodeRef = true
+	r, c, _ := newReconciler(t, fixtureObjects(fixture)...)
+	reconcileNamed(t, r, "tenant")
+
+	mc := getMC(t, c, "tenant")
+	if raw, ok := mc.Annotations[RebootRequiredAnnotation]; ok {
+		record, err := DecodeRecord(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(record.Hosts) != 0 {
+			t.Fatalf("hosts = %#v, want none while the host is joining", record.Hosts)
+		}
+	}
+	condition := meta.FindStatusCondition(mc.Status.Conditions, ConditionHostRebootRequired)
+	if condition == nil || condition.Status != metav1.ConditionFalse {
+		t.Fatalf("condition = %#v, want False", condition)
+	}
+}
+
+func TestReconcileClears(t *testing.T) {
+	r, c, _ := newReconciler(t, fixtureObjects(defaultFixture())...)
+	reconcileNamed(t, r, "tenant")
+	if _, ok := getMC(t, c, "tenant").Annotations[RebootRequiredAnnotation]; !ok {
+		t.Fatal("annotation missing after publish")
+	}
+
+	var node provisioningv1alpha1.DPUNode
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "dpf-operator-system", Name: "dpu-node-worker-1"}, &node); err != nil {
+		t.Fatal(err)
+	}
+	delete(node.Annotations, provisioningv1alpha1.DPUNodeExternalRebootRequiredAnnotation)
+	node.Status.Conditions[0].Status = metav1.ConditionFalse
+	if err := c.Update(context.Background(), &node); err != nil {
+		t.Fatal(err)
+	}
+
+	reconcileNamed(t, r, "tenant")
+	mc := getMC(t, c, "tenant")
+	if _, ok := mc.Annotations[RebootRequiredAnnotation]; ok {
+		t.Fatal("annotation still present after clear")
+	}
+	if condition := meta.FindStatusCondition(mc.Status.Conditions, ConditionHostRebootRequired); condition == nil || condition.Status != metav1.ConditionFalse {
+		t.Fatalf("condition = %#v, want False", condition)
+	}
+}
+
+func TestReconcileSkipsUnrelatedCluster(t *testing.T) {
+	objs := fixtureObjects(defaultFixture())
+	objs = append(objs, &clusterv1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "other"}})
+	r, c, _ := newReconciler(t, objs...)
+	reconcileNamed(t, r, "other")
+
+	mc := getMC(t, c, "other")
+	if len(mc.Annotations) != 0 {
+		t.Fatalf("annotations = %#v, want none", mc.Annotations)
+	}
+	if condition := meta.FindStatusCondition(mc.Status.Conditions, ConditionHostRebootRequired); condition != nil {
+		t.Fatalf("condition = %#v, want none", condition)
+	}
+}
+
+func TestReconcileMissingCluster(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.omitMC = true
+	r, _, recorder := newReconciler(t, fixtureObjects(fixture)...)
+	reconcileNamed(t, r, "tenant")
+
+	if events := drainEvents(recorder); !strings.Contains(events, EventManagedClusterNotFound) {
+		t.Fatalf("events = %q, want %s", events, EventManagedClusterNotFound)
+	}
+}
+
+func TestReconcileClusterUIDChanges(t *testing.T) {
+	r, c, _ := newReconciler(t, fixtureObjects(defaultFixture())...)
+	reconcileNamed(t, r, "tenant")
+	if record := decodeMC(t, getMC(t, c, "tenant")); record.ClusterUID != "mc-uid" {
+		t.Fatalf("clusterUID = %q, want mc-uid", record.ClusterUID)
+	}
+
+	old := getMC(t, c, "tenant")
+	if err := c.Delete(context.Background(), &old); err != nil {
+		t.Fatal(err)
+	}
+	recreated := &clusterv1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "tenant", UID: types.UID("mc-uid-2")}}
+	if err := c.Create(context.Background(), recreated); err != nil {
+		t.Fatal(err)
+	}
+
+	reconcileNamed(t, r, "tenant")
+	if record := decodeMC(t, getMC(t, c, "tenant")); record.ClusterUID != "mc-uid-2" {
+		t.Fatalf("clusterUID = %q, want mc-uid-2", record.ClusterUID)
+	}
+}
+
+func TestReconcilePreservesForeignFields(t *testing.T) {
+	fixture := defaultFixture()
+	objs := fixtureObjects(fixture)
+	mc := objs[0].(*clusterv1.ManagedCluster)
+	mc.Annotations = map[string]string{"foreign": "keep"}
+	meta.SetStatusCondition(&mc.Status.Conditions, metav1.Condition{
+		Type: "Foreign", Status: metav1.ConditionTrue, Reason: "Keep",
+	})
+	r, c, _ := newReconciler(t, objs...)
+	reconcileNamed(t, r, "tenant")
+
+	got := getMC(t, c, "tenant")
+	if got.Annotations["foreign"] != "keep" {
+		t.Fatal("foreign annotation was removed")
+	}
+	if condition := meta.FindStatusCondition(got.Status.Conditions, "Foreign"); condition == nil {
+		t.Fatal("foreign condition was removed")
+	}
+}
+
+func TestReconcileClearsStaleMarker(t *testing.T) {
+	raw, err := EncodeRecord(testRecord("old-worker"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mc := &clusterv1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{
+		Name:        "tenant",
+		Annotations: map[string]string{RebootRequiredAnnotation: raw},
+	}}
+	meta.SetStatusCondition(&mc.Status.Conditions, metav1.Condition{
+		Type:   ConditionHostRebootRequired,
+		Status: metav1.ConditionTrue,
+		Reason: ReasonHostRebootPending,
+	})
+
+	r, c, _ := newReconciler(t, mc)
+	reconcileNamed(t, r, "tenant")
+
+	got := getMC(t, c, "tenant")
+	if _, ok := got.Annotations[RebootRequiredAnnotation]; ok {
+		t.Fatal("stale annotation still present")
+	}
+	condition := meta.FindStatusCondition(got.Status.Conditions, ConditionHostRebootRequired)
+	if condition == nil || condition.Status != metav1.ConditionFalse {
+		t.Fatalf("condition = %#v, want False", condition)
+	}
+}
+
+func TestReconcileAgentDeleted(t *testing.T) {
+	r, c, _ := newReconciler(t, fixtureObjects(defaultFixture())...)
+	reconcileNamed(t, r, "tenant")
+	if _, ok := getMC(t, c, "tenant").Annotations[RebootRequiredAnnotation]; !ok {
+		t.Fatal("annotation missing after publish")
+	}
+
+	agent := newUnstructured(agentGVK)
+	agent.SetNamespace("clusters-tenant")
+	agent.SetName("agent-1")
+	if err := c.Delete(context.Background(), agent); err != nil {
+		t.Fatal(err)
+	}
+
+	reconcileNamed(t, r, "tenant")
+	mc := getMC(t, c, "tenant")
+	if _, ok := mc.Annotations[RebootRequiredAnnotation]; ok {
+		t.Fatal("annotation still present after the Agent was deleted")
+	}
+	condition := meta.FindStatusCondition(mc.Status.Conditions, ConditionHostRebootRequired)
+	if condition == nil || condition.Status != metav1.ConditionFalse {
+		t.Fatalf("condition = %#v, want False", condition)
+	}
+}
