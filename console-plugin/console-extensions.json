@@ -1,0 +1,24 @@
+[
+  {
+    "type": "console.navigation/section",
+    "properties": { "id": "dpu", "name": "DPU" }
+  },
+  {
+    "type": "console.navigation/href",
+    "properties": {
+      "id": "dpu-hosts",
+      "name": "Hosts",
+      "href": "/dpu/hosts",
+      "perspective": "admin",
+      "section": "dpu"
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/dpu/hosts",
+      "component": { "$codeRef": "HostRebootsPage.HostRebootsPage" }
+    }
+  }
+]
