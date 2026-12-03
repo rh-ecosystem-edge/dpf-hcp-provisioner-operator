@@ -1,4 +1,4 @@
-# DPU Host Reboots console plugin
+# DPUs console plugin
 
 An OpenShift/ACM console dynamic plugin that shows which hosts in which managed
 clusters currently require an external reboot. It reads the

@@ -62,8 +62,8 @@ export const HostRebootsPage = () => {
 
   return (
     <>
-      <DocumentTitle>DPU hosts</DocumentTitle>
-      <ListPageHeader title="DPU hosts" />
+      <DocumentTitle>DPUs</DocumentTitle>
+      <ListPageHeader title="DPUs" />
       <PageSection>
         {error ? (
           <Alert

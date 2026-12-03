@@ -3,7 +3,7 @@
     "type": "console.navigation/href",
     "properties": {
       "id": "dpu-hosts",
-      "name": "DPU hosts",
+      "name": "DPUs",
       "href": "/dpu/hosts",
       "perspective": "acm",
       "section": "mce-infrastructure"

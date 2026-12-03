@@ -35,7 +35,7 @@
   "consolePlugin": {
     "name": "dpu-host-reboot-plugin",
     "version": "0.1.0",
-    "displayName": "DPU Host Reboots",
+    "displayName": "DPUs",
     "description": "Hosts that requested an external reboot from DPF",
     "exposedModules": {
       "HostRebootsPage": "./src/components/HostRebootsPage"

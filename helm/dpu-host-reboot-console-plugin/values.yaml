@@ -1,6 +1,6 @@
 plugin:
   name: dpu-host-reboot-plugin
-  displayName: DPU Host Reboots
+  displayName: DPUs
   image:
     repository: quay.io/itsoiref/dpf-hcp-provisioner-operator
     tag: console-plugin-5be8f591
