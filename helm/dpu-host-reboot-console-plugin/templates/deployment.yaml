@@ -15,6 +15,7 @@ spec:
     metadata:
       labels:
         {{- include "dpu-host-reboot-console-plugin.labels" . | nindent 8 }}
+        app.kubernetes.io/component: console-plugin
     spec:
       serviceAccountName: {{ include "dpu-host-reboot-console-plugin.serviceAccountName" . }}
       securityContext:

@@ -8,5 +8,5 @@ metadata:
 rules:
   - apiGroups: ["operator.openshift.io"]
     resources: ["consoles"]
-    verbs: ["get", "list", "patch", "update"]
+    verbs: ["get", "patch"]
 {{- end }}

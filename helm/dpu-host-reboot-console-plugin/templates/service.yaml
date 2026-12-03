@@ -15,5 +15,6 @@ spec:
       targetPort: {{ .Values.plugin.port }}
   selector:
     {{- include "dpu-host-reboot-console-plugin.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: console-plugin
   type: ClusterIP
   sessionAffinity: None

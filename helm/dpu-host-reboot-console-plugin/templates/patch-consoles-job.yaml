@@ -8,14 +8,16 @@ metadata:
     {{- include "dpu-host-reboot-console-plugin.labels" . | nindent 4 }}
   annotations:
     helm.sh/hook: post-install,post-upgrade
-    helm.sh/hook-delete-policy: before-hook-creation
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
 spec:
   parallelism: 1
   backoffLimit: 3
   template:
     metadata:
       labels:
-        {{- include "dpu-host-reboot-console-plugin.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/name: {{ include "dpu-host-reboot-console-plugin.patcherName" . }}
+        app.kubernetes.io/component: patcher
+        app.kubernetes.io/instance: {{ .Release.Name }}
     spec:
       restartPolicy: OnFailure
       serviceAccountName: {{ include "dpu-host-reboot-console-plugin.patcherServiceAccountName" . }}
@@ -36,9 +38,25 @@ spec:
             - -c
             - |
               set -euo pipefail
-              existing=$(oc get consoles.operator.openshift.io cluster -o json | jq -c '.spec.plugins // []')
-              merged=$(jq -c --argjson existing "${existing}" --arg plugin "{{ include "dpu-host-reboot-console-plugin.name" . }}" -n '$existing + [$plugin] | unique')
-              oc patch consoles.operator.openshift.io cluster --type=merge --patch "{\"spec\":{\"plugins\":${merged}}}"
+              plugin="{{ include "dpu-host-reboot-console-plugin.name" . }}"
+              # Read-modify-write with a retry: another install can add its
+              # plugin between the read and the patch. Append only and keep the
+              # operator's ordering; do not sort the list.
+              for attempt in 1 2 3 4 5; do
+                existing=$(oc get consoles.operator.openshift.io cluster -o json | jq -c '.spec.plugins // []')
+                if jq -e --arg plugin "${plugin}" 'index($plugin) != null' >/dev/null <<<"${existing}"; then
+                  exit 0
+                fi
+                merged=$(jq -c --arg plugin "${plugin}" '. + [$plugin]' <<<"${existing}")
+                oc patch consoles.operator.openshift.io cluster --type=merge --patch "{\"spec\":{\"plugins\":${merged}}}" || true
+                current=$(oc get consoles.operator.openshift.io cluster -o json | jq -c '.spec.plugins // []')
+                if jq -e --arg plugin "${plugin}" 'index($plugin) != null' >/dev/null <<<"${current}"; then
+                  exit 0
+                fi
+                sleep 2
+              done
+              echo "failed to register ${plugin} in the console operator after 5 attempts" >&2
+              exit 1
           resources:
             requests:
               cpu: 10m
