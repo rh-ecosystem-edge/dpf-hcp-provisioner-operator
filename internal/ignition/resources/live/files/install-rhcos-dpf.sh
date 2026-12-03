@@ -2,7 +2,7 @@
 
 BLOCK_DEVICE=/dev/nvme0n1
 IGNITION_FILE="/var/target.ign"
-DPUFLAVOR_FILE="/etc/dpf/dpuflavor.json"
+DPUFLAVOR_FILE="/etc/dpf/dpuflavor.yaml"
 is_zero_trust() { [ "$DPUMode" = "zero-trust" ]; }
 
 SECUREBOOT=false
@@ -171,7 +171,12 @@ query_nvconfig() {
 
 set_nvconfig() {
     local dpuflavor_vfs
-    dpuflavor_vfs=$(jq -r '[.spec.nvconfig[].parameters[] | select(startswith("NUM_OF_VFS="))] | first // "NUM_OF_VFS=1"' "$DPUFLAVOR_FILE" | cut -d= -f2)
+    dpuflavor_vfs=$(python3 -c '
+import sys, yaml
+spec = (yaml.safe_load(open(sys.argv[1])) or {}).get("spec") or {}
+params = [p for nv in spec.get("nvconfig") or [] for p in nv.get("parameters") or []]
+print(next((p for p in params if p.startswith("NUM_OF_VFS=")), "NUM_OF_VFS=1"))
+' "$DPUFLAVOR_FILE" | cut -d= -f2)
     log "INFO: Desired NUM_OF_VFS=${dpuflavor_vfs} (from DPUFlavor)"
 
     local dev_list
@@ -206,7 +211,11 @@ install_rhcos() {
     log "INFO: Installing Red Hat CoreOS on $BLOCK_DEVICE with ignition file $IGNITION_FILE"
 
     KERNEL_PARAMETERS="console=hvc0 console=ttyAMA0 earlycon=pl011,0x13010000 ignore_loglevel"
-    FLAVOR_KARGS=$(jq -r .spec.grub.kernelParameters[] "$DPUFLAVOR_FILE")
+    FLAVOR_KARGS=$(python3 -c '
+import sys, yaml
+spec = (yaml.safe_load(open(sys.argv[1])) or {}).get("spec") or {}
+print("\n".join((spec.get("grub") or {}).get("kernelParameters") or []))
+' "$DPUFLAVOR_FILE")
 
     for param in $FLAVOR_KARGS; do
         case " $KERNEL_PARAMETERS " in

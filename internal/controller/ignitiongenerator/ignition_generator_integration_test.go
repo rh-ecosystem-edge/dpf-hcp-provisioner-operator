@@ -876,6 +876,8 @@ var _ = Describe("generateIgnition integration", func() {
 		resolved = strings.ReplaceAll(resolved, "{{.BFBRegistryURL}}", "http://192.168.1.1:30080")
 		resolved = strings.ReplaceAll(resolved, "{{ .BootstrapKubeconfig | b64enc }}", bootstrapKubeconfigB64)
 		resolved = strings.ReplaceAll(resolved, "{{ .CATrustBundle | b64enc }}", base64.StdEncoding.EncodeToString(caCert))
+		Expect(resolved).To(ContainSubstring("{{ .DPUFlavorYAML | b64enc }}"))
+		resolved = strings.ReplaceAll(resolved, "{{ .DPUFlavorYAML | b64enc }}", base64.StdEncoding.EncodeToString([]byte("kind: DPUFlavor\n")))
 
 		// Parse the resolved live ignition
 		liveIgn := &igntypes.Config{}
@@ -913,8 +915,7 @@ var _ = Describe("generateIgnition integration", func() {
 			}
 		}
 
-		// DPF 26.5 (> 26.4) loads the DPUFlavor from the Kubernetes API, so
-		// dpu-agent must not be started with the deprecated --dpuflavor flag.
+		// dpu-agent loads the DPUFlavor from the API; --dpuflavor is deprecated.
 		var targetFile *igntypes.File
 		for i := range liveIgn.Storage.Files {
 			if liveIgn.Storage.Files[i].Path == testTargetIgnitionPath {
