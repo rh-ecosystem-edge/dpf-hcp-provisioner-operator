@@ -2,9 +2,7 @@ package hostreboot
 
 import (
 	"encoding/json"
-	"errors"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +10,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
+
+const testNodeName = "e8-9e-49-91-b1-3e"
 
 func testLiveNode(name, device, since string) provisioningv1alpha1.DPUNode {
 	ts, err := time.Parse(time.RFC3339, since)
@@ -75,6 +75,9 @@ func TestParseSerials(t *testing.T) {
 
 func TestIsLiveRequest(t *testing.T) {
 	live := testLiveNode("dpu-node-worker-1", "mt2536600emj", "2026-12-02T10:00:00Z")
+	// The pinned DPF sets only the annotation on the DPUNode; the condition,
+	// when present, is descriptive and must not gate the signal.
+	live.Status.Conditions = nil
 
 	script := live.DeepCopy()
 	script.Spec.NodeRebootMethod = &provisioningv1alpha1.NodeRebootMethod{
@@ -83,11 +86,11 @@ func TestIsLiveRequest(t *testing.T) {
 	noAnnotation := live.DeepCopy()
 	noAnnotation.Annotations = nil
 	falseCondition := live.DeepCopy()
-	falseCondition.Status.Conditions[0].Status = metav1.ConditionFalse
-	wrongReason := live.DeepCopy()
-	wrongReason.Status.Conditions[0].Reason = "SomethingElse"
-	noCondition := live.DeepCopy()
-	noCondition.Status.Conditions = nil
+	falseCondition.Status.Conditions = []metav1.Condition{{
+		Type:   string(provisioningv1alpha1.DPUNodeConditionRebootInProgress),
+		Status: metav1.ConditionFalse,
+		Reason: ReasonWaitForExternalReboot,
+	}}
 	deleting := live.DeepCopy()
 	now := metav1.Now()
 	deleting.DeletionTimestamp = &now
@@ -98,12 +101,10 @@ func TestIsLiveRequest(t *testing.T) {
 		want bool
 	}{
 		{name: "nil", node: nil, want: false},
-		{name: "live external hold", node: &live, want: true},
+		{name: "pinned DPF annotation without a condition", node: &live, want: true},
+		{name: "descriptive condition does not gate", node: falseCondition, want: true},
 		{name: "script method", node: script, want: false},
 		{name: "missing DPF annotation", node: noAnnotation, want: false},
-		{name: "condition false", node: falseCondition, want: false},
-		{name: "different reason", node: wrongReason, want: false},
-		{name: "no condition", node: noCondition, want: false},
 		{name: "deleting", node: deleting, want: false},
 	}
 	for _, tt := range tests {
@@ -118,7 +119,7 @@ func TestIsLiveRequest(t *testing.T) {
 func TestBuildRecord(t *testing.T) {
 	host1 := HostSource{
 		BMH:   SourceRef{Namespace: "clusters-tenant", Name: "nvd-srv-23", UID: "bmh-23"},
-		Node:  "e8-9e-49-91-b1-3e",
+		Node:  testNodeName,
 		Agent: AgentRef{Namespace: "clusters-tenant", Name: "agent-1", UID: "agent-uid-1"},
 		DPUNodes: []provisioningv1alpha1.DPUNode{
 			testLiveNode("dpu-node-worker-1b", "mt2536600emj", "2026-12-02T10:00:00Z"),
@@ -156,7 +157,7 @@ func TestBuildRecord(t *testing.T) {
 	}
 
 	first := record.Hosts[0]
-	if first.Node != "e8-9e-49-91-b1-3e" {
+	if first.Node != testNodeName {
 		t.Fatalf("first host = %q, want e8-9e-49-91-b1-3e (sorted by node)", first.Node)
 	}
 	if first.BMH != host1.BMH {
@@ -223,7 +224,7 @@ func TestEncodeDecodeRecord(t *testing.T) {
 			ClusterUID: "c3137fec",
 			Hosts: []Entry{{
 				BMH:        SourceRef{Namespace: "clusters-tenant", Name: "nvd-srv-23", UID: "bmh-uid"},
-				Node:       "e8-9e-49-91-b1-3e",
+				Node:       testNodeName,
 				Agent:      AgentRef{Namespace: "clusters-tenant", Name: "agent-1", UID: "agent-uid"},
 				DPUNodes:   []SourceRef{{Namespace: "dpf-operator-system", Name: "dpu-node-worker-1", UID: "node-uid"}},
 				DPUDevices: []string{"mt2536600emj"},
@@ -243,23 +244,6 @@ func TestEncodeDecodeRecord(t *testing.T) {
 		got.Hosts[0].Since = metav1.NewTime(got.Hosts[0].Since.UTC())
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("DecodeRecord() = %#v, want %#v", got, want)
-		}
-	})
-
-	t.Run("over cap", func(t *testing.T) {
-		big := Record{Version: RecordVersion}
-		for i := 0; i < 4000; i++ {
-			big.Hosts = append(big.Hosts, Entry{
-				Node: strings.Repeat("n", 100),
-				BMH:  SourceRef{Name: strings.Repeat("b", 100)},
-			})
-		}
-		raw, err := EncodeRecord(big)
-		if !errors.Is(err, ErrRecordTooLarge) {
-			t.Fatalf("EncodeRecord() error = %v, want ErrRecordTooLarge", err)
-		}
-		if raw != "" {
-			t.Fatalf("EncodeRecord() returned %d bytes on overflow, want empty", len(raw))
 		}
 	})
 }

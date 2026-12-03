@@ -5,11 +5,11 @@ import "testing"
 func TestReconcilePublishesHostMap(t *testing.T) {
 	fixture := defaultFixture()
 	fixture.live = false
-	fixture.dpuCluster = "tenant"
+	fixture.dpuCluster = testClusterName
 	r, c, _ := newReconciler(t, fixtureObjects(fixture)...)
-	reconcileNamed(t, r, "tenant")
+	reconcileNamed(t, r, testClusterName)
 
-	mc := getMC(t, c, "tenant")
+	mc := getMC(t, c, testClusterName)
 	raw, ok := mc.Annotations[HostMapAnnotation]
 	if !ok {
 		t.Fatalf("annotation %s missing", HostMapAnnotation)

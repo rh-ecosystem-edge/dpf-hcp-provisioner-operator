@@ -26,23 +26,34 @@ const (
 	ReasonRecordTooLarge       = "HostRebootRecordTooLarge"
 	ReasonNoHostRebootRequired = "NoHostRebootRequired"
 
-	// ReasonWaitForExternalReboot is the DPF condition reason for an external
-	// reboot request. The pinned DPF API does not export it.
+	// ReasonWaitForExternalReboot is the DPUNode condition reason a newer DPF
+	// may set while it waits for an external reboot. The pinned DPF API does
+	// not set it; the DPUNode annotation is the authoritative signal.
 	ReasonWaitForExternalReboot = "WaitForExternalReboot"
+
+	// ReasonWaitingForManualPowerCycleOrReboot is the DPU condition reason the
+	// pinned DPF sets when it wants the host power-cycled. Its
+	// LastTransitionTime is the best available "since" timestamp.
+	ReasonWaitingForManualPowerCycleOrReboot = "WaitingForManualPowerCycleOrReboot"
 
 	EventHostNotBound           = "HostNotBound"
 	EventHostMappingInvalid     = "HostMappingInvalid"
 	EventManagedClusterNotFound = "ManagedClusterNotFound"
 	EventRecordTooLarge         = "HostRebootRecordTooLarge"
 
-	RecordVersion  = 1
-	MaxRecordBytes = 200 * 1024
+	RecordVersion = 1
+
+	// MaxOwnedAnnotationsBytes is the combined budget for the reboot record
+	// and the host map on one ManagedCluster. The API server caps all
+	// annotations on an object at 256 KiB; the remainder is left for ACM.
+	MaxOwnedAnnotationsBytes = 200 * 1024
 
 	dpuNodeIndexField   = "hostreboot-dpu-node"
 	bmhSerialIndexField = "hostreboot-bmh-serial"
 )
 
-// ErrRecordTooLarge means the encoded record exceeds MaxRecordBytes.
+// ErrRecordTooLarge is kept for callers that still enforce a single snapshot
+// cap. The reconciler budgets both snapshots together instead.
 var ErrRecordTooLarge = errors.New("host reboot record exceeds maximum size")
 
 // SourceRef identifies an object and, when known, its UID.
@@ -80,6 +91,9 @@ type HostSource struct {
 	Node     string
 	Agent    AgentRef
 	DPUNodes []provisioningv1alpha1.DPUNode
+	// Since is the earliest time DPF asked for the external reboot, taken from
+	// the owning DPU's Rebooted condition when the DPUNode has no condition.
+	Since metav1.Time
 }
 
 // NormalizeSerial is shared with the inventory resolver.
@@ -89,8 +103,10 @@ func NormalizeSerial(s string) string { return hostmapping.NormalizeSerial(s) }
 func ParseSerials(raw string) []string { return hostmapping.ParseSerials(raw) }
 
 // IsLiveRequest reports whether a DPUNode currently asks for an external host
-// reboot. The script path also sets DPUNodeRebootInProgress, but only after the
-// job exists, so the external method and the DPF annotation are both required.
+// reboot. DPF signals this with the external method plus the annotation on the
+// DPUNode; the documented recovery flow is a manual power cycle followed by
+// removing that annotation. Some DPF versions also set a DPUNode condition,
+// but the pinned version does not, so the annotation alone is authoritative.
 func IsLiveRequest(node *provisioningv1alpha1.DPUNode) bool {
 	if node == nil || !node.DeletionTimestamp.IsZero() {
 		return false
@@ -98,13 +114,8 @@ func IsLiveRequest(node *provisioningv1alpha1.DPUNode) bool {
 	if node.Spec.NodeRebootMethod == nil || node.Spec.NodeRebootMethod.External == nil {
 		return false
 	}
-	if _, ok := node.Annotations[provisioningv1alpha1.DPUNodeExternalRebootRequiredAnnotation]; !ok {
-		return false
-	}
-	condition := meta.FindStatusCondition(node.Status.Conditions, string(provisioningv1alpha1.DPUNodeConditionRebootInProgress))
-	return condition != nil &&
-		condition.Status == metav1.ConditionTrue &&
-		condition.Reason == ReasonWaitForExternalReboot
+	_, ok := node.Annotations[provisioningv1alpha1.DPUNodeExternalRebootRequiredAnnotation]
+	return ok
 }
 
 // BuildRecord groups live DPUNodes by BMH and produces the per-host snapshot.
@@ -127,6 +138,7 @@ func BuildRecord(hosts []HostSource, invalid []SourceRef) Record {
 		node  string
 		agent AgentRef
 		nodes []provisioningv1alpha1.DPUNode
+		since metav1.Time
 	}
 	groups := make(map[string]*hostGroup)
 	order := make([]string, 0, len(hosts))
@@ -144,6 +156,9 @@ func BuildRecord(hosts []HostSource, invalid []SourceRef) Record {
 		if group.agent.Name == "" {
 			group.agent = host.Agent
 		}
+		if !host.Since.IsZero() && (group.since.IsZero() || host.Since.Before(&group.since)) {
+			group.since = host.Since
+		}
 		group.nodes = append(group.nodes, host.DPUNodes...)
 	}
 
@@ -157,7 +172,7 @@ func BuildRecord(hosts []HostSource, invalid []SourceRef) Record {
 			DPUDevices: []string{},
 		}
 		devices := make(map[string]struct{})
-		var since metav1.Time
+		since := group.since
 		for i := range group.nodes {
 			node := &group.nodes[i]
 			if !IsLiveRequest(node) {
@@ -166,7 +181,6 @@ func BuildRecord(hosts []HostSource, invalid []SourceRef) Record {
 			entry.DPUNodes = append(entry.DPUNodes, SourceRef{
 				Namespace: node.Namespace,
 				Name:      node.Name,
-				UID:       string(node.UID),
 			})
 			for _, dpu := range node.Spec.DPUs {
 				if dpu.Name == "" {
@@ -211,12 +225,36 @@ func liveSince(node *provisioningv1alpha1.DPUNode) (metav1.Time, bool) {
 	return condition.LastTransitionTime, true
 }
 
+// rebootedSince returns when the pinned DPF asked for the manual power cycle.
+// DPF records it on the DPU as Rebooted=False with
+// reason WaitingForManualPowerCycleOrReboot; the DPUNode gets only the
+// annotation, which carries no timestamp.
+func rebootedSince(dpu *provisioningv1alpha1.DPU) (metav1.Time, bool) {
+	if dpu == nil {
+		return metav1.Time{}, false
+	}
+	for i := range dpu.Status.Conditions {
+		condition := &dpu.Status.Conditions[i]
+		if condition.Type != string(provisioningv1alpha1.DPUCondRebooted) {
+			continue
+		}
+		if condition.Reason != ReasonWaitingForManualPowerCycleOrReboot {
+			continue
+		}
+		if condition.LastTransitionTime.IsZero() {
+			continue
+		}
+		return condition.LastTransitionTime, true
+	}
+	return metav1.Time{}, false
+}
+
 func refKey(ref SourceRef) string {
 	return ref.Namespace + "/" + ref.Name
 }
 
-// EncodeRecord serializes the record and enforces MaxRecordBytes. It never
-// returns a truncated payload.
+// EncodeRecord serializes the record. Size is enforced by SetHostSnapshots,
+// which budgets the record and the host map together against the object limit.
 func EncodeRecord(record Record) (string, error) {
 	if record.Hosts == nil {
 		record.Hosts = []Entry{}
@@ -227,9 +265,6 @@ func EncodeRecord(record Record) (string, error) {
 	raw, err := json.Marshal(record)
 	if err != nil {
 		return "", err
-	}
-	if len(raw) > MaxRecordBytes {
-		return "", ErrRecordTooLarge
 	}
 	return string(raw), nil
 }

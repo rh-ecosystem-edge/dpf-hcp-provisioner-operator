@@ -5,10 +5,12 @@ import (
 	"testing"
 )
 
+const testClusterName = "tenant"
+
 func buildMapFor(t *testing.T, fixture hostFixture) HostMap {
 	t.Helper()
 	r, _, _ := newReconciler(t, fixtureObjects(fixture)...)
-	hostMap, err := r.buildHostMap(context.Background(), "tenant")
+	hostMap, err := r.buildHostMap(context.Background(), testClusterName, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +41,7 @@ func TestBuildHostMapStatuses(t *testing.T) {
 				if entry.Node != "e8-9e-49-91-b1-3e" {
 					t.Fatalf("node = %q", entry.Node)
 				}
-				if entry.Cluster != "tenant" {
+				if entry.Cluster != testClusterName {
 					t.Fatalf("cluster = %q", entry.Cluster)
 				}
 			},
@@ -55,26 +57,31 @@ func TestBuildHostMapStatuses(t *testing.T) {
 			},
 		},
 		{
-			name:       "unmapped serial",
-			mutate:     func(f *hostFixture) { f.omitBMH = true; f.omitAgent = true; f.dpuCluster = "tenant"; f.live = false },
+			name: "unmapped serial",
+			mutate: func(f *hostFixture) {
+				f.omitBMH = true
+				f.omitAgent = true
+				f.dpuCluster = testClusterName
+				f.live = false
+			},
 			wantStatus: StatusUnmapped,
 			check: func(t *testing.T, entry HostMapEntry) {
 				if entry.BMH != nil || entry.Agent != nil {
 					t.Fatalf("unexpected refs: %#v", entry)
 				}
-				if entry.Cluster != "tenant" {
+				if entry.Cluster != testClusterName {
 					t.Fatalf("cluster = %q", entry.Cluster)
 				}
 			},
 		},
 		{
 			name:       "ambiguous bmh",
-			mutate:     func(f *hostFixture) { f.extraBMH = true; f.dpuCluster = "tenant"; f.live = false },
+			mutate:     func(f *hostFixture) { f.extraBMH = true; f.dpuCluster = testClusterName; f.live = false },
 			wantStatus: StatusAmbiguous,
 		},
 		{
 			name:       "agent missing",
-			mutate:     func(f *hostFixture) { f.omitAgent = true; f.dpuCluster = "tenant"; f.live = false },
+			mutate:     func(f *hostFixture) { f.omitAgent = true; f.dpuCluster = testClusterName; f.live = false },
 			wantStatus: StatusAgentMissing,
 			check: func(t *testing.T, entry HostMapEntry) {
 				if entry.BMH == nil || entry.Agent != nil {
@@ -94,7 +101,7 @@ func TestBuildHostMapStatuses(t *testing.T) {
 		},
 		{
 			name:       "orphan dpu",
-			mutate:     func(f *hostFixture) { f.orphanDPU = true; f.dpuCluster = "tenant"; f.live = false },
+			mutate:     func(f *hostFixture) { f.orphanDPU = true; f.dpuCluster = testClusterName; f.live = false },
 			wantStatus: StatusOrphan,
 			check: func(t *testing.T, entry HostMapEntry) {
 				if entry.DPUNode != nil {
@@ -104,7 +111,7 @@ func TestBuildHostMapStatuses(t *testing.T) {
 		},
 		{
 			name:       "agent machine missing",
-			mutate:     func(f *hostFixture) { f.omitAgentMach = true; f.dpuCluster = "tenant"; f.live = false },
+			mutate:     func(f *hostFixture) { f.omitAgentMach = true; f.dpuCluster = testClusterName; f.live = false },
 			wantStatus: StatusInvalid,
 		},
 	}
@@ -121,7 +128,7 @@ func TestBuildHostMapStatuses(t *testing.T) {
 			if entry.Status != test.wantStatus {
 				t.Fatalf("status = %q, want %q (%s)", entry.Status, test.wantStatus, entry.Reason)
 			}
-			if entry.Cluster != "tenant" {
+			if entry.Cluster != testClusterName {
 				t.Fatalf("cluster = %q, want tenant", entry.Cluster)
 			}
 			if test.check != nil {

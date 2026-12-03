@@ -8,6 +8,8 @@ import (
 	clusterv1 "open-cluster-management.io/api/cluster/v1"
 )
 
+const testClusterUID = "mc-uid"
+
 func mapEntry(name string, status string) HostMapEntry {
 	return HostMapEntry{
 		DPU:     SourceRef{Namespace: "dpf-operator-system", Name: name},
@@ -19,7 +21,7 @@ func mapEntry(name string, status string) HostMapEntry {
 func TestEncodeHostMap(t *testing.T) {
 	raw, err := EncodeHostMap(HostMap{
 		Version:    HostMapVersion,
-		ClusterUID: "mc-uid",
+		ClusterUID: testClusterUID,
 		DPUs:       []HostMapEntry{mapEntry("dpu-b", StatusRebootRequired), mapEntry("dpu-a", StatusSynced)},
 	})
 	if err != nil {
@@ -36,23 +38,35 @@ func TestEncodeHostMap(t *testing.T) {
 	if len(decoded.DPUs) != 2 || decoded.DPUs[0].DPU.Name != "dpu-a" {
 		t.Fatalf("decoded = %#v, want sorted entries", decoded)
 	}
-	if decoded.ClusterUID != "mc-uid" {
+	if decoded.ClusterUID != testClusterUID {
 		t.Fatalf("clusterUID = %q", decoded.ClusterUID)
 	}
 }
 
-func TestEncodeHostMapTooLarge(t *testing.T) {
-	big := make([]HostMapEntry, 0, 5000)
-	for i := 0; i < 5000; i++ {
-		big = append(big, HostMapEntry{
-			DPU:     SourceRef{Namespace: "dpf-operator-system", Name: strings.Repeat("d", 40)},
-			Cluster: "tenant",
-			Status:  StatusSynced,
-			Reason:  strings.Repeat("r", 200),
-		})
+func TestEncodeHostMapOmitsRedundantFields(t *testing.T) {
+	raw, err := EncodeHostMap(HostMap{
+		Version:                HostMapVersion,
+		ClusterUID:             testClusterUID,
+		MachineAPIVersion:      "cluster.x-k8s.io/v1beta2",
+		AgentMachineAPIVersion: "capi-provider.agent-install.openshift.io/v1beta1",
+		Truncated:              true,
+		DPUs:                   []HostMapEntry{mapEntry("dpu-a", StatusSynced)},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := EncodeHostMap(HostMap{Version: HostMapVersion, DPUs: big}); err == nil {
-		t.Fatal("expected ErrHostMapTooLarge")
+	// The annotation is already per cluster, so entries must not repeat it.
+	if strings.Contains(raw, `"cluster"`) {
+		t.Fatalf("encoded map repeats the cluster: %s", raw)
+	}
+	if strings.Contains(raw, `"uid"`) {
+		t.Fatalf("encoded map carries unused UIDs: %s", raw)
+	}
+	if !strings.Contains(raw, `"truncated":true`) {
+		t.Fatalf("encoded map missing truncated: %s", raw)
+	}
+	if !strings.Contains(raw, `"machineApiVersion":"cluster.x-k8s.io/v1beta2"`) {
+		t.Fatalf("encoded map missing the machine API version: %s", raw)
 	}
 }
 

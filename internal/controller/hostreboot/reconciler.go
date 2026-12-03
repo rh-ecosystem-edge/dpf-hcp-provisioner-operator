@@ -2,10 +2,7 @@ package hostreboot
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net/url"
-	"strings"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
@@ -105,6 +102,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, nil
 	}
 
+	cache := &resolveCache{}
 	nodes, err := r.liveNodes(ctx)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -115,7 +113,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	participating := false
 	for i := range nodes {
 		node := &nodes[i]
-		outcome, err := r.resolve(ctx, node, req.Name)
+		outcome, err := r.resolve(ctx, node, req.Name, cache)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -136,62 +134,44 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	logger.Info("host reboot state evaluated",
 		"liveDPUNodes", len(nodes), "hosts", len(hosts), "invalidSources", len(invalid), "participating", participating)
 
-	record := BuildRecord(hosts, invalid)
-	record.ClusterUID = string(mc.UID)
+	snapshot := BuildRecord(hosts, invalid)
+	snapshot.ClusterUID = string(mc.UID)
 
-	hostMap, err := r.buildHostMap(ctx, req.Name)
+	hostMap, err := r.buildHostMap(ctx, req.Name, cache)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	hostMap.ClusterUID = string(mc.UID)
 
-	if len(record.Hosts) == 0 && len(record.InvalidSources) == 0 && len(hostMap.DPUs) == 0 &&
+	if len(snapshot.Hosts) == 0 && len(snapshot.InvalidSources) == 0 && len(hostMap.DPUs) == 0 &&
 		!previouslyMarked(&mc) && !previouslyMapped(&mc) {
 		return ctrl.Result{}, nil
 	}
 
 	base := mc.DeepCopy()
-	changed, err := SetRebootAnnotation(&mc, record)
-	overflow := false
-	switch {
-	case err == nil:
-	case errors.Is(err, ErrRecordTooLarge):
-		overflow = true
-	default:
+	snapshots, err := SetHostSnapshots(&mc, snapshot, hostMap)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	mapChanged := false
-	mapOverflow := false
-	if mapChanged, err = SetHostMapAnnotation(&mc, hostMap); err != nil {
-		if !errors.Is(err, ErrHostMapTooLarge) {
-			return ctrl.Result{}, err
-		}
-		mapOverflow = true
-		mapChanged = false
-	}
-
-	if (changed && !overflow) || (mapChanged && !mapOverflow) {
+	if snapshots.Changed {
 		if err := r.Patch(ctx, &mc, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 			return ctrl.Result{}, err
 		}
-		if changed && !overflow {
+		if snapshots.RecordChanged {
 			logger.Info("published host reboot record",
-				"hosts", len(record.Hosts), "invalidSources", len(record.InvalidSources), "clusterUID", record.ClusterUID)
+				"hosts", len(snapshot.Hosts), "invalidSources", len(snapshot.InvalidSources), "clusterUID", snapshot.ClusterUID)
 		}
-		if mapChanged && !mapOverflow {
+		if snapshots.MapChanged {
 			logger.Info("published host map",
-				"dpus", len(hostMap.DPUs), "clusterUID", hostMap.ClusterUID)
+				"dpus", len(hostMap.DPUs), "truncated", snapshots.MapTruncated, "clusterUID", hostMap.ClusterUID)
 		}
 	}
-	if overflow {
-		logger.Info("host reboot record too large; keeping the previous snapshot")
-	}
-	if mapOverflow {
-		logger.Info("host map too large; keeping the previous snapshot")
+	if snapshots.RecordOverflow {
+		logger.Info("host reboot record too large; keeping the previous snapshot and truncating the map")
 	}
 
-	return ctrl.Result{}, r.updateCondition(ctx, req.NamespacedName, record, overflow)
+	return ctrl.Result{}, r.updateCondition(ctx, req.NamespacedName, snapshot, snapshots.RecordOverflow)
 }
 
 func (r *Reconciler) liveNodes(ctx context.Context) ([]provisioningv1alpha1.DPUNode, error) {
@@ -208,61 +188,89 @@ func (r *Reconciler) liveNodes(ctx context.Context) ([]provisioningv1alpha1.DPUN
 	return out, nil
 }
 
-func (r *Reconciler) resolve(ctx context.Context, node *provisioningv1alpha1.DPUNode, clusterName string) (resolution, error) {
+func (r *Reconciler) resolve(ctx context.Context, node *provisioningv1alpha1.DPUNode, clusterName string, cache *resolveCache) (resolution, error) {
+	if cache == nil {
+		cache = &resolveCache{}
+	}
 	var dpus provisioningv1alpha1.DPUList
 	if err := r.List(ctx, &dpus, client.MatchingFields{dpuNodeIndexField: node.Name}); err != nil {
 		return resolution{}, err
 	}
-	if len(dpus.Items) == 0 {
-		r.event(node, corev1.EventTypeWarning, EventHostNotBound, "DPUNode has no DPU with a serial")
+	// The index matches by name only; DPU and DPUNode are namespaced, so keep
+	// the DPUs that live beside this DPUNode.
+	owned := make([]*provisioningv1alpha1.DPU, 0, len(dpus.Items))
+	for i := range dpus.Items {
+		if dpus.Items[i].Namespace == node.Namespace {
+			owned = append(owned, &dpus.Items[i])
+		}
+	}
+	if len(owned) == 0 {
+		r.event(node, EventHostNotBound, "DPUNode has no DPU with a serial")
 		return resolution{}, nil
 	}
 
-	bmhs := make(map[string]bmov1alpha1.BareMetalHost)
-	for i := range dpus.Items {
-		serial := dpus.Items[i].Spec.SerialNumber
-		if serial == "" {
+	var since metav1.Time
+	candidates := make([]hostLookup, 0, len(owned))
+	invalid := false
+	for _, dpu := range owned {
+		if dpu.Spec.SerialNumber == "" {
 			continue
 		}
-		var candidates bmov1alpha1.BareMetalHostList
-		key := hostmapping.NormalizeSerial(serial)
-		if err := r.List(ctx, &candidates, client.MatchingFields{bmhSerialIndexField: key}); err != nil {
+		if dpuSince, ok := rebootedSince(dpu); ok && (since.IsZero() || dpuSince.Before(&since)) {
+			since = dpuSince
+		}
+		lookup, err := r.lookupHost(ctx, dpu.Spec.SerialNumber, cache)
+		if err != nil {
 			return resolution{}, err
 		}
-		for j := range candidates.Items {
-			bmh := candidates.Items[j]
-			bmhs[bmh.Namespace+"/"+bmh.Name] = bmh
+		switch lookup.status {
+		case StatusUnmapped:
+			continue
+		case StatusAmbiguous:
+			r.event(node, EventHostMappingInvalid, lookup.reason)
+			return resolution{}, nil
+		case StatusAgentMissing:
+			r.event(node, EventHostNotBound, lookup.reason)
+			return resolution{}, nil
+		case StatusInvalid:
+			invalid = true
+		}
+		if lookup.bmh != nil {
+			candidates = append(candidates, lookup)
 		}
 	}
-	if len(bmhs) == 0 {
-		r.event(node, corev1.EventTypeWarning, EventHostNotBound, "no BareMetalHost carries this DPU serial")
+
+	if len(candidates) == 0 {
+		if invalid {
+			ref := nodeSourceRef(node)
+			return resolution{invalid: &ref}, nil
+		}
+		r.event(node, EventHostNotBound, "no BareMetalHost carries this DPU serial")
 		return resolution{}, nil
-	}
-	if len(bmhs) > 1 {
-		r.event(node, corev1.EventTypeWarning, EventHostMappingInvalid, "the DPU serial is claimed by more than one BareMetalHost")
-		return resolution{}, nil
-	}
-	var bmh bmov1alpha1.BareMetalHost
-	for _, candidate := range bmhs {
-		bmh = candidate
-		break
 	}
 
-	agent, ambiguous, err := r.agentForBMH(ctx, &bmh)
-	if err != nil {
-		return resolution{}, err
+	byBMH := make(map[string]hostLookup, len(candidates))
+	for _, candidate := range candidates {
+		byBMH[refKey(objectRef(candidate.bmh))] = candidate
 	}
-	if ambiguous {
-		r.event(node, corev1.EventTypeWarning, EventHostMappingInvalid, "more than one Agent is linked to the BareMetalHost")
+	if len(byBMH) > 1 {
+		r.event(node, EventHostMappingInvalid, "the DPU serial is claimed by more than one BareMetalHost")
 		return resolution{}, nil
 	}
-	if agent == nil {
-		r.event(node, corev1.EventTypeWarning, EventHostNotBound, "no Agent is linked to the BareMetalHost")
+	var lookup hostLookup
+	for _, candidate := range byBMH {
+		if lookup.bmh == nil || (lookup.status != "" && candidate.status == "") {
+			lookup = candidate
+		}
+	}
+	if lookup.agent == nil {
+		r.event(node, EventHostMappingInvalid, "the Agent record is missing")
 		return resolution{}, nil
 	}
-	agentCluster := nestedString(agent.Object, "spec", "clusterDeploymentName", "name")
+
+	agentCluster := nestedString(lookup.agent.Object, "spec", "clusterDeploymentName", "name")
 	if agentCluster == "" {
-		r.event(node, corev1.EventTypeWarning, EventHostMappingInvalid, "Agent has no clusterDeploymentName")
+		r.event(node, EventHostMappingInvalid, "Agent has no clusterDeploymentName")
 		return resolution{}, nil
 	}
 	if agentCluster != clusterName {
@@ -270,109 +278,40 @@ func (r *Reconciler) resolve(ctx context.Context, node *provisioningv1alpha1.DPU
 	}
 
 	outcome := resolution{mapsToCluster: true}
-	agentMachineName := agent.GetLabels()[agentMachineRefLabel]
-	agentMachineNamespace := agent.GetAnnotations()[agentMachineRefNamespaceAnnotation]
-	if agentMachineName == "" || agentMachineNamespace == "" {
+	if lookup.status != "" {
 		ref := nodeSourceRef(node)
 		outcome.invalid = &ref
-		r.event(node, corev1.EventTypeWarning, EventHostMappingInvalid, "Agent has no agentMachineRef")
+		r.event(node, EventHostMappingInvalid, lookup.reason)
 		return outcome, nil
 	}
-
-	agentMachine := newUnstructured(r.agentMachineGVK())
-	if err := r.Get(ctx, types.NamespacedName{Namespace: agentMachineNamespace, Name: agentMachineName}, agentMachine); err != nil {
-		ref := nodeSourceRef(node)
-		outcome.invalid = &ref
-		r.event(node, corev1.EventTypeWarning, EventHostMappingInvalid, fmt.Sprintf("AgentMachine %s/%s: %v", agentMachineNamespace, agentMachineName, err))
-		return outcome, nil
-	}
-	agentRefName := nestedString(agentMachine.Object, "status", "agentRef", "name")
-	if agentRefName != agent.GetName() {
-		ref := nodeSourceRef(node)
-		outcome.invalid = &ref
-		r.event(node, corev1.EventTypeWarning, EventHostMappingInvalid, "AgentMachine does not point back to the Agent")
-		return outcome, nil
-	}
-
-	machineName := ""
-	for _, owner := range agentMachine.GetOwnerReferences() {
-		if owner.Kind == "Machine" {
-			machineName = owner.Name
-			break
-		}
-	}
-	if machineName == "" {
-		ref := nodeSourceRef(node)
-		outcome.invalid = &ref
-		r.event(node, corev1.EventTypeWarning, EventHostMappingInvalid, "AgentMachine has no owning Machine")
-		return outcome, nil
-	}
-
-	machine := newUnstructured(r.machineGVK())
-	if err := r.Get(ctx, types.NamespacedName{Namespace: agentMachineNamespace, Name: machineName}, machine); err != nil {
-		ref := nodeSourceRef(node)
-		outcome.invalid = &ref
-		r.event(node, corev1.EventTypeWarning, EventHostMappingInvalid, fmt.Sprintf("Machine %s/%s: %v", agentMachineNamespace, machineName, err))
-		return outcome, nil
-	}
-	nodeName := nestedString(machine.Object, "status", "nodeRef", "name")
-	if nodeName == "" {
+	if lookup.node == "" {
 		// The host is still joining; it is a member of this cluster but not a Node yet.
 		return outcome, nil
 	}
 
 	outcome.host = &HostSource{
-		BMH:  SourceRef{Namespace: bmh.Namespace, Name: bmh.Name, UID: string(bmh.UID)},
-		Node: nodeName,
-		Agent: AgentRef{
-			Namespace: agent.GetNamespace(),
-			Name:      agent.GetName(),
-			UID:       string(agent.GetUID()),
-		},
+		BMH:      objectRef(lookup.bmh),
+		Node:     lookup.node,
+		Agent:    objectRef(lookup.agent),
 		DPUNodes: []provisioningv1alpha1.DPUNode{*node},
+		Since:    since,
 	}
 	return outcome, nil
 }
 
-func (r *Reconciler) agentForBMH(ctx context.Context, bmh *bmov1alpha1.BareMetalHost) (*unstructured.Unstructured, bool, error) {
-	all := newUnstructuredList(agentGVK)
-	if err := r.List(ctx, all); err != nil {
-		return nil, false, err
-	}
-
-	matches := make([]unstructured.Unstructured, 0, 1)
-	for i := range all.Items {
-		agent := &all.Items[i]
-		if agent.GetNamespace() == bmh.Namespace && agent.GetLabels()[agentBMHLabel] == bmh.Name {
-			matches = append(matches, *agent)
-		}
-	}
-	if len(matches) == 0 {
-		bmcIP := hostIP(bmh.Spec.BMC.Address)
-		for i := range all.Items {
-			if bmcIP != "" && hostIP(nestedString(all.Items[i].Object, "status", "inventory", "bmcAddress")) == bmcIP {
-				matches = append(matches, all.Items[i])
-			}
-		}
-	}
-
-	switch len(matches) {
-	case 0:
-		return nil, false, nil
-	case 1:
-		return &matches[0], false, nil
-	default:
-		return nil, true, nil
-	}
-}
-
-func (r *Reconciler) updateCondition(ctx context.Context, key types.NamespacedName, record Record, overflow bool) error {
+func (r *Reconciler) updateCondition(ctx context.Context, key types.NamespacedName, snapshot Record, overflow bool) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var latest clusterv1.ManagedCluster
 		if err := r.APIReader.Get(ctx, key, &latest); err != nil {
 			return client.IgnoreNotFound(err)
 		}
-		if !SetRebootCondition(&latest, record, overflow, metav1.Now()) {
+		// The snapshot was built for the object we first read. If the cluster
+		// was deleted and recreated under the same name, do not stamp the old
+		// state onto the new object.
+		if snapshot.ClusterUID != "" && string(latest.UID) != snapshot.ClusterUID {
+			return nil
+		}
+		if !SetRebootCondition(&latest, snapshot, overflow, metav1.Now()) {
 			return nil
 		}
 		return r.Status().Update(ctx, &latest)
@@ -384,12 +323,13 @@ func (r *Reconciler) reportMissingCluster(ctx context.Context, name string) {
 	if err != nil {
 		return
 	}
+	cache := &resolveCache{}
 	for i := range nodes {
-		outcome, err := r.resolve(ctx, &nodes[i], name)
+		outcome, err := r.resolve(ctx, &nodes[i], name, cache)
 		if err != nil || !outcome.mapsToCluster {
 			continue
 		}
-		r.event(&nodes[i], corev1.EventTypeWarning, EventManagedClusterNotFound, fmt.Sprintf("ManagedCluster %s not found", name))
+		r.event(&nodes[i], EventManagedClusterNotFound, fmt.Sprintf("ManagedCluster %s not found", name))
 	}
 }
 
@@ -406,21 +346,12 @@ func previouslyMapped(mc *clusterv1.ManagedCluster) bool {
 }
 
 func nodeSourceRef(node *provisioningv1alpha1.DPUNode) SourceRef {
-	return SourceRef{Namespace: node.Namespace, Name: node.Name, UID: string(node.UID)}
+	return SourceRef{Namespace: node.Namespace, Name: node.Name}
 }
 
-func hostIP(raw string) string {
-	value := strings.TrimPrefix(strings.TrimSpace(raw), "redfish-virtualmedia+")
-	parsed, err := url.Parse(value)
-	if err == nil && parsed.Hostname() != "" {
-		return parsed.Hostname()
-	}
-	return strings.TrimSpace(raw)
-}
-
-func (r *Reconciler) event(node *provisioningv1alpha1.DPUNode, eventType, reason, message string) {
+func (r *Reconciler) event(node *provisioningv1alpha1.DPUNode, reason, message string) {
 	if r.Recorder != nil {
-		r.Recorder.Event(node, eventType, reason, message)
+		r.Recorder.Event(node, corev1.EventTypeWarning, reason, message)
 	}
 }
 

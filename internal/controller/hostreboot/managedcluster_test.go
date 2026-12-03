@@ -1,7 +1,7 @@
 package hostreboot
 
 import (
-	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +10,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clusterv1 "open-cluster-management.io/api/cluster/v1"
 )
+
+const keepValue = "keep"
 
 func testRecord(nodes ...string) Record {
 	record := Record{Version: RecordVersion, Hosts: []Entry{}, InvalidSources: []SourceRef{}}
@@ -79,7 +81,7 @@ func TestSetRebootAnnotation(t *testing.T) {
 	t.Run("foreign annotations survive and apply is idempotent", func(t *testing.T) {
 		mc := &clusterv1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{
 			Name:        "tenant",
-			Annotations: map[string]string{"foreign": "keep"},
+			Annotations: map[string]string{"foreign": keepValue},
 		}}
 		record := testRecord("worker-07")
 		first, err := SetRebootAnnotation(mc, record)
@@ -90,7 +92,7 @@ func TestSetRebootAnnotation(t *testing.T) {
 		if err != nil || second {
 			t.Fatalf("second apply = %v, %v; want false, nil", second, err)
 		}
-		if mc.Annotations["foreign"] != "keep" {
+		if mc.Annotations["foreign"] != keepValue {
 			t.Fatalf("foreign annotation = %q, want keep", mc.Annotations["foreign"])
 		}
 	})
@@ -99,7 +101,7 @@ func TestSetRebootAnnotation(t *testing.T) {
 		mc := &clusterv1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{
 			Name: "tenant",
 			Annotations: map[string]string{
-				"foreign":                "keep",
+				"foreign":                keepValue,
 				RebootRequiredAnnotation: `{"version":1,"hosts":[],"invalidSources":[]}`,
 			},
 		}}
@@ -113,31 +115,85 @@ func TestSetRebootAnnotation(t *testing.T) {
 		if _, ok := mc.Annotations[RebootRequiredAnnotation]; ok {
 			t.Fatal("owned annotation still present")
 		}
-		if mc.Annotations["foreign"] != "keep" {
+		if mc.Annotations["foreign"] != keepValue {
 			t.Fatal("foreign annotation was removed")
 		}
 	})
+}
 
-	t.Run("over-cap record leaves the annotation untouched", func(t *testing.T) {
-		mc := &clusterv1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{
-			Name:        "tenant",
-			Annotations: map[string]string{RebootRequiredAnnotation: "previous"},
-		}}
-		big := Record{Version: RecordVersion, Hosts: []Entry{}}
-		for i := 0; i < 4000; i++ {
-			big.Hosts = append(big.Hosts, Entry{Node: strings.Repeat("n", 100)})
+func TestSetHostSnapshotsBudget(t *testing.T) {
+	mc := &clusterv1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "tenant"}}
+	record := Record{Version: RecordVersion}
+	for i := 0; i < 150; i++ {
+		record.Hosts = append(record.Hosts, Entry{
+			Node: strings.Repeat("n", 100),
+			BMH:  SourceRef{Namespace: "clusters-tenant", Name: fmt.Sprintf("bmh-%03d", i)},
+		})
+	}
+	entries := make([]HostMapEntry, 0, 3000)
+	for i := 0; i < 3000; i++ {
+		entries = append(entries, HostMapEntry{
+			DPU:    SourceRef{Namespace: "dpf-operator-system", Name: fmt.Sprintf("dpu-%04d-very-long-name", i)},
+			Serial: strings.Repeat("s", 20),
+			Status: StatusSynced,
+		})
+	}
+	entries[len(entries)-1].Status = StatusRebootRequired
+
+	result, err := SetHostSnapshots(mc, record, HostMap{Version: HostMapVersion, DPUs: entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.MapTruncated {
+		t.Fatal("MapTruncated = false, want true")
+	}
+	if result.RecordOverflow {
+		t.Fatal("RecordOverflow = true; the record should win the budget")
+	}
+
+	overhead := len(RebootRequiredAnnotation) + len(HostMapAnnotation) + 8
+	total := len(mc.Annotations[RebootRequiredAnnotation]) + len(mc.Annotations[HostMapAnnotation]) + overhead
+	if total > MaxOwnedAnnotationsBytes {
+		t.Fatalf("combined annotations = %d bytes, want <= %d", total, MaxOwnedAnnotationsBytes)
+	}
+
+	hostMap, err := DecodeHostMap(mc.Annotations[HostMapAnnotation])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hostMap.Truncated {
+		t.Fatal("host map not marked truncated")
+	}
+	found := false
+	for _, entry := range hostMap.DPUs {
+		if entry.Status == StatusRebootRequired {
+			found = true
 		}
-		changed, err := SetRebootAnnotation(mc, big)
-		if !errors.Is(err, ErrRecordTooLarge) {
-			t.Fatalf("err = %v, want ErrRecordTooLarge", err)
-		}
-		if changed {
-			t.Fatal("changed = true, want false")
-		}
-		if got := mc.Annotations[RebootRequiredAnnotation]; got != "previous" {
-			t.Fatalf("annotation = %q, want previous", got)
-		}
-	})
+	}
+	if !found {
+		t.Fatal("truncation dropped the RebootRequired entry")
+	}
+}
+
+func TestSetHostSnapshotsRecordOverflow(t *testing.T) {
+	mc := &clusterv1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{
+		Name:        "tenant",
+		Annotations: map[string]string{RebootRequiredAnnotation: "previous"},
+	}}
+	record := Record{Version: RecordVersion}
+	for i := 0; i < 4000; i++ {
+		record.Hosts = append(record.Hosts, Entry{Node: strings.Repeat("n", 100)})
+	}
+	result, err := SetHostSnapshots(mc, record, HostMap{Version: HostMapVersion, DPUs: []HostMapEntry{mapEntry("dpu-a", StatusSynced)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.RecordOverflow {
+		t.Fatal("RecordOverflow = false, want true")
+	}
+	if got := mc.Annotations[RebootRequiredAnnotation]; got != "previous" {
+		t.Fatalf("record annotation = %q, want the previous snapshot", got)
+	}
 }
 
 func TestSetRebootCondition(t *testing.T) {
