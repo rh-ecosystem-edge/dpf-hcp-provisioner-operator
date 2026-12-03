@@ -1,7 +1,7 @@
 [
   {
     "type": "console.navigation/section",
-    "properties": { "id": "dpu", "name": "DPU" }
+    "properties": { "id": "dpu", "name": "DPU", "perspective": "acm" }
   },
   {
     "type": "console.navigation/href",
@@ -9,7 +9,7 @@
       "id": "dpu-hosts",
       "name": "Hosts",
       "href": "/dpu/hosts",
-      "perspective": "admin",
+      "perspective": "acm",
       "section": "dpu"
     }
   },
