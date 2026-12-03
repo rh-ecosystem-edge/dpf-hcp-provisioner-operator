@@ -16,6 +16,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 const (
@@ -50,6 +51,8 @@ func (r *Resolver) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result
 	if !bmh.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
+	logger := log.FromContext(ctx).WithValues("bmh", req.NamespacedName, "bmc", bmh.Spec.BMC.Address)
+	logger.Info("reconciling BMH inventory")
 
 	requeue := ctrl.Result{}
 	if r.Resync > 0 {
@@ -57,6 +60,7 @@ func (r *Resolver) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result
 	}
 
 	if bmh.Spec.BMC.Address == "" || bmh.Spec.BMC.CredentialsName == "" {
+		logger.Info("BMH has no BMC address or credentials")
 		r.event(&bmh, corev1.EventTypeWarning, EventBMCRedfishError, "BMH has no BMC address or credentials")
 		return requeue, nil
 	}
@@ -64,6 +68,7 @@ func (r *Resolver) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result
 	var secret corev1.Secret
 	secretKey := types.NamespacedName{Namespace: bmh.Namespace, Name: bmh.Spec.BMC.CredentialsName}
 	if err := r.Get(ctx, secretKey, &secret); err != nil {
+		logger.Info("BMC credentials secret not found", "secret", secretKey)
 		r.event(&bmh, corev1.EventTypeWarning, EventBMCRedfishError,
 			fmt.Sprintf("read BMC credentials %s: %v", secretKey, err))
 		return requeue, nil
@@ -73,12 +78,14 @@ func (r *Resolver) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result
 		Password: string(secret.Data["password"]),
 	}
 	if creds.Username == "" || creds.Password == "" {
+		logger.Info("BMC credentials secret lacks username or password", "secret", secretKey)
 		r.event(&bmh, corev1.EventTypeWarning, EventBMCRedfishError, "BMC credentials secret lacks username or password")
 		return requeue, nil
 	}
 
 	serials, err := r.Redfish.SerialNumbers(ctx, bmh.Spec.BMC.Address, creds, bmh.Spec.BMC.DisableCertificateVerification)
 	if err != nil {
+		logger.Error(err, "failed to read BMC inventory")
 		r.event(&bmh, corev1.EventTypeWarning, EventBMCRedfishError, fmt.Sprintf("read BMC inventory: %v", err))
 		return ctrl.Result{}, err
 	}
@@ -89,6 +96,7 @@ func (r *Resolver) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result
 	}
 	matched := matchKnownSerials(serials, known)
 	if len(matched) == 0 {
+		logger.Info("no DPU serial matched the BMC inventory")
 		r.event(&bmh, corev1.EventTypeWarning, EventDPUSerialNotFound,
 			"no NVIDIA/Mellanox serial from the BMC matches a DPUDevice")
 		return requeue, nil
@@ -103,6 +111,7 @@ func (r *Resolver) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result
 	if err := r.Patch(ctx, &bmh, client.RawPatch(types.MergePatchType, []byte(patch))); err != nil {
 		return ctrl.Result{}, err
 	}
+	logger.Info("wrote DPU serial mapping", "serials", matched)
 	return requeue, nil
 }
 

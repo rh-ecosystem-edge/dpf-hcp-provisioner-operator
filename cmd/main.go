@@ -308,6 +308,8 @@ func main() {
 		setupLog.Error(err, "unable to discover host reboot APIs")
 		os.Exit(1)
 	} else if supported {
+		setupLog.Info("host reboot APIs selected",
+			"machine", apis.Machine.String(), "agentMachine", apis.AgentMachine.String())
 		if err := (&hostreboot.Reconciler{
 			Client:          client,
 			APIReader:       mgr.GetAPIReader(),

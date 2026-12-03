@@ -23,6 +23,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -91,6 +92,7 @@ type resolution struct {
 // Reconcile resolves every live DPUNode, keeps the ones that belong to this
 // ManagedCluster, and writes the per-host snapshot and summary condition.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	logger := log.FromContext(ctx).WithValues("managedCluster", req.Name)
 	var mc clusterv1.ManagedCluster
 	if err := r.Get(ctx, req.NamespacedName, &mc); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -132,8 +134,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	if !participating && !previouslyMarked(&mc) {
+		logger.Info("host reboot state evaluated",
+			"liveDPUNodes", len(nodes), "hosts", len(hosts), "invalidSources", len(invalid), "participating", false)
 		return ctrl.Result{}, nil
 	}
+	logger.Info("host reboot state evaluated",
+		"liveDPUNodes", len(nodes), "hosts", len(hosts), "invalidSources", len(invalid), "participating", participating)
 
 	record := BuildRecord(hosts, invalid)
 	record.ClusterUID = string(mc.UID)
@@ -152,6 +158,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err := r.Patch(ctx, &mc, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 			return ctrl.Result{}, err
 		}
+		logger.Info("published host reboot record",
+			"hosts", len(record.Hosts), "invalidSources", len(record.InvalidSources), "clusterUID", record.ClusterUID)
+	}
+	if overflow {
+		logger.Info("host reboot record too large; keeping the previous snapshot")
 	}
 
 	return ctrl.Result{}, r.updateCondition(ctx, req.NamespacedName, record, overflow)
