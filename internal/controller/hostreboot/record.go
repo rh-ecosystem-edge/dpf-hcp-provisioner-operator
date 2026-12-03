@@ -40,7 +40,6 @@ const (
 
 	dpuNodeIndexField   = "hostreboot-dpu-node"
 	bmhSerialIndexField = "hostreboot-bmh-serial"
-	agentBMHIndexField  = "hostreboot-agent-bmh"
 )
 
 // ErrRecordTooLarge means the encoded record exceeds MaxRecordBytes.

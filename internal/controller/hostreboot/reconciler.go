@@ -335,35 +335,35 @@ func (r *Reconciler) resolve(ctx context.Context, node *provisioningv1alpha1.DPU
 }
 
 func (r *Reconciler) agentForBMH(ctx context.Context, bmh *bmov1alpha1.BareMetalHost) (*unstructured.Unstructured, bool, error) {
-	agents := newUnstructuredList(agentGVK)
-	if err := r.List(ctx, agents, client.MatchingFields{agentBMHIndexField: bmh.Namespace + "/" + bmh.Name}); err != nil {
-		return nil, false, err
-	}
-	if len(agents.Items) == 1 {
-		return &agents.Items[0], false, nil
-	}
-	if len(agents.Items) > 1 {
-		return nil, true, nil
-	}
-
 	all := newUnstructuredList(agentGVK)
 	if err := r.List(ctx, all); err != nil {
 		return nil, false, err
 	}
-	bmcIP := hostIP(bmh.Spec.BMC.Address)
-	var matches []unstructured.Unstructured
+
+	matches := make([]unstructured.Unstructured, 0, 1)
 	for i := range all.Items {
-		if bmcIP != "" && hostIP(nestedString(all.Items[i].Object, "status", "inventory", "bmcAddress")) == bmcIP {
-			matches = append(matches, all.Items[i])
+		agent := &all.Items[i]
+		if agent.GetNamespace() == bmh.Namespace && agent.GetLabels()[agentBMHLabel] == bmh.Name {
+			matches = append(matches, *agent)
 		}
 	}
-	if len(matches) == 1 {
-		return &matches[0], false, nil
+	if len(matches) == 0 {
+		bmcIP := hostIP(bmh.Spec.BMC.Address)
+		for i := range all.Items {
+			if bmcIP != "" && hostIP(nestedString(all.Items[i].Object, "status", "inventory", "bmcAddress")) == bmcIP {
+				matches = append(matches, all.Items[i])
+			}
+		}
 	}
-	if len(matches) > 1 {
+
+	switch len(matches) {
+	case 0:
+		return nil, false, nil
+	case 1:
+		return &matches[0], false, nil
+	default:
 		return nil, true, nil
 	}
-	return nil, false, nil
 }
 
 func (r *Reconciler) updateCondition(ctx context.Context, key types.NamespacedName, record Record, overflow bool) error {
@@ -460,18 +460,6 @@ func bmhSerialIndex(o client.Object) []string {
 	return hostmapping.ParseSerials(bmh.Annotations[hostmapping.BMHSerialsAnnotation])
 }
 
-func agentBMHIndex(o client.Object) []string {
-	agent, ok := o.(*unstructured.Unstructured)
-	if !ok {
-		return nil
-	}
-	name := agent.GetLabels()[agentBMHLabel]
-	if name == "" {
-		return nil
-	}
-	return []string{agent.GetNamespace() + "/" + name}
-}
-
 // SetupWithManager registers the notifier and its indexes. Any watched change
 // enqueues every ManagedCluster; the reconciler filters live sources by the
 // Agent's cluster name. This is O(clusters × live DPUs) and deliberately simple.
@@ -484,7 +472,6 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}{
 		{&provisioningv1alpha1.DPU{}, dpuNodeIndexField, dpuNodeIndex},
 		{&bmov1alpha1.BareMetalHost{}, bmhSerialIndexField, bmhSerialIndex},
-		{newUnstructured(agentGVK), agentBMHIndexField, agentBMHIndex},
 	} {
 		if err := mgr.GetFieldIndexer().IndexField(ctx, index.obj, index.field, index.fn); err != nil {
 			return err

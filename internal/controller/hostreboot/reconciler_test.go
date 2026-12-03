@@ -244,7 +244,6 @@ func newReconciler(t *testing.T, objs ...client.Object) (*Reconciler, client.Cli
 		WithObjects(objs...).
 		WithIndex(&provisioningv1alpha1.DPU{}, dpuNodeIndexField, dpuNodeIndex).
 		WithIndex(&bmov1alpha1.BareMetalHost{}, bmhSerialIndexField, bmhSerialIndex).
-		WithIndex(newUnstructured(agentGVK), agentBMHIndexField, agentBMHIndex).
 		Build()
 	recorder := record.NewFakeRecorder(30)
 	return &Reconciler{Client: c, APIReader: c, Recorder: recorder}, c, recorder
