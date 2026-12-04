@@ -1,6 +1,7 @@
 package bmhinventory
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -44,8 +45,10 @@ type collection struct {
 }
 
 type resource struct {
-	PCIeDevices     *odataRef `json:"PCIeDevices"`
-	NetworkAdapters *odataRef `json:"NetworkAdapters"`
+	// BMCs disagree on the shape: some return an object with @odata.id,
+	// others an inline array of links or full device objects.
+	PCIeDevices     json.RawMessage `json:"PCIeDevices"`
+	NetworkAdapters json.RawMessage `json:"NetworkAdapters"`
 }
 
 type device struct {
@@ -117,7 +120,7 @@ func (c *HTTPRedfishClient) SerialNumbers(ctx context.Context, bmcURL string, cr
 
 func collectRoot(ctx context.Context, httpClient *http.Client, base, rootPath string, creds Credentials, serials map[string]struct{}) error {
 	var roots collection
-	if err := getJSON(ctx, httpClient, base+rootPath, creds, &roots); err != nil {
+	if err := getJSON(ctx, httpClient, joinURL(base, rootPath), creds, &roots); err != nil {
 		return err
 	}
 	for _, member := range roots.Members {
@@ -125,24 +128,52 @@ func collectRoot(ctx context.Context, httpClient *http.Client, base, rootPath st
 			continue
 		}
 		var res resource
-		if err := getJSON(ctx, httpClient, base+member.ODataID, creds, &res); err != nil {
+		if err := getJSON(ctx, httpClient, joinURL(base, member.ODataID), creds, &res); err != nil {
 			return err
 		}
-		for _, link := range []*odataRef{res.PCIeDevices, res.NetworkAdapters} {
-			if link == nil || link.ODataID == "" {
-				continue
-			}
-			_ = collectDevices(ctx, httpClient, base+link.ODataID, creds, serials)
-		}
+		collectRawDevices(ctx, httpClient, base, res.PCIeDevices, creds, serials)
+		collectRawDevices(ctx, httpClient, base, res.NetworkAdapters, creds, serials)
 		// Some BMCs expose the collections directly without links.
-		if res.PCIeDevices == nil {
-			_ = collectDevices(ctx, httpClient, base+member.ODataID+"/PCIeDevices", creds, serials)
+		if len(bytes.TrimSpace(res.PCIeDevices)) == 0 {
+			_ = collectDevices(ctx, httpClient, joinURL(base, member.ODataID+"/PCIeDevices"), creds, serials)
 		}
-		if res.NetworkAdapters == nil {
-			_ = collectDevices(ctx, httpClient, base+member.ODataID+"/NetworkAdapters", creds, serials)
+		if len(bytes.TrimSpace(res.NetworkAdapters)) == 0 {
+			_ = collectDevices(ctx, httpClient, joinURL(base, member.ODataID+"/NetworkAdapters"), creds, serials)
 		}
 	}
 	return nil
+}
+
+// collectRawDevices accepts the three shapes seen in the field: a collection
+// reference, an inline array of device objects, or an inline array of links.
+func collectRawDevices(ctx context.Context, httpClient *http.Client, base string, raw json.RawMessage, creds Credentials, serials map[string]struct{}) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return
+	}
+
+	var ref odataRef
+	if err := json.Unmarshal(trimmed, &ref); err == nil && ref.ODataID != "" {
+		_ = collectDevices(ctx, httpClient, joinURL(base, ref.ODataID), creds, serials)
+		return
+	}
+
+	var devices []device
+	if err := json.Unmarshal(trimmed, &devices); err != nil {
+		return
+	}
+	for _, dev := range devices {
+		addDevice(dev, serials)
+	}
+	// Elements without a serial are treated as links.
+	var refs []odataRef
+	if err := json.Unmarshal(trimmed, &refs); err == nil {
+		for _, ref := range refs {
+			if ref.ODataID != "" {
+				_ = collectDevice(ctx, httpClient, base, ref.ODataID, creds, serials)
+			}
+		}
+	}
 }
 
 func collectDevices(ctx context.Context, httpClient *http.Client, collectionURL string, creds Credentials, serials map[string]struct{}) error {
@@ -151,20 +182,36 @@ func collectDevices(ctx context.Context, httpClient *http.Client, collectionURL 
 		return err
 	}
 	for _, member := range devices.Members {
-		if member.ODataID == "" {
-			continue
-		}
-		var dev device
-		if err := getJSON(ctx, httpClient, baseFromURL(collectionURL)+member.ODataID, creds, &dev); err != nil {
-			continue
-		}
-		serial := strings.TrimSpace(dev.SerialNumber)
-		if serial == "" || !isNVIDIAMellanox(dev.Manufacturer) {
-			continue
-		}
-		serials[serial] = struct{}{}
+		_ = collectDevice(ctx, httpClient, baseFromURL(collectionURL), member.ODataID, creds, serials)
 	}
 	return nil
+}
+
+func collectDevice(ctx context.Context, httpClient *http.Client, base, oDataID string, creds Credentials, serials map[string]struct{}) error {
+	if oDataID == "" {
+		return nil
+	}
+	var dev device
+	if err := getJSON(ctx, httpClient, joinURL(base, oDataID), creds, &dev); err != nil {
+		return err
+	}
+	addDevice(dev, serials)
+	return nil
+}
+
+func addDevice(dev device, serials map[string]struct{}) {
+	serial := strings.TrimSpace(dev.SerialNumber)
+	if serial == "" || !isNVIDIAMellanox(dev.Manufacturer) {
+		return
+	}
+	serials[serial] = struct{}{}
+}
+
+func joinURL(base, ref string) string {
+	if strings.HasPrefix(ref, "https://") || strings.HasPrefix(ref, "http://") {
+		return ref
+	}
+	return strings.TrimRight(base, "/") + "/" + strings.TrimLeft(ref, "/")
 }
 
 func isNVIDIAMellanox(manufacturer string) bool {

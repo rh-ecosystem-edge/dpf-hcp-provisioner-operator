@@ -201,6 +201,52 @@ func TestHTTPRedfishClientRefusesTLSRedirect(t *testing.T) {
 	}
 }
 
+func TestHTTPRedfishClientInlineDevices(t *testing.T) {
+	write := func(w http.ResponseWriter, body string) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/redfish/v1/Chassis", func(w http.ResponseWriter, r *http.Request) {
+		write(w, `{"Members":[{"@odata.id":"/redfish/v1/Chassis/1"}]}`)
+	})
+	mux.HandleFunc("/redfish/v1/Chassis/1", func(w http.ResponseWriter, r *http.Request) {
+		// iDRAC-style inline arrays, mixing a full device and a link.
+		write(w, `{
+			"PCIeDevices":[
+				{"SerialNumber":" MT111 ","Manufacturer":"Mellanox Technologies"},
+				{"@odata.id":"/redfish/v1/Chassis/1/PCIeDevices/2"}
+			],
+			"NetworkAdapters":[{"@odata.id":"/redfish/v1/Chassis/1/NetworkAdapters/1"}]
+		}`)
+	})
+	mux.HandleFunc("/redfish/v1/Chassis/1/PCIeDevices/2", func(w http.ResponseWriter, r *http.Request) {
+		write(w, `{"SerialNumber":"MT222","Manufacturer":"NVIDIA"}`)
+	})
+	mux.HandleFunc("/redfish/v1/Chassis/1/NetworkAdapters/1", func(w http.ResponseWriter, r *http.Request) {
+		write(w, `{"SerialNumber":"MT333","Manufacturer":"Mellanox"}`)
+	})
+	mux.HandleFunc("/redfish/v1/Systems", func(w http.ResponseWriter, r *http.Request) {
+		write(w, `{"Members":[]}`)
+	})
+	server := httptest.NewTLSServer(mux)
+	defer server.Close()
+
+	got, err := NewHTTPRedfishClient().SerialNumbers(
+		context.Background(),
+		server.URL,
+		Credentials{Username: "root", Password: "calvin"},
+		true,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"MT111", "MT222", "MT333"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("serials = %#v, want %#v", got, want)
+	}
+}
+
 func TestNormalizeBMCURL(t *testing.T) {
 	tests := []struct {
 		name    string
