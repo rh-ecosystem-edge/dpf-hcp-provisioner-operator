@@ -29,23 +29,31 @@ and calls Redfish. It watches `BareMetalHost`s and:
 2. Reads the credentials Secret (`username`/`password`); credentials are never
    logged.
 3. Walks `/redfish/v1/Chassis` and `/redfish/v1/Systems`, following
-   `PCIeDevices` and `NetworkAdapters` where present. On iDRAC the BlueField
-   appears under `Chassis/System.Embedded.1/PCIeDevices` and
+   `PCIeDevices` and `NetworkAdapters` where present. It accepts a collection
+   reference, an inline device array, or an inline link array. On iDRAC the
+   BlueField appears under `Chassis/System.Embedded.1/PCIeDevices` and
    `NetworkAdapters/NIC.Slot.7`.
 4. Collects NVIDIA/Mellanox `SerialNumber` values, trims them, and keeps only
    the serials DPF actually manages (`DPUDevice.spec.serialNumber`). A ConnectX
    NIC on the same host is filtered out by that intersection.
-5. Merge-patches only `host.dpu.hcp.io/dpu-serials` on the BMH.
+5. Merge-patches `host.dpu.hcp.io/dpu-serials` on the BMH and removes
+   `host.dpu.hcp.io/dpu-serials-error` on success.
 
-No serial found → no annotation, `DPUSerialNotFound` event. BMC error → no
-annotation, `BMCRedfishError` event. A periodic resync handles card replacement.
+No serial found → no annotation change, `DPUSerialNotFound` event, and any
+previous error annotation is cleared. A BMC failure updates
+`host.dpu.hcp.io/dpu-serials-error` with a stable reason
+(`AuthenticationFailed`, `Unsupported`, `Unavailable`) and leaves the last good
+serials untouched. Authentication and unsupported-configuration failures retry
+at the 10-minute resync; transient network or 5xx failures retry after a minute.
+Neither returns a reconcile error, so there is no error-backoff loop.
 
 ## Notifier
 
 `internal/controller/hostreboot` reconciles each `ManagedCluster`:
 
-1. Lists live DPUNodes (external method, DPF reboot annotation,
-   `DPUNodeRebootInProgress=True` with reason `WaitForExternalReboot`).
+1. Lists live DPUNodes (external method plus the DPF reboot annotation; the
+   pinned DPF does not set a DPUNode condition). `since` comes from the DPU's
+   `Rebooted` condition with reason `WaitingForManualPowerCycleOrReboot`.
 2. Resolves DPU → serial → BMH → Agent → cluster/Node as above.
 3. Groups hosts by BMH and writes `host.dpu.hcp.io/reboot-required` on the
    ManagedCluster plus the `HostRebootRequired` condition.

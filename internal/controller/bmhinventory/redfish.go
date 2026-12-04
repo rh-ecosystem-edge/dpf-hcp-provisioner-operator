@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,19 @@ import (
 	"sort"
 	"strings"
 	"time"
+)
+
+// BMC inventory failures are classified so the resolver can decide whether a
+// retry can ever help:
+//
+//   - ErrBMCAuth: the credentials were rejected; only a secret change helps.
+//   - ErrBMCUnsupported: the BMC cannot serve the inventory (scheme, TLS
+//     trust, or an unexpected payload); only a BMH or firmware change helps.
+//   - ErrBMCUnavailable: network, timeout, or 5xx; a later retry may succeed.
+var (
+	ErrBMCAuth        = errors.New("BMC rejected the credentials")
+	ErrBMCUnsupported = errors.New("BMC does not expose the expected inventory")
+	ErrBMCUnavailable = errors.New("BMC inventory endpoint is unavailable")
 )
 
 // Credentials are the host BMC credentials read from the BMH secret.
@@ -64,7 +78,7 @@ type device struct {
 func (c *HTTPRedfishClient) SerialNumbers(ctx context.Context, bmcURL string, creds Credentials, insecure bool) ([]string, error) {
 	base, err := NormalizeBMCURL(bmcURL)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrBMCUnsupported, err)
 	}
 
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -96,18 +110,34 @@ func (c *HTTPRedfishClient) SerialNumbers(ctx context.Context, bmcURL string, cr
 	}
 
 	serials := make(map[string]struct{})
-	var lastErr error
+	var authErr, permanentErr, transientErr error
+	okRoots := 0
 	for _, rootPath := range []string{"/redfish/v1/Chassis", "/redfish/v1/Systems"} {
-		if err := collectRoot(ctx, httpClient, base, rootPath, creds, serials); err != nil {
-			if isNotFound(err) {
-				continue
-			}
-			// A partial inventory would overwrite a good mapping on the BMH.
-			lastErr = err
+		err := collectRoot(ctx, httpClient, base, rootPath, creds, serials)
+		switch {
+		case err == nil:
+			okRoots++
+		case isNotFound(err):
+			// This BMC has no such collection.
+		case errors.Is(err, ErrBMCAuth):
+			authErr = err
+		case errors.Is(err, ErrBMCUnsupported):
+			// One unsupported collection does not invalidate the other; treat
+			// it like an absent one unless no root worked at all.
+			permanentErr = err
+		default:
+			// A partial scan would overwrite a good mapping on the BMH.
+			transientErr = err
 		}
 	}
-	if lastErr != nil {
-		return nil, fmt.Errorf("redfish inventory incomplete at %s: %w", base, lastErr)
+	if authErr != nil {
+		return nil, authErr
+	}
+	if transientErr != nil {
+		return nil, fmt.Errorf("redfish inventory incomplete at %s: %w", base, transientErr)
+	}
+	if okRoots == 0 && permanentErr != nil {
+		return nil, permanentErr
 	}
 
 	out := make([]string, 0, len(serials))
@@ -244,14 +274,45 @@ func getJSON(ctx context.Context, httpClient *http.Client, rawURL string, creds 
 
 	response, err := httpClient.Do(request)
 	if err != nil {
-		return err
+		return classifyTransportError(err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		_, _ = io.Copy(io.Discard, response.Body)
-		return &statusError{code: response.StatusCode, url: rawURL, status: response.Status}
+		switch {
+		case response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden:
+			return fmt.Errorf("%w: %s", ErrBMCAuth, response.Status)
+		case response.StatusCode >= http.StatusInternalServerError:
+			return fmt.Errorf("%w: %s", ErrBMCUnavailable, response.Status)
+		case response.StatusCode == http.StatusBadRequest ||
+			response.StatusCode == http.StatusMethodNotAllowed ||
+			response.StatusCode == http.StatusNotAcceptable ||
+			response.StatusCode == http.StatusNotImplemented:
+			return fmt.Errorf("%w: %s", ErrBMCUnsupported, response.Status)
+		default:
+			return &statusError{code: response.StatusCode, url: rawURL, status: response.Status}
+		}
 	}
-	return json.NewDecoder(response.Body).Decode(out)
+	if err := json.NewDecoder(response.Body).Decode(out); err != nil {
+		var typeErr *json.UnmarshalTypeError
+		if errors.As(err, &typeErr) {
+			return fmt.Errorf("%w: %v", ErrBMCUnsupported, err)
+		}
+		return fmt.Errorf("%w: %v", ErrBMCUnavailable, err)
+	}
+	return nil
+}
+
+// classifyTransportError separates a trust or configuration problem, which a
+// retry cannot fix, from a network problem, which may clear on its own.
+func classifyTransportError(err error) error {
+	var unknownAuthority x509.UnknownAuthorityError
+	var hostname x509.HostnameError
+	var invalidCert x509.CertificateInvalidError
+	if errors.As(err, &unknownAuthority) || errors.As(err, &hostname) || errors.As(err, &invalidCert) {
+		return fmt.Errorf("%w: %v", ErrBMCUnsupported, err)
+	}
+	return fmt.Errorf("%w: %v", ErrBMCUnavailable, err)
 }
 
 func baseFromURL(rawURL string) string {

@@ -2,6 +2,8 @@ package bmhinventory
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -85,9 +87,29 @@ func (r *Resolver) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result
 
 	serials, err := r.Redfish.SerialNumbers(ctx, bmh.Spec.BMC.Address, creds, bmh.Spec.BMC.DisableCertificateVerification)
 	if err != nil {
-		logger.Error(err, "failed to read BMC inventory")
-		r.event(&bmh, EventBMCRedfishError, fmt.Sprintf("read BMC inventory: %v", err))
-		return ctrl.Result{}, err
+		message := inventoryErrorMessage(err)
+		if bmh.Annotations[hostmapping.BMHSerialsErrorAnnotation] != message {
+			logger.Info("BMC inventory failed", "error", err, "state", message)
+			r.event(&bmh, EventBMCRedfishError, message)
+			if patchErr := r.patchAnnotations(ctx, &bmh, map[string]any{
+				hostmapping.BMHSerialsErrorAnnotation: message,
+			}); patchErr != nil {
+				return ctrl.Result{}, patchErr
+			}
+		} else {
+			logger.V(1).Info("BMC inventory still failing", "error", err)
+		}
+		switch {
+		case errors.Is(err, ErrBMCAuth), errors.Is(err, ErrBMCUnsupported):
+			// A retry cannot help until the BMH or its credentials change; the
+			// periodic resync is the safety net. No error, no backoff loop.
+			logger.Info("skipping BMC inventory until the configuration changes")
+			return requeue, nil
+		default:
+			// A transient network or 5xx failure: retry sooner than the resync.
+			requeue.RequeueAfter = time.Minute
+			return requeue, nil
+		}
 	}
 
 	known, err := r.knownDPUSerials(ctx)
@@ -99,20 +121,60 @@ func (r *Resolver) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result
 		logger.Info("no DPU serial matched the BMC inventory")
 		r.event(&bmh, EventDPUSerialNotFound,
 			"no NVIDIA/Mellanox serial from the BMC matches a DPUDevice")
+		if _, hadError := bmh.Annotations[hostmapping.BMHSerialsErrorAnnotation]; hadError {
+			if err := r.patchAnnotations(ctx, &bmh, map[string]any{
+				hostmapping.BMHSerialsErrorAnnotation: nil,
+			}); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 		return requeue, nil
 	}
 
+	annotations := map[string]any{}
+	if _, hadError := bmh.Annotations[hostmapping.BMHSerialsErrorAnnotation]; hadError {
+		annotations[hostmapping.BMHSerialsErrorAnnotation] = nil
+	}
 	desired := strings.Join(matched, ",")
-	if bmh.Annotations[hostmapping.BMHSerialsAnnotation] == desired {
+	if bmh.Annotations[hostmapping.BMHSerialsAnnotation] != desired {
+		annotations[hostmapping.BMHSerialsAnnotation] = desired
+	}
+	if len(annotations) == 0 {
 		return requeue, nil
 	}
 
-	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%q}}}`, hostmapping.BMHSerialsAnnotation, desired)
-	if err := r.Patch(ctx, &bmh, client.RawPatch(types.MergePatchType, []byte(patch))); err != nil {
+	if err := r.patchAnnotations(ctx, &bmh, annotations); err != nil {
 		return ctrl.Result{}, err
 	}
 	logger.Info("wrote DPU serial mapping", "serials", matched)
 	return requeue, nil
+}
+
+// patchAnnotations applies only the given annotation keys; a nil value deletes
+// the key.
+func (r *Resolver) patchAnnotations(ctx context.Context, bmh *bmov1alpha1.BareMetalHost, annotations map[string]any) error {
+	patch, err := json.Marshal(map[string]any{
+		"metadata": map[string]any{"annotations": annotations},
+	})
+	if err != nil {
+		return err
+	}
+	return r.Patch(ctx, bmh, client.RawPatch(types.MergePatchType, patch))
+}
+
+// inventoryErrorMessage is stable for a given failure, so the resolver only
+// patches and emits an event when the reason changes.
+func inventoryErrorMessage(err error) string {
+	reason := "Failed"
+	switch {
+	case errors.Is(err, ErrBMCAuth):
+		reason = "AuthenticationFailed"
+	case errors.Is(err, ErrBMCUnsupported):
+		reason = "Unsupported"
+	case errors.Is(err, ErrBMCUnavailable):
+		reason = "Unavailable"
+	}
+	return reason + ": " + err.Error()
 }
 
 func (r *Resolver) knownDPUSerials(ctx context.Context) (map[string]string, error) {

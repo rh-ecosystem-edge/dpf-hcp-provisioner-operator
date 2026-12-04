@@ -2,6 +2,7 @@ package bmhinventory
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -244,6 +245,94 @@ func TestHTTPRedfishClientInlineDevices(t *testing.T) {
 	want := []string{"MT111", "MT222", "MT333"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("serials = %#v, want %#v", got, want)
+	}
+}
+
+func TestHTTPRedfishClientErrorClassification(t *testing.T) {
+	tests := []struct {
+		name string
+		code int
+		want error
+	}{
+		{name: "unauthorized", code: http.StatusUnauthorized, want: ErrBMCAuth},
+		{name: "forbidden", code: http.StatusForbidden, want: ErrBMCAuth},
+		{name: "server error", code: http.StatusInternalServerError, want: ErrBMCUnavailable},
+		{name: "bad request", code: http.StatusBadRequest, want: ErrBMCUnsupported},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "no", test.code)
+			}))
+			defer server.Close()
+
+			_, err := NewHTTPRedfishClient().SerialNumbers(
+				context.Background(),
+				server.URL,
+				Credentials{Username: "root", Password: "calvin"},
+				true,
+			)
+			if !errors.Is(err, test.want) {
+				t.Fatalf("error = %v, want %v", err, test.want)
+			}
+		})
+	}
+}
+
+func TestHTTPRedfishClientMalformedPayloadIsUnsupported(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"Members":"not-an-array"}`))
+	}))
+	defer server.Close()
+
+	_, err := NewHTTPRedfishClient().SerialNumbers(
+		context.Background(),
+		server.URL,
+		Credentials{Username: "root", Password: "calvin"},
+		true,
+	)
+	if !errors.Is(err, ErrBMCUnsupported) {
+		t.Fatalf("error = %v, want ErrBMCUnsupported", err)
+	}
+}
+
+func TestHTTPRedfishClientUnsupportedRootDoesNotBlockTheOther(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/redfish/v1/Chassis", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"Members":"not-an-array"}`))
+	})
+	mux.HandleFunc("/redfish/v1/Systems", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"Members":[{"@odata.id":"/redfish/v1/Systems/1"}]}`))
+	})
+	mux.HandleFunc("/redfish/v1/Systems/1", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"NetworkAdapters":[{"SerialNumber":"MT111","Manufacturer":"NVIDIA"}]}`))
+	})
+	server := httptest.NewTLSServer(mux)
+	defer server.Close()
+
+	got, err := NewHTTPRedfishClient().SerialNumbers(
+		context.Background(),
+		server.URL,
+		Credentials{Username: "root", Password: "calvin"},
+		true,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, []string{"MT111"}) {
+		t.Fatalf("serials = %#v, want MT111 from the working root", got)
+	}
+}
+
+func TestHTTPRedfishClientRejectsPlainHTTP(t *testing.T) {
+	_, err := NewHTTPRedfishClient().SerialNumbers(
+		context.Background(),
+		"http://10.6.136.2",
+		Credentials{Username: "root", Password: "calvin"},
+		false,
+	)
+	if !errors.Is(err, ErrBMCUnsupported) {
+		t.Fatalf("error = %v, want ErrBMCUnsupported", err)
 	}
 }
 

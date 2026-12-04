@@ -3,8 +3,10 @@ package bmhinventory
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
@@ -18,6 +20,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
+
+const testSerial = "MT2536600EMJ"
 
 type fakeRedfish struct {
 	serials  []string
@@ -83,7 +87,7 @@ func newFakeResolver(t *testing.T, rf RedfishClient, objs ...client.Object) (*Re
 	t.Helper()
 	c := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(objs...).Build()
 	recorder := record.NewFakeRecorder(20)
-	return &Resolver{Client: c, Redfish: rf, Recorder: recorder}, c, recorder
+	return &Resolver{Client: c, Redfish: rf, Recorder: recorder, Resync: 10 * time.Minute}, c, recorder
 }
 
 func requestFor(bmh *bmov1alpha1.BareMetalHost) ctrl.Request {
@@ -105,11 +109,16 @@ func drainEvents(recorder *record.FakeRecorder) string {
 
 func annotationOf(t *testing.T, c client.Client, bmh *bmov1alpha1.BareMetalHost) string {
 	t.Helper()
+	return bmhFrom(t, c, bmh).Annotations[hostmapping.BMHSerialsAnnotation]
+}
+
+func bmhFrom(t *testing.T, c client.Client, bmh *bmov1alpha1.BareMetalHost) bmov1alpha1.BareMetalHost {
+	t.Helper()
 	var got bmov1alpha1.BareMetalHost
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(bmh), &got); err != nil {
 		t.Fatal(err)
 	}
-	return got.Annotations[hostmapping.BMHSerialsAnnotation]
+	return got
 }
 
 func TestReconcileWritesKnownSerials(t *testing.T) {
@@ -118,13 +127,13 @@ func TestReconcileWritesKnownSerials(t *testing.T) {
 		"MT2536600EMJ                 ",
 		"MT2228T01816                 ",
 	}}
-	r, c, recorder := newFakeResolver(t, rf, bmh, testSecret(bmh.Spec.BMC.CredentialsName), testDPUDevice("mt2536600emj", "MT2536600EMJ"))
+	r, c, recorder := newFakeResolver(t, rf, bmh, testSecret(bmh.Spec.BMC.CredentialsName), testDPUDevice("mt2536600emj", testSerial))
 
 	if _, err := r.Reconcile(context.Background(), requestFor(bmh)); err != nil {
 		t.Fatal(err)
 	}
 
-	if got := annotationOf(t, c, bmh); got != "MT2536600EMJ" {
+	if got := annotationOf(t, c, bmh); got != testSerial {
 		t.Fatalf("annotation = %q, want MT2536600EMJ (ConnectX filtered out)", got)
 	}
 	if rf.calls != 1 {
@@ -158,13 +167,83 @@ func TestReconcileFiltersUnknownSerials(t *testing.T) {
 	}
 }
 
+func TestReconcileTransientErrorRetriesSoon(t *testing.T) {
+	bmh := testBMH()
+	bmh.Annotations = map[string]string{hostmapping.BMHSerialsAnnotation: testSerial}
+	rf := &fakeRedfish{err: fmt.Errorf("%w: bmc unreachable", ErrBMCUnavailable)}
+	r, c, recorder := newFakeResolver(t, rf, bmh, testSecret(bmh.Spec.BMC.CredentialsName), testDPUDevice("mt2536600emj", testSerial))
+
+	result, err := r.Reconcile(context.Background(), requestFor(bmh))
+	if err != nil {
+		t.Fatalf("Reconcile() error = %v, want no error loop", err)
+	}
+	if result.RequeueAfter != time.Minute {
+		t.Fatalf("RequeueAfter = %v, want 1m", result.RequeueAfter)
+	}
+	if got := annotationOf(t, c, bmh); got != testSerial {
+		t.Fatalf("serials annotation = %q, want the previous mapping", got)
+	}
+	got := bmhFrom(t, c, bmh)
+	if value := got.Annotations[hostmapping.BMHSerialsErrorAnnotation]; !strings.HasPrefix(value, "Unavailable: ") {
+		t.Fatalf("error annotation = %q, want an Unavailable reason", value)
+	}
+	if events := drainEvents(recorder); !strings.Contains(events, EventBMCRedfishError) {
+		t.Fatalf("events = %q, want %s", events, EventBMCRedfishError)
+	}
+}
+
+func TestReconcilePermanentErrorSkipsWithoutLoop(t *testing.T) {
+	bmh := testBMH()
+	rf := &fakeRedfish{err: fmt.Errorf("%w: 401 Unauthorized", ErrBMCAuth)}
+	r, c, _ := newFakeResolver(t, rf, bmh, testSecret(bmh.Spec.BMC.CredentialsName))
+
+	result, err := r.Reconcile(context.Background(), requestFor(bmh))
+	if err != nil {
+		t.Fatalf("Reconcile() error = %v, want a skip", err)
+	}
+	if result.RequeueAfter != 10*time.Minute {
+		t.Fatalf("RequeueAfter = %v, want the 10m resync", result.RequeueAfter)
+	}
+	got := bmhFrom(t, c, bmh)
+	if value := got.Annotations[hostmapping.BMHSerialsErrorAnnotation]; !strings.HasPrefix(value, "AuthenticationFailed: ") {
+		t.Fatalf("error annotation = %q, want an AuthenticationFailed reason", value)
+	}
+	if _, ok := got.Annotations[hostmapping.BMHSerialsAnnotation]; ok {
+		t.Fatal("serials annotation written on failure")
+	}
+}
+
+func TestReconcileClearsErrorOnSuccess(t *testing.T) {
+	bmh := testBMH()
+	bmh.Annotations = map[string]string{
+		hostmapping.BMHSerialsErrorAnnotation: "AuthenticationFailed: old",
+	}
+	rf := &fakeRedfish{serials: []string{testSerial}}
+	r, c, _ := newFakeResolver(t, rf, bmh, testSecret(bmh.Spec.BMC.CredentialsName), testDPUDevice("mt2536600emj", testSerial))
+
+	if _, err := r.Reconcile(context.Background(), requestFor(bmh)); err != nil {
+		t.Fatal(err)
+	}
+	got := bmhFrom(t, c, bmh)
+	if value, ok := got.Annotations[hostmapping.BMHSerialsErrorAnnotation]; ok {
+		t.Fatalf("stale error annotation = %q", value)
+	}
+	if value := got.Annotations[hostmapping.BMHSerialsAnnotation]; value != testSerial {
+		t.Fatalf("serials annotation = %q, want MT2536600EMJ", value)
+	}
+}
+
 func TestReconcileRedfishError(t *testing.T) {
 	bmh := testBMH()
 	rf := &fakeRedfish{err: errors.New("bmc unreachable")}
-	r, c, recorder := newFakeResolver(t, rf, bmh, testSecret(bmh.Spec.BMC.CredentialsName), testDPUDevice("mt2536600emj", "MT2536600EMJ"))
+	r, c, recorder := newFakeResolver(t, rf, bmh, testSecret(bmh.Spec.BMC.CredentialsName), testDPUDevice("mt2536600emj", testSerial))
 
-	if _, err := r.Reconcile(context.Background(), requestFor(bmh)); err == nil {
-		t.Fatal("Reconcile() = nil error, want the Redfish error")
+	result, err := r.Reconcile(context.Background(), requestFor(bmh))
+	if err != nil {
+		t.Fatalf("Reconcile() error = %v, want no error loop", err)
+	}
+	if result.RequeueAfter != time.Minute {
+		t.Fatalf("RequeueAfter = %v, want 1m for an unclassified failure", result.RequeueAfter)
 	}
 	if got := annotationOf(t, c, bmh); got != "" {
 		t.Fatalf("annotation = %q, want empty", got)
@@ -176,9 +255,9 @@ func TestReconcileRedfishError(t *testing.T) {
 
 func TestReconcileAlreadyCurrent(t *testing.T) {
 	bmh := testBMH()
-	bmh.Annotations = map[string]string{hostmapping.BMHSerialsAnnotation: "MT2536600EMJ"}
-	rf := &fakeRedfish{serials: []string{"MT2536600EMJ"}}
-	r, c, _ := newFakeResolver(t, rf, bmh, testSecret(bmh.Spec.BMC.CredentialsName), testDPUDevice("mt2536600emj", "MT2536600EMJ"))
+	bmh.Annotations = map[string]string{hostmapping.BMHSerialsAnnotation: testSerial}
+	rf := &fakeRedfish{serials: []string{testSerial}}
+	r, c, _ := newFakeResolver(t, rf, bmh, testSecret(bmh.Spec.BMC.CredentialsName), testDPUDevice("mt2536600emj", testSerial))
 
 	var before bmov1alpha1.BareMetalHost
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(bmh), &before); err != nil {
@@ -198,8 +277,8 @@ func TestReconcileAlreadyCurrent(t *testing.T) {
 
 func TestReconcileMissingSecret(t *testing.T) {
 	bmh := testBMH()
-	rf := &fakeRedfish{serials: []string{"MT2536600EMJ"}}
-	r, c, recorder := newFakeResolver(t, rf, bmh, testDPUDevice("mt2536600emj", "MT2536600EMJ"))
+	rf := &fakeRedfish{serials: []string{testSerial}}
+	r, c, recorder := newFakeResolver(t, rf, bmh, testDPUDevice("mt2536600emj", testSerial))
 
 	if _, err := r.Reconcile(context.Background(), requestFor(bmh)); err != nil {
 		t.Fatal(err)
@@ -224,7 +303,7 @@ func TestReconcileMultipleSerialsSorted(t *testing.T) {
 	r, c, _ := newFakeResolver(t, rf,
 		bmh,
 		testSecret(bmh.Spec.BMC.CredentialsName),
-		testDPUDevice("mt2536600emj", "MT2536600EMJ"),
+		testDPUDevice("mt2536600emj", testSerial),
 		testDPUDevice("mt2228t01816", "MT2228T01816"),
 	)
 

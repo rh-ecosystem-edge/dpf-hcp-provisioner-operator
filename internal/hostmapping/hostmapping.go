@@ -11,6 +11,11 @@ import (
 // value is a comma-separated list of DPU serial numbers known to DPF.
 const BMHSerialsAnnotation = "host.dpu.hcp.io/dpu-serials"
 
+// BMHSerialsErrorAnnotation records why the last BMC inventory scan failed. It
+// is removed on the next successful scan; its presence means the serial
+// annotation is stale or absent.
+const BMHSerialsErrorAnnotation = "host.dpu.hcp.io/dpu-serials-error"
+
 // NormalizeSerial trims whitespace and upper-cases a DPU serial so the host BMC
 // and DPF spellings compare equal.
 func NormalizeSerial(s string) string {
