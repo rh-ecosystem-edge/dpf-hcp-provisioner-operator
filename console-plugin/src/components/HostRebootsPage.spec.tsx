@@ -36,6 +36,7 @@ function hostRow(overrides: Partial<HostRow> = {}): HostRow {
 function setHook(overrides: {
   rows?: HostRow[];
   mapRows?: HostMapEntry[];
+  unattributedRows?: HostMapEntry[];
   maps?: ClusterHostMap[];
   observedAt?: string;
   apiError?: string | null;
@@ -48,6 +49,7 @@ function setHook(overrides: {
   hook.mockReturnValue({
     rows: [],
     mapRows: [],
+    unattributedRows: [],
     maps: [],
     observedAt: undefined,
     apiError: null,
@@ -257,5 +259,47 @@ describe('HostRebootsPage', () => {
     expect(screen.getByText(/503 Service Unavailable/)).toBeInTheDocument();
     // The fallback record is still rendered.
     expect(screen.getByText('nvd-srv-23')).toBeInTheDocument();
+  });
+
+  it('shows unattributed DPUs and counts them in the banner', () => {
+    const unattributed: HostMapEntry = {
+      ...mapSynced,
+      dpu: { namespace: 'dpf-operator-system', name: 'dpu-9' },
+      dpuNode: undefined,
+      bmh: undefined,
+      host: 'nvd-srv-99',
+      agent: undefined,
+      machine: undefined,
+      node: undefined,
+      cluster: '',
+      status: 'AgentMissing',
+      mappingStatus: 'AgentMissing',
+      rebootRequired: true,
+      reason: 'no Agent is linked to BareMetalHost',
+    };
+    setHook({ unattributedRows: [unattributed], clusterNames: ['tenant'] });
+    render(<HostRebootsPage />);
+
+    expect(screen.getByText('Unattributed DPUs')).toBeInTheDocument();
+    expect(screen.getByText('nvd-srv-99')).toBeInTheDocument();
+    expect(
+      screen.getByText('1 host requires a reboot (1 not attributed)'),
+    ).toBeInTheDocument();
+  });
+
+  it('keeps a reboot visible when the mapping status is Synced', () => {
+    const rebooted: HostMapEntry = {
+      ...mapSynced,
+      rebootRequired: true,
+      status: 'Synced',
+      mappingStatus: 'Synced',
+    };
+    setHook({ mapRows: [rebooted], clusterNames: ['tenant'] });
+    render(<HostRebootsPage />);
+
+    expect(
+      screen.getByText('1 host in 1 cluster requires a reboot'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Reboot required')).toBeInTheDocument();
   });
 });

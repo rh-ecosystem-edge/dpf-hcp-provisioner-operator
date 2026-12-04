@@ -23,6 +23,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
+const (
+	testAgentName = "agent-1"
+	testBMHName   = "nvd-srv-23"
+)
+
 type hostFixture struct {
 	bmhName       string
 	nodeName      string
@@ -51,16 +56,18 @@ type hostFixture struct {
 	shadowNode bool
 	// agentBMC sets the Agent inventory BMC address for identity checks.
 	agentBMC string
+	// agentUnbound leaves the Agent without a cluster binding.
+	agentUnbound bool
 	// ownerUID overrides the Machine owner UID (default machine-uid).
 	ownerUID string
 }
 
 func defaultFixture() hostFixture {
 	return hostFixture{
-		bmhName:     "nvd-srv-23",
+		bmhName:     testBMHName,
 		nodeName:    "dpu-node-worker-1",
 		serial:      "MT2536600EMJ",
-		agentName:   "agent-1",
+		agentName:   testAgentName,
 		machineName: "tenant-workers-zjx7t-6xq4z",
 		mcName:      testClusterName,
 		nodeRef:     "e8-9e-49-91-b1-3e",
@@ -198,6 +205,9 @@ func fixtureObjects(f hostFixture) []client.Object {
 		cluster := f.agentCluster
 		if cluster == "" {
 			cluster = f.mcName
+		}
+		if f.agentUnbound {
+			cluster = ""
 		}
 		agent := map[string]any{
 			"apiVersion": agentGVK.GroupVersion().String(),
@@ -358,7 +368,7 @@ func TestReconcilePublishes(t *testing.T) {
 		t.Fatalf("hosts = %#v, want one", record.Hosts)
 	}
 	host := record.Hosts[0]
-	if host.BMH.Name != "nvd-srv-23" || host.Node != "e8-9e-49-91-b1-3e" || host.Agent.Name != "agent-1" {
+	if host.BMH.Name != testBMHName || host.Node != "e8-9e-49-91-b1-3e" || host.Agent.Name != testAgentName {
 		t.Fatalf("host = %#v, want BMH/Node/Agent", host)
 	}
 	condition := meta.FindStatusCondition(mc.Status.Conditions, ConditionHostRebootRequired)
@@ -552,12 +562,18 @@ func TestBuildHostMapRejectsStaleAgentLabel(t *testing.T) {
 	fixture.agentBMC = "10.6.136.99"
 	r, _, _ := newReconciler(t, fixtureObjects(fixture)...)
 
-	hostMap, err := r.buildHostMap(context.Background(), testClusterName)
+	entries, err := r.resolveEntries(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := hostMap.DPUs[0].Status; got != StatusAgentMissing {
+	if len(entries) != 1 {
+		t.Fatalf("entries = %#v, want one", entries)
+	}
+	if got := entries[0].Status; got != StatusAgentMissing {
 		t.Fatalf("status = %q, want AgentMissing for a contradictory BMC address", got)
+	}
+	if entries[0].Cluster != "" {
+		t.Fatalf("cluster = %q, want empty for an AgentMissing mapping", entries[0].Cluster)
 	}
 }
 
@@ -667,7 +683,7 @@ func TestReconcileAgentDeleted(t *testing.T) {
 
 	agent := newUnstructured(agentGVK)
 	agent.SetNamespace("clusters-tenant")
-	agent.SetName("agent-1")
+	agent.SetName(testAgentName)
 	if err := c.Delete(context.Background(), agent); err != nil {
 		t.Fatal(err)
 	}

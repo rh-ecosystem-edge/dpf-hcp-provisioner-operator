@@ -163,13 +163,21 @@ rules:
 - apiGroups:
   - provisioning.dpu.nvidia.com
   resources:
-  - dpunodes
   - dpus
   - dpudevices
   verbs:
   - get
   - list
   - watch
+- apiGroups:
+  - provisioning.dpu.nvidia.com
+  resources:
+  - dpunodes
+  verbs:
+  - get
+  - list
+  - watch
+  - patch
 - apiGroups:
   - agent-install.openshift.io
   resources:

@@ -17,11 +17,18 @@ remains as the machine-readable reboot record and as the fallback for clusters
 whose operator does not serve the API. The page says so when it is running from
 that fallback.
 
+Tenant attribution is strict: it comes only from an Agent. DPUs with no Agent
+(or an Agent not bound to a cluster) appear in the **Unattributed** section with
+their BMH when it is known. The operator records
+`host.dpu.hcp.io/bmh: <ns>/<bmh>` on the DPUNode automatically; a user can set
+`host.dpu.hcp.io/agent: <ns>/<agent>` to override the binding.
+
 The page appears under **Fleet management → Infrastructure → DPUs**.
 
-Statuses: `Synced`, `RebootRequired`, `NodeJoining`, `Invalid`, `AgentMissing`,
-`Ambiguous`, `Unmapped`, `Orphan`. The alert counts hosts, not DPUs, so two DPUs
-on one BareMetalHost count once.
+Statuses: `Synced`, `NodeJoining`, `AgentUnbound`, `Invalid`, `AgentMissing`,
+`Ambiguous`, `Unmapped`, `Orphan`. Reboot state is a separate flag, so a live
+request is counted even when the mapping is incomplete. The alert counts hosts,
+not DPUs, with an “N not attributed” qualifier.
 
 ## Prerequisites
 

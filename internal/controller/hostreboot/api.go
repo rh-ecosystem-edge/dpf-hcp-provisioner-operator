@@ -24,6 +24,9 @@ import (
 type HostsResponse struct {
 	ObservedAt metav1.Time      `json:"observedAt"`
 	Clusters   []ClusterHostMap `json:"clusters"`
+	// Unattributed holds DPUs with no tenant. It is only populated for callers
+	// allowed to list all ManagedClusters.
+	Unattributed []HostMapEntry `json:"unattributed,omitempty"`
 }
 
 // HostAPIServer serves the mapping from the manager cache. Nothing is stored;
@@ -34,9 +37,11 @@ type HostAPIServer struct {
 	restConfig *rest.Config
 	addr       string
 	certDir    string
-	// Authorize returns the cluster names the caller may see. It defaults to a
-	// ManagedCluster list using the caller's token; tests replace it.
-	Authorize func(ctx context.Context, token, requested string) ([]string, error)
+	// Authorize returns the cluster names the caller may see and whether the
+	// caller's unfiltered LIST succeeded (which is the permission to see
+	// unattributed hardware). It defaults to a ManagedCluster list using the
+	// caller's token; tests replace it.
+	Authorize func(ctx context.Context, token, requested string) (clusters []string, canListAll bool, err error)
 }
 
 // NewHostAPIServer returns a runnable server. addr "0" disables it.
@@ -125,7 +130,7 @@ func (s *HostAPIServer) handleHosts(w http.ResponseWriter, r *http.Request) {
 	if authorize == nil {
 		authorize = s.authorize
 	}
-	names, err := authorize(r.Context(), token, requested)
+	names, canListAll, err := authorize(r.Context(), token, requested)
 	if err != nil {
 		status := http.StatusBadGateway
 		switch {
@@ -140,20 +145,52 @@ func (s *HostAPIServer) handleHosts(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
+	// Resolve every DPU once, then partition. A second traversal could see a
+	// different Agent binding and duplicate or omit a row.
+	entries, err := s.resolver.resolveEntries(ctx)
+	if err != nil {
+		log.Log.Error(err, "failed to compute host map")
+		http.Error(w, "failed to compute host map", http.StatusInternalServerError)
+		return
+	}
+	allowed := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		allowed[name] = struct{}{}
+	}
+	byCluster := make(map[string][]HostMapEntry, len(names))
+	unattributed := make([]HostMapEntry, 0)
+	for _, entry := range entries {
+		if entry.Cluster == "" {
+			if canListAll {
+				unattributed = append(unattributed, entry)
+			}
+			continue
+		}
+		if _, ok := allowed[entry.Cluster]; !ok {
+			continue
+		}
+		byCluster[entry.Cluster] = append(byCluster[entry.Cluster], entry)
+	}
 	clusters := make([]ClusterHostMap, 0, len(names))
 	for _, name := range names {
-		hostMap, err := s.resolver.buildHostMap(ctx, name)
-		if err != nil {
-			log.Log.Error(err, "failed to compute host map", "cluster", name)
-			http.Error(w, "failed to compute host map", http.StatusInternalServerError)
-			return
-		}
-		clusters = append(clusters, hostMap)
+		clusters = append(clusters, ClusterHostMap{
+			Cluster:                name,
+			MachineAPIVersion:      s.resolver.machineGVK().GroupVersion().String(),
+			AgentMachineAPIVersion: s.resolver.agentMachineGVK().GroupVersion().String(),
+			DPUs:                   byCluster[name],
+		})
+	}
+	if clusters == nil {
+		clusters = []ClusterHostMap{}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	if err := json.NewEncoder(w).Encode(HostsResponse{ObservedAt: metav1.Now(), Clusters: clusters}); err != nil {
+	response := HostsResponse{ObservedAt: metav1.Now(), Clusters: clusters}
+	if canListAll {
+		response.Unattributed = unattributed
+	}
+	if err := json.NewEncoder(w).Encode(response); err != nil {
 		log.Log.Error(err, "failed to encode host map response")
 	}
 }
@@ -166,28 +203,32 @@ var (
 // authorize lists ManagedClusters with the caller's token. The API server
 // filters the list by the user's RBAC, so the returned names are exactly the
 // clusters this user may see.
-func (s *HostAPIServer) authorize(ctx context.Context, token, requested string) ([]string, error) {
+func (s *HostAPIServer) authorize(ctx context.Context, token, requested string) ([]string, bool, error) {
 	userClient, err := s.userClient(token)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if requested != "" {
 		var mc clusterv1.ManagedCluster
 		if err := userClient.Get(ctx, types.NamespacedName{Name: requested}, &mc); err != nil {
-			return nil, classifyAuthError(err)
+			return nil, false, classifyAuthError(err)
 		}
-		return []string{requested}, nil
+		// A named get does not grant the global unattributed view.
+		return []string{requested}, false, nil
 	}
 
 	var mcs clusterv1.ManagedClusterList
 	if err := userClient.List(ctx, &mcs); err != nil {
-		return nil, classifyAuthError(err)
+		return nil, false, classifyAuthError(err)
 	}
 	names := make([]string, 0, len(mcs.Items))
 	for i := range mcs.Items {
 		names = append(names, mcs.Items[i].Name)
 	}
-	return names, nil
+	// A successful cluster-scoped LIST is the permission to see every cluster;
+	// standard RBAC does not filter the list per object. It also authorizes the
+	// unattributed hardware view, which has no cluster to scope to.
+	return names, true, nil
 }
 
 func (s *HostAPIServer) userClient(token string) (client.Client, error) {

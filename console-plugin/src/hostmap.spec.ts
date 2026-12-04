@@ -57,6 +57,19 @@ describe('parseHostsResponse', () => {
     expect(result.error).toMatch(/malformed/i);
   });
 
+  it('parses unattributed entries without a tenant', () => {
+    const result = parseHostsResponse({
+      clusters: [],
+      unattributed: [
+        { ...validEntry, status: 'AgentMissing', mappingStatus: 'AgentMissing', rebootRequired: true },
+      ],
+    });
+    expect(result.error).toBeNull();
+    expect(result.response?.unattributed).toHaveLength(1);
+    expect(result.response?.unattributed?.[0].cluster).toBe('');
+    expect(result.response?.unattributed?.[0].rebootRequired).toBe(true);
+  });
+
   it('defaults a missing dpus array to empty', () => {
     const result = parseHostsResponse({ clusters: [{ cluster: 'tenant' }] });
     expect(result.response?.clusters[0].dpus).toEqual([]);

@@ -194,6 +194,32 @@ describe('useHostReboots', () => {
     expect(result.current.rows[0].cluster).toBe('legacy');
   });
 
+  it('returns unattributed entries from the live API', async () => {
+    watch.mockReturnValue([[{ metadata: { name: 'tenant' } }], true, null]);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      json: async () => ({
+        observedAt: '2026-12-04T00:00:00Z',
+        clusters: [{ cluster: 'tenant', dpus: [] }],
+        unattributed: [
+          {
+            dpu: { namespace: 'dpf-operator-system', name: 'dpu-9' },
+            host: 'nvd-srv-99',
+            status: 'AgentMissing',
+            mappingStatus: 'AgentMissing',
+            rebootRequired: true,
+          },
+        ],
+      }),
+    });
+    const { result } = renderHook(() => useHostReboots());
+    await waitFor(() => expect(result.current.unattributedRows).toHaveLength(1));
+    expect(result.current.unattributedRows[0].host).toBe('nvd-srv-99');
+    expect(result.current.unattributedRows[0].rebootRequired).toBe(true);
+  });
+
   it('reports an invalid API payload', async () => {
     watch.mockReturnValue([[{ metadata: { name: 'tenant' } }], true, null]);
     fetchMock.mockResolvedValue({

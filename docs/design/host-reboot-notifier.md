@@ -101,6 +101,37 @@ Each cluster is returned as `{cluster, machineApiVersion,
 agentMachineApiVersion, dpus[]}`; an entry carries the resolved DPU, DPUNode,
 BMH, Agent, AgentMachine, Machine, node, status, reason and `since`.
 
+### Binding model
+
+The mapping is strict: the tenant comes only from an Agent
+(`spec.clusterDeploymentName.name`). `DPU.spec.cluster.name` is the DPU
+management cluster and is never used as a tenant.
+
+Two annotations on the DPUNode express the binding:
+
+- `host.dpu.hcp.io/agent: <ns>/<agent>` — **user-owned override**. The operator
+  never writes it.
+- `host.dpu.hcp.io/bmh: <ns>/<bmh>` — **operator-owned host evidence**, written
+  as soon as the serial resolves to exactly one BMH, even before an Agent
+  exists. It is kept as last-known evidence.
+
+Precedence: manual agent > operator BMH evidence (resolve the Agent by its
+`agent-install.openshift.io/bmh` label) > live serial → BMH → Agent. A manual
+vs discovered Agent mismatch is a conflict: the effective tenant is unknown,
+the row is unattributed, and both refs are surfaced. No tenant record is
+published for a conflict.
+
+Mapping statuses are `Synced`, `NodeJoining`, `AgentUnbound`, `Invalid`,
+`AgentMissing`, `Ambiguous`, `Unmapped`, `Orphan`. `RebootRequired` is an
+orthogonal boolean (`rebootRequired` + `since`), not a mapping status. The
+legacy `status` field keeps the RebootRequired projection for old plugins;
+`mappingStatus` carries the real health.
+
+DPUs with no tenant are returned in `unattributed`; the API only includes that
+array when the caller's unfiltered `list managedclusters` succeeds. A named
+`?cluster=` request never includes unattributed rows. The page shows one alert
+with the total host count and an "N not attributed" qualifier.
+
 The `reboot-required` annotation and the condition remain as the
 machine-readable contract for alerts, `oc`, and clusters whose operator does not
 serve the API; the plugin falls back to them when the API is unavailable.

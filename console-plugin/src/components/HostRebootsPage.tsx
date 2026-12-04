@@ -20,7 +20,7 @@ import {
 import { useMemo, useState } from 'react';
 import { filterMapRows, filterRows } from '../filter';
 import { formatSince } from '../format';
-import { STATUS } from '../hostmap';
+import { STATUS, type HostMapEntry } from '../hostmap';
 import { useHostReboots } from '../hooks/useHostReboots';
 import type { SourceRef } from '../types';
 import { HostMapTable } from './HostMapTable';
@@ -29,8 +29,11 @@ import { UnmappedTable } from './UnmappedTable';
 
 function summary(count: number, clusters: number): string {
   const hosts = count === 1 ? '1 host' : `${count} hosts`;
-  const clusterText = clusters === 1 ? '1 cluster' : `${clusters} clusters`;
   const verb = count === 1 ? 'requires' : 'require';
+  if (clusters === 0) {
+    return `${hosts} ${verb} a reboot`;
+  }
+  const clusterText = clusters === 1 ? '1 cluster' : `${clusters} clusters`;
   return `${hosts} in ${clusterText} ${verb} a reboot`;
 }
 
@@ -53,6 +56,7 @@ export const HostRebootsPage = () => {
   const {
     rows,
     mapRows,
+    unattributedRows,
     maps,
     observedAt,
     apiError,
@@ -74,28 +78,55 @@ export const HostRebootsPage = () => {
     () => filterRows(rows, { search, cluster }),
     [rows, search, cluster],
   );
+  // Unattributed rows have no tenant, so a cluster filter hides them all.
+  const filteredUnattributed = useMemo(
+    () =>
+      cluster
+        ? []
+        : filterMapRows(unattributedRows, { search, cluster: '', status }),
+    [unattributedRows, search, cluster, status],
+  );
+
+  const isRebootRequired = (row: HostMapEntry) =>
+    row.rebootRequired === true || row.status === STATUS.rebootRequired;
 
   const rebootHosts = useMemo(() => {
     const keys = new Map<string, string>();
     for (const row of mapRows) {
-      if (row.status !== STATUS.rebootRequired) {
-        continue;
+      if (isRebootRequired(row)) {
+        keys.set(
+          hostKey(row.cluster, row.bmh, row.node, row.dpu.name),
+          row.cluster,
+        );
       }
-      keys.set(
-        hostKey(row.cluster, row.bmh, row.node, row.dpu.name),
-        row.cluster,
-      );
+    }
+    for (const row of unattributedRows) {
+      if (isRebootRequired(row)) {
+        keys.set(hostKey('', row.bmh, row.node, row.dpu.name), '');
+      }
     }
     for (const row of rows) {
       keys.set(hostKey(row.cluster, row.bmh, row.node, ''), row.cluster);
     }
     return keys;
-  }, [mapRows, rows]);
-  const rebootClusters = new Set(rebootHosts.values()).size;
+  }, [mapRows, unattributedRows, rows]);
+  const rebootClusters = new Set(
+    Array.from(rebootHosts.values()).filter(Boolean),
+  ).size;
+  const notAttributed = Array.from(rebootHosts.entries()).filter(
+    ([, clusterName]) => clusterName === '',
+  ).length;
 
   const statuses = useMemo(
-    () => Array.from(new Set(mapRows.map((row) => row.status))).sort(),
-    [mapRows],
+    () =>
+      Array.from(
+        new Set(
+          [...mapRows, ...unattributedRows].map(
+            (row) => row.mappingStatus ?? row.status,
+          ),
+        ),
+      ).sort(),
+    [mapRows, unattributedRows],
   );
   const machineApiVersion = maps.find(
     (map) => map.machineApiVersion,
@@ -103,7 +134,8 @@ export const HostRebootsPage = () => {
   const agentMachineApiVersion = maps.find(
     (map) => map.agentMachineApiVersion,
   )?.agentMachineApiVersion;
-  const hasRows = mapRows.length > 0 || rows.length > 0;
+  const hasRows =
+    mapRows.length > 0 || unattributedRows.length > 0 || rows.length > 0;
 
   return (
     <>
@@ -122,7 +154,9 @@ export const HostRebootsPage = () => {
         {rebootHosts.size > 0 ? (
           <Alert
             variant="warning"
-            title={summary(rebootHosts.size, rebootClusters)}
+            title={`${summary(rebootHosts.size, rebootClusters)}${
+              notAttributed > 0 ? ` (${notAttributed} not attributed)` : ''
+            }`}
             isInline
           />
         ) : null}
@@ -218,6 +252,24 @@ export const HostRebootsPage = () => {
             titleText="No DPUs match the current filters"
             variant={EmptyStateVariant.sm}
           />
+        ) : null}
+
+        {loaded && !cluster && unattributedRows.length > 0 ? (
+          <>
+            <Content component="h3">Unattributed DPUs</Content>
+            {filteredUnattributed.length > 0 ? (
+              <HostMapTable
+                rows={filteredUnattributed}
+                machineApiVersion={machineApiVersion}
+                agentMachineApiVersion={agentMachineApiVersion}
+              />
+            ) : (
+              <EmptyState
+                titleText="No unattributed DPUs match the current filters"
+                variant={EmptyStateVariant.sm}
+              />
+            )}
+          </>
         ) : null}
 
         {loaded && !hasRows && !error && !apiError ? (

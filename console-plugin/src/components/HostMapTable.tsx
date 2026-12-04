@@ -20,6 +20,7 @@ const colors: Record<string, 'green' | 'orange' | 'red' | 'blue' | 'grey'> = {
   [STATUS.unmapped]: 'red',
   [STATUS.ambiguous]: 'red',
   [STATUS.agentMissing]: 'red',
+  [STATUS.agentUnbound]: 'blue',
   [STATUS.invalid]: 'red',
   [STATUS.nodeJoining]: 'blue',
   [STATUS.orphan]: 'grey',
@@ -56,7 +57,7 @@ export const HostMapTable: FC<Props> = ({
         <Th>DPU</Th>
         <Th>DPUNode</Th>
         <Th>Serial</Th>
-        <Th>BMH</Th>
+        <Th>Host</Th>
         <Th>Agent</Th>
         <Th>AgentMachine</Th>
         <Th>Machine</Th>
@@ -71,7 +72,9 @@ export const HostMapTable: FC<Props> = ({
           <Td dataLabel="DPU">{refCell(row.dpu, dpuLink)}</Td>
           <Td dataLabel="DPUNode">{refCell(row.dpuNode, dpuNodeLink)}</Td>
           <Td dataLabel="Serial">{row.serial || '—'}</Td>
-          <Td dataLabel="BMH">{refCell(row.bmh, bmhLink)}</Td>
+          <Td dataLabel="Host">
+            {row.bmh ? refCell(row.bmh, bmhLink) : row.host || '—'}
+          </Td>
           <Td dataLabel="Agent">{refCell(row.agent, agentLink)}</Td>
           <Td dataLabel="AgentMachine">
             {refCell(row.agentMachine, (ref) =>
@@ -87,11 +90,24 @@ export const HostMapTable: FC<Props> = ({
             {row.node ? <a href={nodeLink(row.node)}>{row.node}</a> : '—'}
           </Td>
           <Td dataLabel="Cluster">
-            <a href={clusterLink(row.cluster)}>{row.cluster}</a>
+            {row.cluster ? (
+              <a href={clusterLink(row.cluster)}>{row.cluster}</a>
+            ) : (
+              '—'
+            )}
           </Td>
           <Td dataLabel="Status">
             <span title={row.reason}>
-              <Label color={colors[row.status] ?? 'grey'}>{row.status}</Label>
+              <Label
+                color={colors[row.mappingStatus ?? row.status] ?? 'grey'}
+              >
+                {row.mappingStatus ?? row.status}
+              </Label>
+              {row.rebootRequired || row.status === STATUS.rebootRequired ? (
+                <Label color="orange" isCompact>
+                  Reboot required
+                </Label>
+              ) : null}
             </span>
           </Td>
         </Tr>

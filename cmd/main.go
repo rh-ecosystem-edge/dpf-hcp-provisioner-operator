@@ -326,6 +326,10 @@ func main() {
 			setupLog.Error(err, "unable to create controller", "controller", "HostReboot")
 			os.Exit(1)
 		}
+		if err := (&hostreboot.LinkWriter{Reconciler: hostRebootReconciler}).SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "HostRebootLinkWriter")
+			os.Exit(1)
+		}
 		if err := mgr.Add(hostreboot.NewHostAPIServer(
 			hostRebootReconciler, mgr.GetConfig(), hostAPIAddr, hostAPICertDir,
 		)); err != nil {

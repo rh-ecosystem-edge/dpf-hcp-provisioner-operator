@@ -34,6 +34,7 @@ export type ParseError = { cluster: string; error: string };
 export type HostReboots = {
   rows: HostRow[];
   mapRows: HostMapEntry[];
+  unattributedRows: HostMapEntry[];
   maps: ClusterHostMap[];
   observedAt?: string;
   apiError: string | null;
@@ -106,6 +107,7 @@ export function useHostReboots(): HostReboots {
     );
     const mapRows: HostMapEntry[] =
       live.response?.clusters.flatMap((cluster) => cluster.dpus) ?? [];
+    const unattributedRows = live.response?.unattributed ?? [];
     const maps = live.response?.clusters ?? [];
 
     // The reboot record is always read for invalid sources and parse errors.
@@ -137,6 +139,7 @@ export function useHostReboots(): HostReboots {
     return {
       rows: toHostRows(fallbackRecords),
       mapRows,
+      unattributedRows,
       maps,
       observedAt: live.response?.observedAt,
       apiError: live.error,

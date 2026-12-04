@@ -19,9 +19,12 @@ import (
 	"k8s.io/client-go/util/retry"
 	clusterv1 "open-cluster-management.io/api/cluster/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -203,8 +206,10 @@ func (r *Reconciler) resolve(ctx context.Context, node *provisioningv1alpha1.DPU
 	}
 
 	var since metav1.Time
-	candidates := make([]hostLookup, 0, len(owned))
+	links := make([]hostLink, 0, len(owned))
 	invalid := false
+	lastReason := ""
+	lastStatus := ""
 	for _, dpu := range owned {
 		if dpu.Spec.SerialNumber == "" {
 			continue
@@ -212,91 +217,92 @@ func (r *Reconciler) resolve(ctx context.Context, node *provisioningv1alpha1.DPU
 		if dpuSince, ok := rebootedSince(dpu); ok && (since.IsZero() || dpuSince.Before(&since)) {
 			since = dpuSince
 		}
-		lookup, err := r.lookupHost(ctx, dpu.Spec.SerialNumber, cache)
+		link, err := r.resolveLink(ctx, node, dpu, cache)
 		if err != nil {
 			return resolution{}, err
 		}
-		switch lookup.status {
-		case StatusUnmapped:
-			continue
-		case StatusAmbiguous:
-			r.event(node, EventHostMappingInvalid, lookup.reason)
-			return resolution{}, nil
-		case StatusAgentMissing:
-			r.event(node, EventHostNotBound, lookup.reason)
-			return resolution{}, nil
-		case StatusInvalid:
+		if link.reason != "" {
+			lastReason, lastStatus = link.reason, link.status
+		}
+		if link.status == StatusInvalid {
 			invalid = true
 		}
-		if lookup.bmh != nil {
-			candidates = append(candidates, lookup)
+		if link.agent == nil || link.cluster == "" {
+			continue
 		}
+		links = append(links, link)
 	}
 
-	if len(candidates) == 0 {
+	if len(links) == 0 {
 		if invalid {
 			ref := nodeSourceRef(node)
 			return resolution{invalid: &ref}, nil
 		}
-		r.event(node, EventHostNotBound, "no BareMetalHost carries this DPU serial")
-		return resolution{}, nil
-	}
-
-	byBMH := make(map[string]hostLookup, len(candidates))
-	for _, candidate := range candidates {
-		byBMH[refKey(objectRef(candidate.bmh))] = candidate
-	}
-	if len(byBMH) > 1 {
-		r.event(node, EventHostMappingInvalid, "the DPU serial is claimed by more than one BareMetalHost")
-		return resolution{}, nil
-	}
-	var lookup hostLookup
-	for _, candidate := range byBMH {
-		if lookup.bmh == nil || (lookup.status != "" && candidate.status == "") {
-			lookup = candidate
+		if lastReason != "" {
+			eventReason := EventHostNotBound
+			if lastStatus == StatusAmbiguous || lastStatus == StatusAgentUnbound {
+				eventReason = EventHostMappingInvalid
+			}
+			r.event(node, eventReason, lastReason)
+		} else {
+			r.event(node, EventHostNotBound, "no host evidence for this DPUNode")
 		}
-	}
-	if lookup.agent == nil {
-		r.event(node, EventHostMappingInvalid, "the Agent record is missing")
 		return resolution{}, nil
 	}
 
-	agentCluster := nestedString(lookup.agent.Object, "spec", "clusterDeploymentName", "name")
-	if agentCluster == "" {
-		r.event(node, EventHostMappingInvalid, "Agent has no clusterDeploymentName")
+	// All member DPUs must agree on the tenant and host identity. A conflicting
+	// member serial must not let the first processed DPU win.
+	byKey := make(map[string]hostLink, len(links))
+	for _, link := range links {
+		byKey[linkIdentity(link)] = link
+	}
+	if len(byKey) > 1 {
+		r.event(node, EventHostMappingInvalid, "the DPUs on this node resolve to different hosts or Agents")
 		return resolution{}, nil
 	}
-	if agentCluster != clusterName {
+	var link hostLink
+	for _, candidate := range byKey {
+		link = candidate
+	}
+	if link.cluster != clusterName {
 		return resolution{otherCluster: true}, nil
 	}
 
 	outcome := resolution{mapsToCluster: true}
-	if lookup.status != "" {
+	if link.status == StatusInvalid {
 		ref := nodeSourceRef(node)
 		outcome.invalid = &ref
-		r.event(node, EventHostMappingInvalid, lookup.reason)
-		return outcome, nil
-	}
-	if lookup.node == "" {
-		// The Machine has no node yet. A live reboot must stay visible, so
-		// publish the host with an empty node instead of dropping the request.
-		outcome.host = &HostSource{
-			BMH:      objectRef(lookup.bmh),
-			Agent:    objectRef(lookup.agent),
-			DPUNodes: []provisioningv1alpha1.DPUNode{*node},
-			Since:    since,
-		}
+		r.event(node, EventHostMappingInvalid, link.reason)
 		return outcome, nil
 	}
 
+	// The BMH object may be gone while the Agent label retains the host name.
+	bmhRef := SourceRef{}
+	if link.bmh != nil {
+		bmhRef = objectRef(link.bmh)
+	} else if link.host != "" && link.agent != nil {
+		bmhRef = SourceRef{Namespace: link.agent.GetNamespace(), Name: link.host}
+	}
 	outcome.host = &HostSource{
-		BMH:      objectRef(lookup.bmh),
-		Node:     lookup.node,
-		Agent:    objectRef(lookup.agent),
+		BMH:      bmhRef,
+		Node:     link.node,
+		Agent:    objectRef(link.agent),
 		DPUNodes: []provisioningv1alpha1.DPUNode{*node},
 		Since:    since,
 	}
 	return outcome, nil
+}
+
+func linkIdentity(link hostLink) string {
+	hostKey := link.host
+	if link.bmh != nil {
+		hostKey = refKey(objectRef(link.bmh))
+	}
+	agentKey := ""
+	if link.agent != nil {
+		agentKey = refKey(objectRef(link.agent))
+	}
+	return link.cluster + "|" + hostKey + "|" + agentKey
 }
 
 func (r *Reconciler) updateCondition(ctx context.Context, key types.NamespacedName, snapshot Record, overflow bool) error {
@@ -416,8 +422,17 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return requests
 	})
 
+	// ManagedCluster updates are not relevant: the record is derived from
+	// DPU/host objects. Create covers the initial list and new/recreated
+	// clusters; Delete drives the missing-cluster events. Filtering updates
+	// also prevents our own annotation/status patch from re-triggering.
+	mcPredicate := predicate.Funcs{
+		UpdateFunc:  func(event.UpdateEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
+
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&clusterv1.ManagedCluster{}).
+		For(&clusterv1.ManagedCluster{}, builder.WithPredicates(mcPredicate)).
 		Watches(&provisioningv1alpha1.DPUNode{}, enqueueAll).
 		Watches(&provisioningv1alpha1.DPU{}, enqueueAll).
 		Watches(&provisioningv1alpha1.DPUDevice{}, enqueueAll).

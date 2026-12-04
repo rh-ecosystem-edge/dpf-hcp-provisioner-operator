@@ -8,25 +8,31 @@ import (
 	"testing"
 )
 
+func testHostAPIWithFixture(t *testing.T, fixture hostFixture, canListAll bool) *HostAPIServer {
+	t.Helper()
+	reconciler, _, _ := newReconciler(t, fixtureObjects(fixture)...)
+	return &HostAPIServer{
+		resolver: reconciler,
+		Authorize: func(_ context.Context, token, requested string) ([]string, bool, error) {
+			if token != "good-token" {
+				return nil, false, errHostAPIUnauthorized
+			}
+			if requested != "" {
+				if requested != testClusterName {
+					return nil, false, errHostAPIForbidden
+				}
+				return []string{testClusterName}, false, nil
+			}
+			return []string{testClusterName}, canListAll, nil
+		},
+	}
+}
+
 func testHostAPI(t *testing.T) *HostAPIServer {
 	t.Helper()
 	fixture := defaultFixture()
 	fixture.live = false
-	fixture.dpuCluster = testClusterName
-	reconciler, _, _ := newReconciler(t, fixtureObjects(fixture)...)
-	server := &HostAPIServer{
-		resolver: reconciler,
-		Authorize: func(_ context.Context, token, requested string) ([]string, error) {
-			if token != "good-token" {
-				return nil, errHostAPIUnauthorized
-			}
-			if requested != "" && requested != testClusterName {
-				return nil, errHostAPIForbidden
-			}
-			return []string{testClusterName}, nil
-		},
-	}
-	return server
+	return testHostAPIWithFixture(t, fixture, true)
 }
 
 func TestHostAPIServesTheLiveMap(t *testing.T) {
@@ -60,6 +66,56 @@ func TestHostAPIServesTheLiveMap(t *testing.T) {
 	if cluster.MachineAPIVersion == "" || cluster.AgentMachineAPIVersion == "" {
 		t.Fatalf("API versions missing: %#v", cluster)
 	}
+}
+
+func TestHostAPIUnattributedOnlyForGlobalCallers(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.live = false
+	fixture.omitAgent = true
+
+	get := func(server *HostAPIServer, path string) HostsResponse {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Header.Set("Authorization", "Bearer good-token")
+		response := httptest.NewRecorder()
+		server.handleHosts(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+		}
+		var hosts HostsResponse
+		if err := json.Unmarshal(response.Body.Bytes(), &hosts); err != nil {
+			t.Fatal(err)
+		}
+		return hosts
+	}
+
+	t.Run("global caller sees the host in unattributed", func(t *testing.T) {
+		hosts := get(testHostAPIWithFixture(t, fixture, true), "/v1/hosts")
+		if len(hosts.Unattributed) != 1 {
+			t.Fatalf("unattributed = %#v, want one", hosts.Unattributed)
+		}
+		entry := hosts.Unattributed[0]
+		if entry.Status != StatusAgentMissing || entry.Host != testBMHName {
+			t.Fatalf("entry = %#v, want AgentMissing with the BMH name", entry)
+		}
+		if len(hosts.Clusters) != 1 || len(hosts.Clusters[0].DPUs) != 0 {
+			t.Fatalf("clusters = %#v, want the tenant with no rows", hosts.Clusters)
+		}
+	})
+
+	t.Run("scoped caller sees no unattributed rows", func(t *testing.T) {
+		hosts := get(testHostAPIWithFixture(t, fixture, false), "/v1/hosts")
+		if len(hosts.Unattributed) != 0 {
+			t.Fatalf("unattributed = %#v, want none", hosts.Unattributed)
+		}
+	})
+
+	t.Run("named cluster never includes unattributed rows", func(t *testing.T) {
+		hosts := get(testHostAPIWithFixture(t, fixture, true), "/v1/hosts?cluster="+testClusterName)
+		if len(hosts.Unattributed) != 0 {
+			t.Fatalf("unattributed = %#v, want none for a named cluster", hosts.Unattributed)
+		}
+	})
 }
 
 func TestHostAPIRequiresABearerToken(t *testing.T) {

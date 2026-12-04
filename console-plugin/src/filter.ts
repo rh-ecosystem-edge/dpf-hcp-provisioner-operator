@@ -36,7 +36,7 @@ export function filterMapRows(
     if (filter.cluster && row.cluster !== filter.cluster) {
       return false;
     }
-    if (filter.status && row.status !== filter.status) {
+    if (filter.status && (row.mappingStatus ?? row.status) !== filter.status) {
       return false;
     }
     if (!search) {
@@ -47,6 +47,7 @@ export function filterMapRows(
       row.dpuNode?.name,
       row.serial,
       row.bmh?.name,
+      row.host,
       row.agent?.name,
       row.machine?.name,
       row.node,

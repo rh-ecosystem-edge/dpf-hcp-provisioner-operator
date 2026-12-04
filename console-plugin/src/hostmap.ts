@@ -6,6 +6,7 @@ export const STATUS = {
   unmapped: 'Unmapped',
   ambiguous: 'Ambiguous',
   agentMissing: 'AgentMissing',
+  agentUnbound: 'AgentUnbound',
   invalid: 'Invalid',
   nodeJoining: 'NodeJoining',
   orphan: 'Orphan',
@@ -16,12 +17,15 @@ export type HostMapEntry = {
   dpuNode?: SourceRef;
   serial?: string;
   bmh?: SourceRef;
+  host?: string;
   agent?: SourceRef;
   agentMachine?: SourceRef;
   machine?: SourceRef;
   node?: string;
   cluster: string;
   status: string;
+  mappingStatus?: string;
+  rebootRequired?: boolean;
   reason?: string;
   since?: string | null;
 };
@@ -36,6 +40,7 @@ export type ClusterHostMap = {
 export type HostsResponse = {
   observedAt?: string;
   clusters: ClusterHostMap[];
+  unattributed?: HostMapEntry[];
 };
 
 // parseHostsResponse validates the live API response and drops malformed
@@ -73,11 +78,21 @@ export function parseHostsResponse(value: unknown): {
       dpus,
     });
   }
+
+  const rawUnattributed = Array.isArray(value.unattributed)
+    ? (value.unattributed as unknown[])
+    : [];
+  const unattributed = rawUnattributed
+    .map((entry) => parseEntry(entry, ''))
+    .filter((entry): entry is HostMapEntry => entry !== null);
+  dropped += rawUnattributed.length - unattributed.length;
+
   return {
     response: {
       observedAt:
         typeof value.observedAt === 'string' ? value.observedAt : undefined,
       clusters,
+      unattributed,
     },
     error:
       dropped > 0 ? `invalid host response: dropped ${dropped} malformed entries` : null,
@@ -140,12 +155,19 @@ function parseEntry(value: unknown, cluster: string): HostMapEntry | null {
     dpuNode,
     serial: typeof value.serial === 'string' ? value.serial : undefined,
     bmh,
+    host: typeof value.host === 'string' ? value.host : undefined,
     agent,
     agentMachine,
     machine,
     node: typeof value.node === 'string' ? value.node : undefined,
     cluster,
     status: value.status,
+    mappingStatus:
+      typeof value.mappingStatus === 'string' ? value.mappingStatus : undefined,
+    rebootRequired:
+      typeof value.rebootRequired === 'boolean'
+        ? value.rebootRequired
+        : undefined,
     reason: typeof value.reason === 'string' ? value.reason : undefined,
     since: typeof value.since === 'string' ? value.since : undefined,
   };

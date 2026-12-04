@@ -178,9 +178,17 @@ rules:
   - provisioning.dpu.nvidia.com
   resources:
   - dpudevices
-  - dpunodes
   - dpus
   verbs:
   - get
   - list
+  - watch
+- apiGroups:
+  - provisioning.dpu.nvidia.com
+  resources:
+  - dpunodes
+  verbs:
+  - get
+  - list
+  - patch
   - watch
