@@ -454,18 +454,16 @@ func TestReconcileMissingNodeRef(t *testing.T) {
 	reconcileNamed(t, r, testClusterName)
 
 	mc := getMC(t, c, testClusterName)
-	if raw, ok := mc.Annotations[RebootRequiredAnnotation]; ok {
-		record, err := DecodeRecord(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(record.Hosts) != 0 {
-			t.Fatalf("hosts = %#v, want none while the host is joining", record.Hosts)
-		}
+	record := decodeMC(t, mc)
+	if len(record.Hosts) != 1 {
+		t.Fatalf("hosts = %#v, want the live reboot even without a node", record.Hosts)
+	}
+	if record.Hosts[0].Node != "" {
+		t.Fatalf("node = %q, want empty while the host is joining", record.Hosts[0].Node)
 	}
 	condition := meta.FindStatusCondition(mc.Status.Conditions, ConditionHostRebootRequired)
-	if condition == nil || condition.Status != metav1.ConditionFalse {
-		t.Fatalf("condition = %#v, want False", condition)
+	if condition == nil || condition.Status != metav1.ConditionTrue || condition.Reason != ReasonHostRebootPending {
+		t.Fatalf("condition = %#v, want True/HostRebootPending", condition)
 	}
 }
 
@@ -534,7 +532,7 @@ func TestBuildHostMapIgnoresSameNamedDPUNodeInAnotherNamespace(t *testing.T) {
 	fixture.shadowNode = true // a same-named DPUNode in another namespace is
 	r, _, _ := newReconciler(t, fixtureObjects(fixture)...)
 
-	hostMap, err := r.buildHostMap(context.Background(), testClusterName, nil)
+	hostMap, err := r.buildHostMap(context.Background(), testClusterName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -554,7 +552,7 @@ func TestBuildHostMapRejectsStaleAgentLabel(t *testing.T) {
 	fixture.agentBMC = "10.6.136.99"
 	r, _, _ := newReconciler(t, fixtureObjects(fixture)...)
 
-	hostMap, err := r.buildHostMap(context.Background(), testClusterName, nil)
+	hostMap, err := r.buildHostMap(context.Background(), testClusterName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -570,7 +568,7 @@ func TestBuildHostMapRejectsMachineOwnerUIDMismatch(t *testing.T) {
 	fixture.ownerUID = "some-other-machine"
 	r, _, _ := newReconciler(t, fixtureObjects(fixture)...)
 
-	hostMap, err := r.buildHostMap(context.Background(), testClusterName, nil)
+	hostMap, err := r.buildHostMap(context.Background(), testClusterName)
 	if err != nil {
 		t.Fatal(err)
 	}

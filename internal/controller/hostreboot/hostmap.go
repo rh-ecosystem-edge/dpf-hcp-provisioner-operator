@@ -27,6 +27,15 @@ var statusRank = map[string]int{
 	StatusOrphan:         70,
 }
 
+// ClusterHostMap is one cluster's live DPU-to-host mapping. It is computed on
+// demand from the manager cache and served by the host API; it is not stored.
+type ClusterHostMap struct {
+	Cluster                string         `json:"cluster"`
+	MachineAPIVersion      string         `json:"machineApiVersion,omitempty"`
+	AgentMachineAPIVersion string         `json:"agentMachineApiVersion,omitempty"`
+	DPUs                   []HostMapEntry `json:"dpus"`
+}
+
 // hostLookup is the resolved identity chain for one DPU serial. A non-empty
 // Status means the chain stopped early; whatever refs were resolved are still
 // populated so the page can link to them.
@@ -58,17 +67,15 @@ func (c *resolveCache) agentList(ctx context.Context, r *Reconciler) (*unstructu
 }
 
 // buildHostMap resolves every DPU that belongs to clusterName.
-func (r *Reconciler) buildHostMap(ctx context.Context, clusterName string, cache *resolveCache) (HostMap, error) {
-	if cache == nil {
-		cache = &resolveCache{}
-	}
+func (r *Reconciler) buildHostMap(ctx context.Context, clusterName string) (ClusterHostMap, error) {
+	cache := &resolveCache{}
 	var dpus provisioningv1alpha1.DPUList
 	if err := r.List(ctx, &dpus); err != nil {
-		return HostMap{}, err
+		return ClusterHostMap{}, err
 	}
 	var nodes provisioningv1alpha1.DPUNodeList
 	if err := r.List(ctx, &nodes); err != nil {
-		return HostMap{}, err
+		return ClusterHostMap{}, err
 	}
 	// DPU and DPUNode are namespaced; join on namespace and name so two
 	// namespaces can hold the same DPUNode name.
@@ -84,7 +91,7 @@ func (r *Reconciler) buildHostMap(ctx context.Context, clusterName string, cache
 		node := nodeByKey[refKey(SourceRef{Namespace: dpu.Namespace, Name: dpu.Spec.DPUNodeName})]
 		entry, err := r.mapDPU(ctx, dpu, node, cache)
 		if err != nil {
-			return HostMap{}, err
+			return ClusterHostMap{}, err
 		}
 		if entry.Cluster != clusterName {
 			// A DPU with no assigned cluster belongs to no ManagedCluster and
@@ -94,8 +101,8 @@ func (r *Reconciler) buildHostMap(ctx context.Context, clusterName string, cache
 		}
 		entries = append(entries, entry)
 	}
-	return HostMap{
-		Version:                HostMapVersion,
+	return ClusterHostMap{
+		Cluster:                clusterName,
 		MachineAPIVersion:      r.machineGVK().GroupVersion().String(),
 		AgentMachineAPIVersion: r.agentMachineGVK().GroupVersion().String(),
 		DPUs:                   entries,
@@ -164,7 +171,8 @@ func (r *Reconciler) mapDPU(
 			entry.Since = &since
 		}
 	}
-	if entry.Node == "" {
+	if entry.Node == "" && entry.Status == StatusSynced {
+		// Do not mask a live reboot (or a mapping error) with NodeJoining.
 		setStatus(&entry, StatusNodeJoining, "the Machine has no node yet")
 	}
 	return entry, nil

@@ -1,7 +1,6 @@
 package hostreboot
 
 import (
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -11,132 +10,6 @@ import (
 	clusterv1 "open-cluster-management.io/api/cluster/v1"
 )
 
-// SnapshotResult reports what SetHostSnapshots wrote.
-type SnapshotResult struct {
-	Changed        bool
-	RecordChanged  bool
-	MapChanged     bool
-	RecordOverflow bool
-	MapTruncated   bool
-}
-
-// SetHostSnapshots writes the reboot record and the host map under one shared
-// budget. The API server limits all annotations on an object to 256 KiB, so
-// encoding each snapshot against its own 200 KiB cap could still make the
-// patch fail and lose both. The record wins: when the two do not fit, the map
-// is truncated to the highest-severity entries and marked Truncated.
-func SetHostSnapshots(mc *clusterv1.ManagedCluster, record Record, hostMap HostMap) (SnapshotResult, error) {
-	var result SnapshotResult
-	if mc.Annotations == nil {
-		mc.Annotations = map[string]string{}
-	}
-
-	recordRaw, err := EncodeRecord(record)
-	if err != nil {
-		return result, err
-	}
-	recordEmpty := len(record.Hosts) == 0 && len(record.InvalidSources) == 0
-	overhead := len(RebootRequiredAnnotation) + len(HostMapAnnotation) + 8
-
-	recordValue := ""
-	switch {
-	case recordEmpty:
-		if _, ok := mc.Annotations[RebootRequiredAnnotation]; ok {
-			delete(mc.Annotations, RebootRequiredAnnotation)
-			result.RecordChanged = true
-		}
-	case len(recordRaw)+overhead > MaxOwnedAnnotationsBytes:
-		// Keep the previous snapshot rather than dropping the safety-critical
-		// data; it still occupies the object budget.
-		result.RecordOverflow = true
-		recordValue = mc.Annotations[RebootRequiredAnnotation]
-	default:
-		recordValue = recordRaw
-		if mc.Annotations[RebootRequiredAnnotation] != recordRaw {
-			mc.Annotations[RebootRequiredAnnotation] = recordRaw
-			result.RecordChanged = true
-		}
-	}
-
-	available := MaxOwnedAnnotationsBytes - overhead - len(recordValue)
-	if available < 0 {
-		available = 0
-	}
-
-	mapRaw, err := EncodeHostMap(hostMap)
-	if err != nil {
-		return result, err
-	}
-	switch {
-	case len(hostMap.DPUs) == 0:
-		if _, ok := mc.Annotations[HostMapAnnotation]; ok {
-			delete(mc.Annotations, HostMapAnnotation)
-			result.MapChanged = true
-		}
-	case len(mapRaw) > available:
-		hostMap = truncateHostMap(hostMap, available)
-		result.MapTruncated = true
-		mapRaw, err = EncodeHostMap(hostMap)
-		if err != nil {
-			return result, err
-		}
-		if mc.Annotations[HostMapAnnotation] != mapRaw {
-			mc.Annotations[HostMapAnnotation] = mapRaw
-			result.MapChanged = true
-		}
-	default:
-		if mc.Annotations[HostMapAnnotation] != mapRaw {
-			mc.Annotations[HostMapAnnotation] = mapRaw
-			result.MapChanged = true
-		}
-	}
-
-	result.Changed = result.RecordChanged || result.MapChanged
-	return result, nil
-}
-
-// truncateHostMap keeps the entries that need attention first (highest status
-// severity), then fills with Synced entries while the budget allows.
-func truncateHostMap(hostMap HostMap, budget int) HostMap {
-	trimmed := HostMap{
-		Version:                hostMap.Version,
-		ClusterUID:             hostMap.ClusterUID,
-		MachineAPIVersion:      hostMap.MachineAPIVersion,
-		AgentMachineAPIVersion: hostMap.AgentMachineAPIVersion,
-		Truncated:              true,
-		DPUs:                   []HostMapEntry{},
-	}
-	if budget <= 0 {
-		return trimmed
-	}
-	entries := append([]HostMapEntry(nil), hostMap.DPUs...)
-	sort.SliceStable(entries, func(i, j int) bool {
-		left, right := statusRank[entries[i].Status], statusRank[entries[j].Status]
-		if left != right {
-			return left > right
-		}
-		return refKey(entries[i].DPU) < refKey(entries[j].DPU)
-	})
-
-	base, err := json.Marshal(trimmed)
-	if err != nil {
-		return trimmed
-	}
-	used := len(base)
-	for _, entry := range entries {
-		raw, err := json.Marshal(entry)
-		if err != nil {
-			continue
-		}
-		if used+len(raw)+1 > budget {
-			continue
-		}
-		used += len(raw) + 1
-		trimmed.DPUs = append(trimmed.DPUs, entry)
-	}
-	return trimmed
-}
-
 // SetRebootAnnotation updates only the owned annotation. It returns whether the
 // in-memory object changed; the caller is responsible for the patch.
 func SetRebootAnnotation(mc *clusterv1.ManagedCluster, record Record) (bool, error) {
@@ -144,39 +17,27 @@ func SetRebootAnnotation(mc *clusterv1.ManagedCluster, record Record) (bool, err
 	if err != nil {
 		return false, err
 	}
+
 	empty := len(record.Hosts) == 0 && len(record.InvalidSources) == 0
-	return setOwnedAnnotation(mc, RebootRequiredAnnotation, raw, empty), nil
-}
-
-// SetHostMapAnnotation updates only the owned annotation. It returns whether the
-// in-memory object changed; the caller is responsible for the patch.
-func SetHostMapAnnotation(mc *clusterv1.ManagedCluster, hostMap HostMap) (bool, error) {
-	raw, err := EncodeHostMap(hostMap)
-	if err != nil {
-		return false, err
-	}
-	return setOwnedAnnotation(mc, HostMapAnnotation, raw, len(hostMap.DPUs) == 0), nil
-}
-
-func setOwnedAnnotation(mc *clusterv1.ManagedCluster, key, raw string, empty bool) bool {
 	if empty {
 		if mc.Annotations == nil {
-			return false
+			return false, nil
 		}
-		if _, ok := mc.Annotations[key]; !ok {
-			return false
+		if _, ok := mc.Annotations[RebootRequiredAnnotation]; !ok {
+			return false, nil
 		}
-		delete(mc.Annotations, key)
-		return true
+		delete(mc.Annotations, RebootRequiredAnnotation)
+		return true, nil
 	}
+
 	if mc.Annotations == nil {
 		mc.Annotations = map[string]string{}
 	}
-	if mc.Annotations[key] == raw {
-		return false
+	if mc.Annotations[RebootRequiredAnnotation] == raw {
+		return false, nil
 	}
-	mc.Annotations[key] = raw
-	return true
+	mc.Annotations[RebootRequiredAnnotation] = raw
+	return true, nil
 }
 
 // SetRebootCondition updates only the owned condition. The annotation is the
@@ -192,7 +53,7 @@ func SetRebootCondition(mc *clusterv1.ManagedCluster, record Record, overflow bo
 	case overflow:
 		condition.Status = metav1.ConditionTrue
 		condition.Reason = ReasonRecordTooLarge
-		condition.Message = fmt.Sprintf("host reboot record exceeds the %d byte annotation budget", MaxOwnedAnnotationsBytes)
+		condition.Message = fmt.Sprintf("host reboot record exceeds %d bytes", MaxRecordBytes)
 	case len(record.Hosts) > 0:
 		condition.Status = metav1.ConditionTrue
 		condition.Reason = ReasonHostRebootPending

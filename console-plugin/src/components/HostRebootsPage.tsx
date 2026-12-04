@@ -1,5 +1,6 @@
 import {
   Alert,
+  Content,
   EmptyState,
   EmptyStateVariant,
   FormSelect,
@@ -18,6 +19,7 @@ import {
 } from '@openshift-console/dynamic-plugin-sdk';
 import { useMemo, useState } from 'react';
 import { filterMapRows, filterRows } from '../filter';
+import { formatSince } from '../format';
 import { STATUS } from '../hostmap';
 import { useHostReboots } from '../hooks/useHostReboots';
 import type { SourceRef } from '../types';
@@ -52,7 +54,8 @@ export const HostRebootsPage = () => {
     rows,
     mapRows,
     maps,
-    truncated,
+    observedAt,
+    apiError,
     invalidRows,
     parseErrors,
     clusterNames,
@@ -123,15 +126,19 @@ export const HostRebootsPage = () => {
             isInline
           />
         ) : null}
-        {truncated ? (
+        {apiError ? (
           <Alert
-            variant="info"
-            title="The DPU map is truncated"
+            variant="warning"
+            title="Live mapping unavailable"
             isInline
           >
-            The snapshot exceeded its annotation budget; hosts that need
-            attention are kept first and some synced DPUs are not shown.
+            Showing reboot records only. {apiError}
           </Alert>
+        ) : null}
+        {observedAt ? (
+          <Content component="small">
+            Mapping updated {formatSince(observedAt)}
+          </Content>
         ) : null}
         {parseErrors.length > 0 ? (
           <Alert
@@ -213,7 +220,7 @@ export const HostRebootsPage = () => {
           />
         ) : null}
 
-        {loaded && !hasRows && !error ? (
+        {loaded && !hasRows && !error && !apiError ? (
           <EmptyState
             titleText="No hosts require a reboot"
             icon={CheckCircleIcon}

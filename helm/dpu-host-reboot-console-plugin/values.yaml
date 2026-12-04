@@ -17,3 +17,11 @@ plugin:
       memory: 128Mi
   patchConsoles:
     enabled: true
+
+# The operator's live DPU-to-host API. The console proxies
+# /api/proxy/plugin/<plugin>/hosts/... to this Service with the user's token.
+operator:
+  hostAPI:
+    serviceName: dpf-hcp-provisioner-operator-host-api
+    namespace: dpf-hcp-provisioner-system
+    port: 8082

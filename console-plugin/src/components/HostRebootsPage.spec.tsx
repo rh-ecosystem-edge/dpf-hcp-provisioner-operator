@@ -11,7 +11,7 @@ jest.mock('@openshift-console/dynamic-plugin-sdk', () => ({
 }));
 
 import { useHostReboots } from '../hooks/useHostReboots';
-import type { HostMap, HostMapEntry } from '../hostmap';
+import type { ClusterHostMap, HostMapEntry } from '../hostmap';
 import type { HostRow, InvalidRow } from '../types';
 import { HostRebootsPage } from './HostRebootsPage';
 
@@ -36,8 +36,9 @@ function hostRow(overrides: Partial<HostRow> = {}): HostRow {
 function setHook(overrides: {
   rows?: HostRow[];
   mapRows?: HostMapEntry[];
-  maps?: HostMap[];
-  truncated?: boolean;
+  maps?: ClusterHostMap[];
+  observedAt?: string;
+  apiError?: string | null;
   invalidRows?: InvalidRow[];
   parseErrors?: Array<{ cluster: string; error: string }>;
   clusterNames?: string[];
@@ -48,7 +49,8 @@ function setHook(overrides: {
     rows: [],
     mapRows: [],
     maps: [],
-    truncated: false,
+    observedAt: undefined,
+    apiError: null,
     invalidRows: [],
     parseErrors: [],
     clusterNames: [],
@@ -243,15 +245,17 @@ describe('HostRebootsPage', () => {
     ).toBeInTheDocument();
   });
 
-  it('warns when the map was truncated', () => {
-    const map: HostMap = {
-      version: 1,
-      truncated: true,
-      cluster: 'tenant',
-      dpus: [],
-    };
-    setHook({ maps: [map], truncated: true, mapRows: [mapSynced] });
+  it('warns when the live API is unavailable', () => {
+    setHook({
+      rows: [hostRow({ cluster: 'other' })],
+      mapRows: [],
+      apiError: '503 Service Unavailable',
+      clusterNames: ['other'],
+    });
     render(<HostRebootsPage />);
-    expect(screen.getByText('The DPU map is truncated')).toBeInTheDocument();
+    expect(screen.getByText('Live mapping unavailable')).toBeInTheDocument();
+    expect(screen.getByText(/503 Service Unavailable/)).toBeInTheDocument();
+    // The fallback record is still rendered.
+    expect(screen.getByText('nvd-srv-23')).toBeInTheDocument();
   });
 });

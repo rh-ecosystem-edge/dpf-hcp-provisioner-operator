@@ -2,6 +2,7 @@ package hostreboot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
@@ -137,41 +138,33 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	snapshot := BuildRecord(hosts, invalid)
 	snapshot.ClusterUID = string(mc.UID)
 
-	hostMap, err := r.buildHostMap(ctx, req.Name, cache)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	hostMap.ClusterUID = string(mc.UID)
-
-	if len(snapshot.Hosts) == 0 && len(snapshot.InvalidSources) == 0 && len(hostMap.DPUs) == 0 &&
-		!previouslyMarked(&mc) && !previouslyMapped(&mc) {
+	if len(snapshot.Hosts) == 0 && len(snapshot.InvalidSources) == 0 && !previouslyMarked(&mc) {
 		return ctrl.Result{}, nil
 	}
 
 	base := mc.DeepCopy()
-	snapshots, err := SetHostSnapshots(&mc, snapshot, hostMap)
-	if err != nil {
+	changed, err := SetRebootAnnotation(&mc, snapshot)
+	overflow := false
+	switch {
+	case err == nil:
+	case errors.Is(err, ErrRecordTooLarge):
+		overflow = true
+	default:
 		return ctrl.Result{}, err
 	}
 
-	if snapshots.Changed {
+	if changed && !overflow {
 		if err := r.Patch(ctx, &mc, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 			return ctrl.Result{}, err
 		}
-		if snapshots.RecordChanged {
-			logger.Info("published host reboot record",
-				"hosts", len(snapshot.Hosts), "invalidSources", len(snapshot.InvalidSources), "clusterUID", snapshot.ClusterUID)
-		}
-		if snapshots.MapChanged {
-			logger.Info("published host map",
-				"dpus", len(hostMap.DPUs), "truncated", snapshots.MapTruncated, "clusterUID", hostMap.ClusterUID)
-		}
+		logger.Info("published host reboot record",
+			"hosts", len(snapshot.Hosts), "invalidSources", len(snapshot.InvalidSources), "clusterUID", snapshot.ClusterUID)
 	}
-	if snapshots.RecordOverflow {
-		logger.Info("host reboot record too large; keeping the previous snapshot and truncating the map")
+	if overflow {
+		logger.Info("host reboot record too large; keeping the previous snapshot")
 	}
 
-	return ctrl.Result{}, r.updateCondition(ctx, req.NamespacedName, snapshot, snapshots.RecordOverflow)
+	return ctrl.Result{}, r.updateCondition(ctx, req.NamespacedName, snapshot, overflow)
 }
 
 func (r *Reconciler) liveNodes(ctx context.Context) ([]provisioningv1alpha1.DPUNode, error) {
@@ -285,7 +278,14 @@ func (r *Reconciler) resolve(ctx context.Context, node *provisioningv1alpha1.DPU
 		return outcome, nil
 	}
 	if lookup.node == "" {
-		// The host is still joining; it is a member of this cluster but not a Node yet.
+		// The Machine has no node yet. A live reboot must stay visible, so
+		// publish the host with an empty node instead of dropping the request.
+		outcome.host = &HostSource{
+			BMH:      objectRef(lookup.bmh),
+			Agent:    objectRef(lookup.agent),
+			DPUNodes: []provisioningv1alpha1.DPUNode{*node},
+			Since:    since,
+		}
 		return outcome, nil
 	}
 
@@ -338,11 +338,6 @@ func previouslyMarked(mc *clusterv1.ManagedCluster) bool {
 		return true
 	}
 	return meta.FindStatusCondition(mc.Status.Conditions, ConditionHostRebootRequired) != nil
-}
-
-func previouslyMapped(mc *clusterv1.ManagedCluster) bool {
-	_, ok := mc.Annotations[HostMapAnnotation]
-	return ok
 }
 
 func nodeSourceRef(node *provisioningv1alpha1.DPUNode) SourceRef {

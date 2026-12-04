@@ -57,8 +57,10 @@ Neither returns a reconcile error, so there is no error-backoff loop.
 2. Resolves DPU → serial → BMH → Agent → cluster/Node as above.
 3. Groups hosts by BMH and writes `host.dpu.hcp.io/reboot-required` on the
    ManagedCluster plus the `HostRebootRequired` condition.
+4. Serves the full live mapping from the same informer cache over the host API
+   (see below). Nothing about the mapping is stored on the cluster.
 
-The annotation is the machine snapshot:
+The annotation is the machine-readable reboot snapshot:
 
 ```json
 {
@@ -66,10 +68,10 @@ The annotation is the machine snapshot:
   "clusterUID": "c3137fec-...",
   "hosts": [
     {
-      "bmh": {"namespace": "clusters-tenant", "name": "nvd-srv-23", "uid": "..."},
+      "bmh": {"namespace": "clusters-tenant", "name": "nvd-srv-23"},
       "node": "e8-9e-49-91-b1-3e",
-      "agent": {"namespace": "clusters-tenant", "name": "827ceea8-...", "uid": "..."},
-      "dpuNodes": [{"namespace": "dpf-operator-system", "name": "dpu-node-worker-1", "uid": "..."}],
+      "agent": {"namespace": "clusters-tenant", "name": "827ceea8-..."},
+      "dpuNodes": [{"namespace": "dpf-operator-system", "name": "dpu-node-worker-1"}],
       "dpuDevices": ["mt2536600emj"],
       "method": "",
       "since": "2026-12-02T10:00:00Z"
@@ -83,6 +85,25 @@ The condition is the human summary: `True/HostRebootPending` with a count and at
 most five host names, `True/HostMappingInvalid` for live sources that resolve to
 this cluster but lack an AgentMachine/Machine, `True/HostRebootRecordTooLarge`
 above 200 KiB, and `False/NoHostRebootRequired` otherwise.
+
+## Live host API
+
+The console page does not read a stored mapping. The operator serves
+`GET /v1/hosts` on `:8082` over TLS (service-CA certificate) from the same
+informer cache the reconciler uses. The `ConsolePlugin` declares a proxy to the
+operator Service with `authorization: UserToken`, so the console forwards the
+logged-in user's token; the API lists ManagedClusters with that token and only
+returns clusters the user may see. The response is computed per request, so it
+is as fresh as the watches and there is no snapshot to go stale, no size limit,
+and nothing to patch.
+
+Each cluster is returned as `{cluster, machineApiVersion,
+agentMachineApiVersion, dpus[]}`; an entry carries the resolved DPU, DPUNode,
+BMH, Agent, AgentMachine, Machine, node, status, reason and `since`.
+
+The `reboot-required` annotation and the condition remain as the
+machine-readable contract for alerts, `oc`, and clusters whose operator does not
+serve the API; the plugin falls back to them when the API is unavailable.
 
 ## Trigger
 
@@ -114,7 +135,8 @@ startup from the served APIs: `cluster.x-k8s.io/v1beta2` is preferred over
 - Two BMHs claim the same serial, or two Agents claim one BMH: event, no record.
 - Missing AgentMachine/Machine: `HostMappingInvalid`, the DPUNode is listed in
   `invalidSources`.
-- Machine has no `status.nodeRef`: the host is joining; no entry.
+- Machine has no `status.nodeRef`: the host is still published with an empty
+  node, so a live reboot never disappears while the host is joining.
 - Agent deleted: the entry drops on the next reconcile.
 - BMC vendor that does not expose the serial: fall back to an inventory-written
   `host.dpu.hcp.io/dpu-serials` annotation.

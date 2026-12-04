@@ -62,6 +62,10 @@ spec:
         - --leader-elect
         {{- end }}
         - --health-probe-bind-address=:{{ .Values.healthProbe.port }}
+        {{- if .Values.hostAPI.enabled }}
+        - --host-api-bind-address=:{{ .Values.hostAPI.port }}
+        - --host-api-cert-dir=/var/host-api-cert
+        {{- end }}
         {{- if .Values.logLevel }}
         - --zap-log-level={{ .Values.logLevel }}
         {{- end }}
@@ -76,6 +80,15 @@ spec:
         - containerPort: {{ .Values.healthProbe.port }}
           name: health
           protocol: TCP
+        {{- if .Values.hostAPI.enabled }}
+        - containerPort: {{ .Values.hostAPI.port }}
+          name: host-api
+          protocol: TCP
+        volumeMounts:
+        - name: host-api-cert
+          readOnly: true
+          mountPath: /var/host-api-cert
+        {{- end }}
         livenessProbe:
           httpGet:
             path: /healthz
@@ -90,3 +103,13 @@ spec:
           periodSeconds: {{ .Values.healthProbe.readinessProbe.periodSeconds }}
         resources:
           {{- toYaml .Values.resources | nindent 10 }}
+      {{- if .Values.hostAPI.enabled }}
+      volumes:
+      - name: host-api-cert
+        secret:
+          # Created by the service-ca operator from the Service annotation.
+          # Optional so the pod can start before the certificate exists.
+          secretName: {{ include "dpf-hcp-provisioner-operator.fullname" . }}-host-api-cert
+          optional: true
+          defaultMode: 420
+      {{- end }}

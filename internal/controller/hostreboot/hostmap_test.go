@@ -7,10 +7,10 @@ import (
 
 const testClusterName = "tenant"
 
-func buildMapFor(t *testing.T, fixture hostFixture) HostMap {
+func buildMapFor(t *testing.T, fixture hostFixture) ClusterHostMap {
 	t.Helper()
 	r, _, _ := newReconciler(t, fixtureObjects(fixture)...)
-	hostMap, err := r.buildHostMap(context.Background(), testClusterName, nil)
+	hostMap, err := r.buildHostMap(context.Background(), testClusterName)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,8 +1,5 @@
 import type { SourceRef } from './types';
 
-export const HOST_MAP_ANNOTATION = 'host.dpu.hcp.io/dpu-map';
-export const HOST_MAP_VERSION = 1;
-
 export const STATUS = {
   synced: 'Synced',
   rebootRequired: 'RebootRequired',
@@ -29,67 +26,61 @@ export type HostMapEntry = {
   since?: string | null;
 };
 
-export type HostMap = {
-  version: number;
-  clusterUID?: string;
+export type ClusterHostMap = {
+  cluster: string;
   machineApiVersion?: string;
   agentMachineApiVersion?: string;
-  truncated?: boolean;
   dpus: HostMapEntry[];
-  cluster: string;
 };
 
-export function parseHostMap(
-  raw: string | undefined,
-  cluster: string,
-): { map: HostMap | null; error: string | null } {
-  if (!raw) {
-    return { map: null, error: null };
-  }
+export type HostsResponse = {
+  observedAt?: string;
+  clusters: ClusterHostMap[];
+};
 
-  let value: unknown;
-  try {
-    value = JSON.parse(raw);
-  } catch (err) {
-    return { map: null, error: `invalid host map: ${(err as Error).message}` };
+// parseHostsResponse validates the live API response and drops malformed
+// entries without discarding the rest of the page.
+export function parseHostsResponse(value: unknown): {
+  response: HostsResponse | null;
+  error: string | null;
+} {
+  if (!isObject(value) || !Array.isArray(value.clusters)) {
+    return { response: null, error: 'invalid host response: not an object' };
   }
-  if (!isObject(value)) {
-    return { map: null, error: 'invalid host map: not an object' };
-  }
-  if (value.version !== HOST_MAP_VERSION) {
-    return {
-      map: null,
-      error: `unsupported host map version ${String(value.version)}`,
-    };
-  }
-
-  const rawEntries = Array.isArray(value.dpus) ? (value.dpus as unknown[]) : [];
-  const dpus = rawEntries
-    .map((entry) => parseEntry(entry, cluster))
-    .filter((entry): entry is HostMapEntry => entry !== null);
-  const dropped = rawEntries.length - dpus.length;
-
-  return {
-    map: {
-      version: HOST_MAP_VERSION,
-      clusterUID:
-        typeof value.clusterUID === 'string' ? value.clusterUID : undefined,
+  const clusters: ClusterHostMap[] = [];
+  let dropped = 0;
+  for (const raw of value.clusters) {
+    if (!isObject(raw) || typeof raw.cluster !== 'string') {
+      dropped++;
+      continue;
+    }
+    const cluster = raw.cluster;
+    const rawEntries = Array.isArray(raw.dpus) ? (raw.dpus as unknown[]) : [];
+    const dpus = rawEntries
+      .map((entry) => parseEntry(entry, cluster))
+      .filter((entry): entry is HostMapEntry => entry !== null);
+    dropped += rawEntries.length - dpus.length;
+    clusters.push({
+      cluster,
       machineApiVersion:
-        typeof value.machineApiVersion === 'string'
-          ? value.machineApiVersion
+        typeof raw.machineApiVersion === 'string'
+          ? raw.machineApiVersion
           : undefined,
       agentMachineApiVersion:
-        typeof value.agentMachineApiVersion === 'string'
-          ? value.agentMachineApiVersion
+        typeof raw.agentMachineApiVersion === 'string'
+          ? raw.agentMachineApiVersion
           : undefined,
-      truncated: value.truncated === true,
-      cluster,
       dpus,
+    });
+  }
+  return {
+    response: {
+      observedAt:
+        typeof value.observedAt === 'string' ? value.observedAt : undefined,
+      clusters,
     },
     error:
-      dropped > 0
-        ? `invalid host map: dropped ${dropped} malformed entries`
-        : null,
+      dropped > 0 ? `invalid host response: dropped ${dropped} malformed entries` : null,
   };
 }
 

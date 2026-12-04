@@ -3,31 +3,38 @@
 An OpenShift/ACM console dynamic plugin that shows, per managed cluster, how
 each DPF `DPU` maps to its physical host — BareMetalHost, Agent, AgentMachine,
 Machine and Node — together with a status, and which hosts currently require an
-external reboot. It reads two annotations the `dpf-hcp-provisioner-operator`
-publishes on each `ManagedCluster`:
+external reboot.
 
-- `host.dpu.hcp.io/dpu-map` — the versioned DPU-to-host snapshot.
-- `host.dpu.hcp.io/reboot-required` — the smaller reboot record. It is used as
-  the fallback for clusters whose operator does not publish a map.
+The mapping is **live**: the page calls the operator's host API through the
+console plugin proxy
+(`/api/proxy/plugin/dpu-host-reboot-plugin/hosts/v1/hosts`), which is served
+from the operator's informer cache and authenticated with the logged-in user's
+token (`ConsolePlugin.spec.proxy` with `authorization: UserToken`). Nothing is
+stored on the cluster, so there is no snapshot to go stale.
+
+The small `host.dpu.hcp.io/reboot-required` annotation on each ManagedCluster
+remains as the machine-readable reboot record and as the fallback for clusters
+whose operator does not serve the API. The page says so when it is running from
+that fallback.
 
 The page appears under **Fleet management → Infrastructure → DPUs**.
 
 Statuses: `Synced`, `RebootRequired`, `NodeJoining`, `Invalid`, `AgentMissing`,
 `Ambiguous`, `Unmapped`, `Orphan`. The alert counts hosts, not DPUs, so two DPUs
-on one BareMetalHost count once. If the map exceeds its annotation budget the
-operator keeps the rows that need attention first and sets `truncated: true`;
-the page shows an information alert.
+on one BareMetalHost count once.
 
 ## Prerequisites
 
 - OpenShift 4.22 with MCE/ACM, which provides the `acm` console perspective.
+- The `dpf-hcp-provisioner-operator` chart installed with `hostAPI.enabled=true`
+  (the default). It serves `:8082` over a service-CA certificate and creates the
+  `dpf-hcp-provisioner-operator-host-api` Service.
 - `cluster-admin` for the install: the chart creates a `ConsolePlugin`, a
   cluster-scoped patcher `ClusterRole`, and a hook Job that edits
   `consoles.operator.openshift.io/cluster.spec.plugins`.
-- The `dpf-hcp-provisioner-operator` notifier running on the hub and publishing
-  the annotations (otherwise the page shows the empty state).
 - Console users need permission to get, list and watch `ManagedCluster`
-  objects; the standard ACM roles provide it.
+  objects; the standard ACM roles provide it. The host API returns exactly the
+  clusters the caller can list.
 
 ## Build and push the image
 
@@ -65,11 +72,14 @@ console after the Job completes.
 oc get consoleplugin dpu-host-reboot-plugin
 oc get consoles.operator.openshift.io cluster -o jsonpath='{.spec.plugins}'
 oc -n dpf-hcp-provisioner-system get deploy,svc dpu-host-reboot-plugin
+oc -n dpf-hcp-provisioner-system get svc dpf-hcp-provisioner-operator-host-api
+oc get consoleplugin dpu-host-reboot-plugin -o jsonpath='{.spec.proxy}' | jq .
 oc -n dpf-hcp-provisioner-system get job dpu-host-reboot-plugin-patcher
 
-# The operator's snapshot for one cluster:
-oc get managedcluster tenant \
-  -o jsonpath='{.metadata.annotations.host\.dpu\.hcp\.io/dpu-map}' | jq .
+# The operator's live mapping for one cluster (through the console proxy this
+# carries the user's token; here we use the operator's own service account):
+oc -n dpf-hcp-provisioner-system port-forward svc/dpf-hcp-provisioner-operator-host-api 18082:8082 &
+curl -sk https://127.0.0.1:18082/v1/hosts?cluster=tenant | jq .
 ```
 
 Then open the console, switch to **Fleet management**, and select

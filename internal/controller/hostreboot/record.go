@@ -43,10 +43,9 @@ const (
 
 	RecordVersion = 1
 
-	// MaxOwnedAnnotationsBytes is the combined budget for the reboot record
-	// and the host map on one ManagedCluster. The API server caps all
-	// annotations on an object at 256 KiB; the remainder is left for ACM.
-	MaxOwnedAnnotationsBytes = 200 * 1024
+	// MaxRecordBytes bounds the reboot record annotation. The API server caps
+	// all annotations on an object at 256 KiB; this leaves room for ACM.
+	MaxRecordBytes = 200 * 1024
 
 	dpuNodeIndexField   = "hostreboot-dpu-node"
 	bmhSerialIndexField = "hostreboot-bmh-serial"
@@ -253,8 +252,8 @@ func refKey(ref SourceRef) string {
 	return ref.Namespace + "/" + ref.Name
 }
 
-// EncodeRecord serializes the record. Size is enforced by SetHostSnapshots,
-// which budgets the record and the host map together against the object limit.
+// EncodeRecord serializes the record and enforces MaxRecordBytes. It never
+// returns a truncated payload.
 func EncodeRecord(record Record) (string, error) {
 	if record.Hosts == nil {
 		record.Hosts = []Entry{}
@@ -265,6 +264,9 @@ func EncodeRecord(record Record) (string, error) {
 	raw, err := json.Marshal(record)
 	if err != nil {
 		return "", err
+	}
+	if len(raw) > MaxRecordBytes {
+		return "", ErrRecordTooLarge
 	}
 	return string(raw), nil
 }

@@ -15,3 +15,12 @@ spec:
       namespace: {{ .Release.Namespace }}
       port: {{ .Values.plugin.port }}
       basePath: /
+  proxy:
+    - alias: hosts
+      authorization: UserToken
+      endpoint:
+        type: Service
+        service:
+          name: {{ .Values.operator.hostAPI.serviceName }}
+          namespace: {{ .Values.operator.hostAPI.namespace }}
+          port: {{ .Values.operator.hostAPI.port }}
