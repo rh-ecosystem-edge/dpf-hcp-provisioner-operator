@@ -218,7 +218,13 @@ func BuildRecord(hosts []HostSource, invalid []SourceRef) Record {
 
 func liveSince(node *provisioningv1alpha1.DPUNode) (metav1.Time, bool) {
 	condition := meta.FindStatusCondition(node.Status.Conditions, string(provisioningv1alpha1.DPUNodeConditionRebootInProgress))
-	if condition == nil || condition.LastTransitionTime.IsZero() {
+	// Only a newer DPF that sets the external-wait condition carries a useful
+	// timestamp. The pinned DPF leaves this condition False/idle, which must
+	// not be mistaken for the request time.
+	if condition == nil ||
+		condition.Status != metav1.ConditionTrue ||
+		condition.Reason != ReasonWaitForExternalReboot ||
+		condition.LastTransitionTime.IsZero() {
 		return metav1.Time{}, false
 	}
 	return condition.LastTransitionTime, true

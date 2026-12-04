@@ -116,6 +116,47 @@ func TestIsLiveRequest(t *testing.T) {
 	}
 }
 
+func TestLiveSince(t *testing.T) {
+	live := testLiveNode("dpu-node-worker-1", "mt2536600emj", "2026-12-02T10:00:00Z")
+	if _, ok := liveSince(&live); !ok {
+		t.Fatal("liveSince() = false for the newer-DPF wait condition")
+	}
+
+	idle := live.DeepCopy()
+	idle.Status.Conditions[0].Status = metav1.ConditionFalse
+	if _, ok := liveSince(idle); ok {
+		t.Fatal("liveSince() used the idle DPUNode condition")
+	}
+
+	wrongReason := live.DeepCopy()
+	wrongReason.Status.Conditions[0].Reason = "DPUNodeRebootInProgress"
+	if _, ok := liveSince(wrongReason); ok {
+		t.Fatal("liveSince() used an unrelated condition reason")
+	}
+}
+
+func TestRebootedSince(t *testing.T) {
+	since := mustParse(t, "2026-12-02T10:00:00Z")
+	dpu := &provisioningv1alpha1.DPU{
+		Status: provisioningv1alpha1.DPUStatus{Conditions: []metav1.Condition{{
+			Type:               string(provisioningv1alpha1.DPUCondRebooted),
+			Status:             metav1.ConditionFalse,
+			Reason:             ReasonWaitingForManualPowerCycleOrReboot,
+			LastTransitionTime: metav1.NewTime(since),
+		}}},
+	}
+	got, ok := rebootedSince(dpu)
+	if !ok || !got.Equal(&metav1.Time{Time: since}) {
+		t.Fatalf("rebootedSince() = %v, %v; want %v", got, ok, since)
+	}
+
+	ready := dpu.DeepCopy()
+	ready.Status.Conditions[0].Reason = "Rebooted"
+	if _, ok := rebootedSince(ready); ok {
+		t.Fatal("rebootedSince() used a completed reboot condition")
+	}
+}
+
 func TestBuildRecord(t *testing.T) {
 	host1 := HostSource{
 		BMH:   SourceRef{Namespace: "clusters-tenant", Name: "nvd-srv-23", UID: "bmh-23"},
