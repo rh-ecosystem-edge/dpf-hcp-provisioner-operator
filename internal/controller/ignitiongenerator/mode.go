@@ -32,45 +32,14 @@ func isRedfishInstall(cfg *operatorv1alpha1.DPFOperatorConfig) bool {
 	return installInterface != nil && installInterface.InstallViaRedfish != nil
 }
 
-// dpuModeFromFlavor reads DPUFlavor.spec.dpuMode (26.4 GA path).
-func dpuModeFromFlavor(dpuFlavor *dpuprovisioningv1alpha1.DPUFlavor) (dpuprovisioningv1alpha1.DpuModeType, error) {
-	if dpuFlavor == nil {
-		return "", fmt.Errorf("DPUFlavor is nil")
-	}
-
-	mode := dpuFlavor.Spec.DpuMode
-
-	switch mode {
-	case dpuprovisioningv1alpha1.ZeroTrustMode:
-		return dpuprovisioningv1alpha1.ZeroTrustMode, nil
-	case dpuprovisioningv1alpha1.DpuMode:
-		return dpuprovisioningv1alpha1.DpuMode, nil
-	case dpuprovisioningv1alpha1.NicMode:
-		return "", fmt.Errorf("NIC mode is not supported")
-	case "":
-		return "", fmt.Errorf("DPU mode is empty: set DPFOperatorConfig.spec.deploymentMode or DPUFlavor.spec.dpuMode")
-	default:
-		return "", fmt.Errorf("invalid DPU mode: %s (expected one of: zero-trust, dpu)", mode)
-	}
-}
-
-// detectDPUMode resolves the effective DPU mode for ignition.
-// DPUFlavor.spec.dpuMode is checked first so a newer HCP operator works with older DPF (26.4 GA).
-// When flavor dpuMode is unset (26.8+), DPFOperatorConfig.spec.deploymentMode and legacy Redfish apply.
+// detectDPUMode resolves the effective DPU mode for ignition from
+// DPFOperatorConfig.spec.deploymentMode. The legacy Redfish install interface
+// implies zero-trust when deploymentMode is unset.
 func detectDPUMode(
 	cfg *operatorv1alpha1.DPFOperatorConfig,
-	flavor *dpuprovisioningv1alpha1.DPUFlavor,
 ) (dpuprovisioningv1alpha1.DpuModeType, error) {
 	if cfg == nil {
 		return "", fmt.Errorf("DPFOperatorConfig is nil")
-	}
-
-	if flavor != nil && flavor.Spec.DpuMode != "" {
-		mode, err := dpuModeFromFlavor(flavor)
-		if err != nil {
-			return "", fmt.Errorf("failed to detect DPU mode from flavor: %w", err)
-		}
-		return mode, nil
 	}
 
 	switch cfg.Spec.DeploymentMode {
@@ -82,7 +51,7 @@ func detectDPUMode(
 		if isRedfishInstall(cfg) {
 			return dpuprovisioningv1alpha1.ZeroTrustMode, nil
 		}
-		return "", fmt.Errorf("DPU mode is empty: set DPFOperatorConfig.spec.deploymentMode or DPUFlavor.spec.dpuMode")
+		return "", fmt.Errorf("DPU mode is empty: set DPFOperatorConfig.spec.deploymentMode")
 	default:
 		return "", fmt.Errorf("unsupported deploymentMode %q", cfg.Spec.DeploymentMode)
 	}
@@ -91,9 +60,8 @@ func detectDPUMode(
 // isZeroTrustMode reports whether ignition should use zero-trust resources for this cluster.
 func isZeroTrustMode(
 	cfg *operatorv1alpha1.DPFOperatorConfig,
-	flavor *dpuprovisioningv1alpha1.DPUFlavor,
 ) (zeroTrust bool, mode dpuprovisioningv1alpha1.DpuModeType, err error) {
-	mode, err = detectDPUMode(cfg, flavor)
+	mode, err = detectDPUMode(cfg)
 	if err != nil {
 		return false, "", err
 	}

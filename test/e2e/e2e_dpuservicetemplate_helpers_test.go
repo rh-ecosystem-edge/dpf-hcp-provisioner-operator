@@ -36,7 +36,7 @@ const (
 	stubOCPVersion   = "4.22.6"
 	stubReleaseImage = "quay.io/openshift-release-dev/ocp-release:4.22.6-multi"
 	stubOVNImage     = "quay.io/openshift-release-dev/ocp-v4.0-art-dev:ovn-kubernetes-4.22.6"
-	stubDPFVersion   = "v26.4.0"
+	stubDPFVersion   = "v26.11.0"
 )
 
 // enableManageDPUServiceTemplates patches the DPFHCPProvisionerConfig to

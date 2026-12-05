@@ -270,6 +270,10 @@ const (
 
 	// IgnitionConfigured indicates whether the ignition configuration has been successfully generated and deployed
 	IgnitionConfigured string = "IgnitionConfigured"
+
+	// DPFVersionSupported indicates whether the installed DPF version meets the
+	// operator's minimum supported version.
+	DPFVersionSupported string = "DPFVersionSupported"
 )
 
 // Condition reasons for DPFHCPProvisioner Ready status.
@@ -353,6 +357,17 @@ const (
 
 	// ReasonControlPlaneProgressing indicates the control plane is still rolling out the target version.
 	ReasonControlPlaneProgressing string = "ControlPlaneProgressing"
+)
+
+// Condition reasons for DPFHCPProvisioner DPFVersionSupported status.
+// These are used as the Reason field in the DPFVersionSupported condition.
+const (
+	// ReasonDPFVersionSupported indicates the installed DPF version meets the minimum.
+	ReasonDPFVersionSupported string = "Supported"
+
+	// ReasonUnsupportedDPFVersion indicates the installed DPF version is below the minimum.
+	// This triggers a Failed phase transition until DPF is upgraded.
+	ReasonUnsupportedDPFVersion string = "UnsupportedDPFVersion"
 )
 
 // DPFHCPProvisionerStatus defines the observed state of DPFHCPProvisioner

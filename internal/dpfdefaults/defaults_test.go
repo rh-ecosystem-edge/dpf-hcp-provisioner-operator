@@ -28,7 +28,7 @@ func TestDocaVersion(t *testing.T) {
 		want       string
 		wantErr    bool
 	}{
-		{name: "DPF 26.4 maps to DOCA 3.4", majorMinor: "26.4", want: "3.4"},
+		{name: "DPF 26.11 maps to DOCA 3.4", majorMinor: "26.11", want: "3.4"},
 		{name: "unknown DPF minor falls back to default row", majorMinor: "26.12", want: "3.4"},
 		{name: "empty version errors", majorMinor: "", wantErr: true},
 	}
@@ -52,7 +52,7 @@ func TestDocaVersion(t *testing.T) {
 }
 
 func TestTemplateValues(t *testing.T) {
-	known, err := TemplateValues(context.Background(), "26.4")
+	known, err := TemplateValues(context.Background(), "26.11")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -71,7 +71,7 @@ func TestTemplateValues(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if *fallback != *known {
-		t.Errorf("fallback = %+v, want 26.4 row %+v", *fallback, *known)
+		t.Errorf("fallback = %+v, want 26.11 row %+v", *fallback, *known)
 	}
 
 	if _, err := TemplateValues(context.Background(), ""); err == nil {
@@ -80,14 +80,14 @@ func TestTemplateValues(t *testing.T) {
 }
 
 func TestTemplateValuesCopy(t *testing.T) {
-	first, err := TemplateValues(context.Background(), "26.4")
+	first, err := TemplateValues(context.Background(), "26.11")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	first.OVN.ChartVersion = "mutated"
 	first.ImagePullSecret = "secret"
 
-	second, err := TemplateValues(context.Background(), "26.4")
+	second, err := TemplateValues(context.Background(), "26.11")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestTemplateValuesCopy(t *testing.T) {
 
 func TestSupportedDPFVersions(t *testing.T) {
 	got := SupportedDPFVersions()
-	want := []string{"26.4"}
+	want := []string{"26.11"}
 	if len(got) != len(want) {
 		t.Fatalf("SupportedDPFVersions() = %v, want %v", got, want)
 	}
