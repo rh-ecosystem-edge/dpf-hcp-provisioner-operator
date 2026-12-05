@@ -248,6 +248,10 @@ func (ig *IgnitionGenerator) generateIgnition(ctx context.Context, cr *provision
 	bootstrapKubeconfig := zeroTrust || dpfNewerThan26x4
 	dpuFlavorFlag := !dpfNewerThan26x4
 	skipNodeLabeling := dpfNewerThan26x4
+	// DPF 26.8 added registry cleanup independently of --skip-start-kubelet.
+	// OCP manages kubelet, so the agent must leave its live registration sockets intact.
+	// https://github.com/NVIDIA/doca-platform/commit/0eef9574dd91b471f76bf26f7baa1aa33f3d2517
+	skipCleanPluginRegistry := operatorcommon.DPFVersionGreaterThan(dpfVersion, "26.7")
 
 	// Build target ignition (HCP + DPF modifications)
 	log.V(1).Info("Building target ignition")
@@ -283,7 +287,7 @@ func (ig *IgnitionGenerator) generateIgnition(ctx context.Context, cr *provision
 		log.Info("Resolved bfb-registry URL for zero-trust mode", "url", bfbRegistryURL)
 	}
 
-	targetIgnition, err := ig.buildTargetIgnition(hcpIgnitionBytes, dpuFlavor, machineOSURL, mtu, zeroTrust, bootstrapKubeconfig, dpuFlavorFlag, skipNodeLabeling, bfbRegistryURL)
+	targetIgnition, err := ig.buildTargetIgnition(hcpIgnitionBytes, dpuFlavor, machineOSURL, mtu, zeroTrust, bootstrapKubeconfig, dpuFlavorFlag, skipNodeLabeling, skipCleanPluginRegistry, bfbRegistryURL)
 	if err != nil {
 		return fmt.Errorf("failed to build target ignition: %w", err)
 	}
@@ -666,7 +670,7 @@ func (ig *IgnitionGenerator) retrieveDPUFlavor(ctx context.Context, cr *provisio
 }
 
 // buildTargetIgnition builds the target ignition with HCP ignition + DPF modifications
-func (ig *IgnitionGenerator) buildTargetIgnition(hcpIgnitionBytes []byte, dpuFlavor *dpuprovisioningv1alpha1.DPUFlavor, machineOSURL string, mtu uint16, zeroTrust, bootstrapKubeconfig, dpuFlavorFlag, skipNodeLabeling bool, bfbRegistryURL string) (*igntypes.Config, error) {
+func (ig *IgnitionGenerator) buildTargetIgnition(hcpIgnitionBytes []byte, dpuFlavor *dpuprovisioningv1alpha1.DPUFlavor, machineOSURL string, mtu uint16, zeroTrust, bootstrapKubeconfig, dpuFlavorFlag, skipNodeLabeling, skipCleanPluginRegistry bool, bfbRegistryURL string) (*igntypes.Config, error) {
 	// Parse HCP ignition
 	targetIgnition := &igntypes.Config{}
 	if err := json.Unmarshal(hcpIgnitionBytes, targetIgnition); err != nil {
@@ -685,7 +689,7 @@ func (ig *IgnitionGenerator) buildTargetIgnition(hcpIgnitionBytes []byte, dpuFla
 	}
 
 	// Add templated dpu-agent.service unit (ZT mode adds --zero-trust-mode)
-	unitName, unitContents, err := target.RenderDPUAgentServiceUnit(zeroTrust, bootstrapKubeconfig, dpuFlavorFlag, skipNodeLabeling)
+	unitName, unitContents, err := target.RenderDPUAgentServiceUnit(zeroTrust, bootstrapKubeconfig, dpuFlavorFlag, skipNodeLabeling, skipCleanPluginRegistry)
 	if err != nil {
 		return nil, fmt.Errorf("failed to render dpu-agent.service: %w", err)
 	}
