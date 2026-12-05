@@ -113,13 +113,22 @@ Two annotations on the DPUNode express the binding:
   never writes it.
 - `host.dpu.hcp.io/bmh: <ns>/<bmh>` — **operator-owned host evidence**, written
   as soon as the serial resolves to exactly one BMH, even before an Agent
-  exists. It is kept as last-known evidence.
+  exists. It is **last-known evidence, not a binding**: the authoritative
+  attribution is always recomputed from the Agent, and the annotation is read
+  only when the live serial chain is missing (for example, when the BMH object
+  was deleted). It never grants a tenant on its own.
 
 Precedence: manual agent > operator BMH evidence (resolve the Agent by its
 `agent-install.openshift.io/bmh` label) > live serial → BMH → Agent. A manual
 vs discovered Agent mismatch is a conflict: the effective tenant is unknown,
 the row is unattributed, and both refs are surfaced. No tenant record is
 published for a conflict.
+
+The evidence annotation is not a selector. The notifier enumerates live
+DPUNodes and resolves each one from scratch; nothing filters DPUNodes with
+`-l host.dpu.hcp.io/bmh=...`. Phase 2 must act on the resolved BMH, Agent,
+Machine and Node references (revalidated by UID), not on a selection made from
+the evidence annotation.
 
 Mapping statuses are `Synced`, `NodeJoining`, `AgentUnbound`, `Invalid`,
 `AgentMissing`, `Ambiguous`, `Unmapped`, `Orphan`. `RebootRequired` is an
@@ -177,4 +186,6 @@ startup from the served APIs: `cluster.x-k8s.io/v1beta2` is preferred over
 `Machine.status.nodeRef.uid` is empty in this deployment. The record carries the
 Agent UID (`clusterUID` for the cluster). Phase 2 must revalidate the BMH, Agent
 and ManagedCluster UIDs and verify the Node through ACM before draining; a
-vanished cluster or host cancels the operation.
+vanished cluster or host cancels the operation. It must resolve the target from
+the live DPU/DPUNode and Agent/Machine chain, never from the
+`host.dpu.hcp.io/bmh` annotation alone.

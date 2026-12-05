@@ -20,7 +20,8 @@ that fallback.
 Tenant attribution is strict: it comes only from an Agent. DPUs with no Agent
 (or an Agent not bound to a cluster) appear in the **Unattributed** section with
 their BMH when it is known. The operator records
-`host.dpu.hcp.io/bmh: <ns>/<bmh>` on the DPUNode automatically; a user can set
+`host.dpu.hcp.io/bmh: <ns>/<bmh>` on the DPUNode automatically as last-known
+host evidence (the tenant is still recomputed from the Agent); a user can set
 `host.dpu.hcp.io/agent: <ns>/<agent>` to override the binding.
 
 The page appears under **Fleet management → Infrastructure → DPUs**.
