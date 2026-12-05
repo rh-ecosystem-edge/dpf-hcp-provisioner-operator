@@ -1,0 +1,30 @@
+plugin:
+  name: dpu-host-reboot-plugin
+  displayName: DPUs
+  image:
+    repository: quay.io/itsoiref/dpf-hcp-provisioner-operator
+    tag: console-plugin-7bf92ead
+    pullPolicy: IfNotPresent
+  replicas: 2
+  port: 9443
+  certificateSecretName: ""
+  resources:
+    requests:
+      cpu: 10m
+      memory: 50Mi
+    limits:
+      cpu: 100m
+      memory: 128Mi
+  patchConsoles:
+    enabled: true
+
+# The operator's live DPU-to-host API. The console proxies
+# /api/proxy/plugin/<plugin>/hosts/... to this Service with the user's token.
+# The operator chart names the Service "<release>-host-api"; set releaseName to
+# the operator's Helm release name, or serviceName to override the exact name.
+operator:
+  hostAPI:
+    releaseName: dpf-hcp-provisioner-operator
+    serviceName: ""
+    namespace: dpf-hcp-provisioner-system
+    port: 8082

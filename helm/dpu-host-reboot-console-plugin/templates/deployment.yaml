@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "dpu-host-reboot-console-plugin.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "dpu-host-reboot-console-plugin.labels" . | nindent 4 }}
+    app.openshift.io/runtime-namespace: {{ .Release.Namespace }}
+spec:
+  replicas: {{ .Values.plugin.replicas }}
+  selector:
+    matchLabels:
+      {{- include "dpu-host-reboot-console-plugin.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "dpu-host-reboot-console-plugin.labels" . | nindent 8 }}
+        app.kubernetes.io/component: console-plugin
+    spec:
+      serviceAccountName: {{ include "dpu-host-reboot-console-plugin.serviceAccountName" . }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: {{ include "dpu-host-reboot-console-plugin.name" . }}
+          image: "{{ .Values.plugin.image.repository }}:{{ .Values.plugin.image.tag }}"
+          imagePullPolicy: {{ .Values.plugin.image.pullPolicy }}
+          ports:
+            - containerPort: {{ .Values.plugin.port }}
+              protocol: TCP
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            {{- toYaml .Values.plugin.resources | nindent 12 }}
+          volumeMounts:
+            - name: cert
+              readOnly: true
+              mountPath: /var/cert
+            - name: nginx-conf
+              readOnly: true
+              mountPath: /etc/nginx/nginx.conf
+              subPath: nginx.conf
+      volumes:
+        - name: cert
+          secret:
+            secretName: {{ include "dpu-host-reboot-console-plugin.certificateSecret" . }}
+            defaultMode: 420
+        - name: nginx-conf
+          configMap:
+            name: {{ include "dpu-host-reboot-console-plugin.name" . }}
+            defaultMode: 420
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 25%
+      maxSurge: 25%

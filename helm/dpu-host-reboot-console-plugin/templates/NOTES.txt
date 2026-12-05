@@ -1,0 +1,23 @@
+DPU host reboot console plugin installed.
+
+The plugin proxies /api/proxy/plugin/{{ include "dpu-host-reboot-console-plugin.name" . }}/hosts/...
+to the operator's live host API:
+
+  Service:   {{ include "dpu-host-reboot-console-plugin.hostAPIServiceName" . }}
+  Namespace: {{ .Values.operator.hostAPI.namespace }}
+  Port:      {{ .Values.operator.hostAPI.port }}
+
+If the operator was installed under a different Helm release name, set
+operator.hostAPI.releaseName (or operator.hostAPI.serviceName) to match it.
+If the operator chart used fullnameOverride, the Service name is
+"<fullnameOverride>-host-api": set operator.hostAPI.serviceName explicitly.
+The namespace must be the namespace the operator chart was installed into.
+
+  helm upgrade {{ .Release.Name }} <chart-reference> \
+    --namespace {{ .Release.Namespace }} \
+    --set operator.hostAPI.serviceName=<operator-release>-host-api \
+    --set operator.hostAPI.namespace=<operator-namespace>
+
+The operator must be installed with hostAPI.enabled=true for the page to show
+live mappings. Without it, the page falls back to the host.dpu.hcp.io/reboot-required
+annotation and the plugin proxy will return an error.
