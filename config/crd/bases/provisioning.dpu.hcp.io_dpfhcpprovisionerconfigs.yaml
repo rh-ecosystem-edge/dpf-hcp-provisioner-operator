@@ -73,6 +73,16 @@ spec:
                   DPUServiceTemplates that require pull credentials (DTS, HBN).
                   When empty, no imagePullSecrets section is added to the templates.
                 type: string
+              hostRebootEnabled:
+                default: true
+                description: |-
+                  HostRebootEnabled enables the host-reboot feature: BMC serial discovery,
+                  the external reboot notifier and the live host API. Disabling it stops
+                  new scans and record updates and makes the API return 503; it does not
+                  remove annotations or records already written. A pointer keeps an
+                  explicit false distinct from an unset field (which defaults to true),
+                  so a typed client cannot re-enable the feature by omitting it.
+                type: boolean
               manageDPUServiceTemplates:
                 default: false
                 description: |-

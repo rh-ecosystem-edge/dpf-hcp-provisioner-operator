@@ -39,6 +39,7 @@ type OperatorConfig struct {
 	DPUServicesImagePullSecret string
 	OVSHugepagesSize           string
 	OVSHugepagesAmount         int32
+	HostRebootEnabled          bool
 }
 
 // LoadOperatorConfigFromCR fetches the DPFHCPProvisionerConfig singleton CR.
@@ -63,6 +64,8 @@ func LoadOperatorConfigFromCR(ctx context.Context, c client.Client) (*OperatorCo
 		DPUServicesImagePullSecret: configCR.Spec.DPUServicesImagePullSecret,
 		OVSHugepagesSize:           configCR.Spec.OVSHugepagesSize,
 		OVSHugepagesAmount:         configCR.Spec.OVSHugepagesAmount,
+		// Unset means enabled; only an explicit false disables the feature.
+		HostRebootEnabled: configCR.Spec.HostRebootEnabled == nil || *configCR.Spec.HostRebootEnabled,
 	}
 
 	logger.V(1).Info("Operator config loaded from CR",
@@ -71,8 +74,19 @@ func LoadOperatorConfigFromCR(ctx context.Context, c client.Client) (*OperatorCo
 		"manageDPUServiceTemplates", cfg.ManageDPUServiceTemplates,
 		"dpuServicesImagePullSecret", cfg.DPUServicesImagePullSecret,
 		"ovsHugepagesSize", cfg.OVSHugepagesSize,
-		"ovsHugepagesAmount", cfg.OVSHugepagesAmount)
+		"ovsHugepagesAmount", cfg.OVSHugepagesAmount,
+		"hostRebootEnabled", cfg.HostRebootEnabled)
 	return cfg, nil
+}
+
+// HostRebootEnabled reports whether the host-reboot feature is enabled. A
+// missing config CR leaves it enabled: only an explicit false disables it.
+func HostRebootEnabled(ctx context.Context, c client.Client) (bool, error) {
+	cfg, err := LoadOperatorConfigFromCR(ctx, c)
+	if err != nil {
+		return false, err
+	}
+	return cfg == nil || cfg.HostRebootEnabled, nil
 }
 
 // GetSingletonDPFOperatorConfig returns the single DPFOperatorConfig in the cluster.

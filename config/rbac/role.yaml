@@ -91,6 +91,15 @@ rules:
   verbs:
   - get
 - apiGroups:
+  - metal3.io
+  resources:
+  - baremetalhosts
+  verbs:
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
   - metallb.io
   resources:
   - ipaddresspools
@@ -159,6 +168,7 @@ rules:
 - apiGroups:
   - provisioning.dpu.nvidia.com
   resources:
+  - dpudevices
   - dpuflavors
   - dpus
   verbs:
