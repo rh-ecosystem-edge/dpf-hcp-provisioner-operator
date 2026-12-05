@@ -1,0 +1,16 @@
+{{- if .Values.plugin.patchConsoles.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "dpu-host-reboot-console-plugin.patcherName" . }}
+  labels:
+    {{- include "dpu-host-reboot-console-plugin.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "dpu-host-reboot-console-plugin.patcherName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "dpu-host-reboot-console-plugin.patcherServiceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
