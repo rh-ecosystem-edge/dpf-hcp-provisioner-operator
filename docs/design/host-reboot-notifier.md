@@ -70,8 +70,11 @@ or recorded an operation in the last 15 minutes, the resolver retries every 10
 seconds for two minutes with a stable `NotReady` reason and a
 `BMCSerialNotReady` event, then gives up to the resync. The window is time-based
 per BMH, not attempt-counted, so a spurious reconcile cannot consume it; a
-reason change (for example inspection completing and reporting a BlueField)
-starts a fresh window, and a successful match clears the state. A host whose NIC
+reason change (for example inspection completing and reporting a BlueField) or
+a BMH spec change (for example a new BMC address or credentials name) starts a
+fresh window, and a successful match clears the state. An in-place change to the
+credentials Secret data does not bump the BMH generation, so it is picked up at
+the next resync rather than restarting the fast window. A host whose NIC
 inventory is populated with no DPU settles immediately. Last good serials are
 never cleared on the NotReady path. The controller ignores its own annotation
 patches (the two `host.dpu.hcp.io/dpu-serials*` keys) in the BMH update

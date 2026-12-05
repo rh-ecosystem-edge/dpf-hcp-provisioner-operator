@@ -53,13 +53,14 @@ function hostKey(
 }
 
 // Identifies the row when it has no BMH or worker Node. Two DPUNodes without a
-// DPU must not collapse into one host count.
+// DPU must not collapse into one host count, and a DPU must not collide with a
+// same-named DPUNode of a different kind.
 function rowFallbackID(row: HostMapEntry): string {
   if (row.dpu) {
-    return `${row.dpu.namespace}/${row.dpu.name}`;
+    return `dpu:${row.dpu.namespace}/${row.dpu.name}`;
   }
   if (row.dpuNode) {
-    return `${row.dpuNode.namespace}/${row.dpuNode.name}`;
+    return `dpuNode:${row.dpuNode.namespace}/${row.dpuNode.name}`;
   }
   return '';
 }

@@ -362,18 +362,27 @@ func (r *Reconciler) resolveLink(ctx context.Context, node *provisioningv1alpha1
 		refString(manualBMHRef) == refKey(objectRef(discovered.bmh))
 	useEvidence := hasBMHRef && (evidenceMatchesDiscovery ||
 		(discovered.bmh == nil && discovered.status != StatusAmbiguous))
-	if useEvidence && !evidenceMatchesDiscovery {
-		// A live BMH under the remembered name may be a different object: the
-		// host was deleted and recreated (and its serials possibly reassigned).
-		// The recorded UID tells the two apart; without one, trust last-known.
+	// Read the evidenced BMH once and use that same object for both the UID
+	// check and resolution. Two reads could validate the original and then
+	// resolve a same-name replacement.
+	var evidenceBMH *bmov1alpha1.BareMetalHost
+	if useEvidence {
 		var live bmov1alpha1.BareMetalHost
 		err := r.Get(ctx, types.NamespacedName{Namespace: manualBMHRef.Namespace, Name: manualBMHRef.Name}, &live)
 		switch {
 		case err == nil:
-			if recorded := node.Annotations[BMHUIDAnnotation]; recorded != "" && recorded != string(live.UID) {
-				useEvidence = false
+			evidenceBMH = &live
+			if !evidenceMatchesDiscovery {
+				// A live BMH under the remembered name may be a different
+				// object: the host was deleted and recreated (and its serials
+				// possibly reassigned). Without a recorded UID, trust last-known.
+				if recorded := node.Annotations[BMHUIDAnnotation]; recorded != "" && recorded != string(live.UID) {
+					useEvidence = false
+					evidenceBMH = nil
+				}
 			}
 		case apierrors.IsNotFound(err):
+			// Last-known evidence for a deleted BMH: resolve its Agent by label.
 		default:
 			return hostLink{}, err
 		}
@@ -385,7 +394,7 @@ func (r *Reconciler) resolveLink(ctx context.Context, node *provisioningv1alpha1
 			return hostLink{}, err
 		}
 	case useEvidence:
-		if err := r.applyHostEvidence(ctx, &link, discovered, manualBMHRef, cache); err != nil {
+		if err := r.applyHostEvidence(ctx, &link, discovered, manualBMHRef, evidenceBMH, cache); err != nil {
 			return hostLink{}, err
 		}
 	default:
@@ -455,19 +464,12 @@ func (r *Reconciler) applyManualAgent(ctx context.Context, link *hostLink, disco
 }
 
 // applyHostEvidence resolves the operator-owned BMH evidence through the Agent
-// that carries the BMH label.
-func (r *Reconciler) applyHostEvidence(ctx context.Context, link *hostLink, discovered hostLookup, ref SourceRef, cache *resolveCache) error {
+// that carries the BMH label. bmhObj is the exact object validated by the
+// caller (nil when the BMH no longer exists).
+func (r *Reconciler) applyHostEvidence(ctx context.Context, link *hostLink, discovered hostLookup, ref SourceRef, bmhObj *bmov1alpha1.BareMetalHost, cache *resolveCache) error {
 	link.status, link.reason = "", ""
-	var bmhObj *bmov1alpha1.BareMetalHost
-	obj := &bmov1alpha1.BareMetalHost{}
-	err := r.Get(ctx, types.NamespacedName{Namespace: ref.Namespace, Name: ref.Name}, obj)
-	if err != nil {
-		if !apierrors.IsNotFound(err) {
-			return err
-		}
-	} else {
-		bmhObj = obj
-		link.bmh = obj
+	if bmhObj != nil {
+		link.bmh = bmhObj
 	}
 	link.host = ref.Name
 	agent, status, reason, err := r.agentForBMHRef(ctx, ref, bmhObj, cache)

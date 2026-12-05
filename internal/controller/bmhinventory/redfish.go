@@ -338,17 +338,35 @@ func resolveInventoryURL(base, ref string) (string, error) {
 		return parsed.String(), nil
 	}
 	resolved := baseURL.ResolveReference(parsed)
-	if strings.HasPrefix(parsed.Path, "/") && baseURL.Path != "" && baseURL.Path != "/" {
-		// A Redfish reference is rooted at the service root. The configured base
-		// can be a gateway prefix (https://gw/bmc-a), which must be kept.
-		resolved.Path = strings.TrimRight(baseURL.Path, "/") + parsed.Path
-		resolved.RawPath = ""
+	// A Redfish reference is rooted at the service root. The configured base can
+	// be a gateway prefix (https://gw/bmc-a), which must be kept exactly once:
+	// some gateways already rewrite @odata.id with the prefix.
+	path := joinBasePath(baseURL.Path, resolved.Path)
+	rawPath := joinBasePath(baseURL.EscapedPath(), resolved.EscapedPath())
+	resolved.Path = path
+	resolved.RawPath = ""
+	if rawPath != path {
+		// Keep an escaped member id (for example %2F) escaped.
+		resolved.RawPath = rawPath
 	}
 	if resolved.Scheme != httpsScheme || !sameOriginHost(resolved.Host, baseURL.Host) || resolved.User != nil {
 		return "", fmt.Errorf("%w: %w: refusing inventory link to %s",
 			ErrBMCUnsupported, ErrBMCOffOrigin, resolved.Host)
 	}
 	return resolved.String(), nil
+}
+
+// joinBasePath puts a reference under the configured base path prefix unless it
+// already carries it.
+func joinBasePath(basePath, refPath string) string {
+	basePath = strings.TrimRight(basePath, "/")
+	if basePath == "" {
+		return refPath
+	}
+	if refPath == basePath || strings.HasPrefix(refPath, basePath+"/") {
+		return refPath
+	}
+	return basePath + "/" + strings.TrimLeft(refPath, "/")
 }
 
 // sameOriginHost compares two URL hosts case-insensitively but only when both
