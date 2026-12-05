@@ -212,8 +212,15 @@ func (r *Reconciler) resolve(ctx context.Context, node *provisioningv1alpha1.DPU
 
 	if len(links) == 0 {
 		if invalid {
-			ref := nodeSourceRef(node)
-			return resolution{invalid: &ref}, nil
+			// An invalid mapping with no resolved tenant cannot be attributed to
+			// any cluster. Publishing it on every ManagedCluster would leak host
+			// identity across tenants; the host API surfaces it as unattributed
+			// for callers with the global LIST permission.
+			if lastReason == "" {
+				lastReason = "the mapping is invalid and has no tenant"
+			}
+			r.event(node, EventHostMappingInvalid, lastReason)
+			return resolution{}, nil
 		}
 		if lastReason != "" {
 			eventReason := EventHostNotBound

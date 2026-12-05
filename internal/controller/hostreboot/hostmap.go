@@ -137,7 +137,60 @@ func (r *Reconciler) resolveEntries(ctx context.Context) ([]HostMapEntry, error)
 		}
 		entries = append(entries, entry)
 	}
+	markConflictingMemberEntries(entries)
 	return entries, nil
+}
+
+// markConflictingMemberEntries makes the live API agree with the notifier: when
+// two resolvable DPUs on one DPUNode point at different hosts or Agents, none
+// of them is published under a tenant. Unresolved members do not participate.
+func markConflictingMemberEntries(entries []HostMapEntry) {
+	groups := make(map[string][]int, len(entries))
+	for i := range entries {
+		entry := &entries[i]
+		if entry.DPUNode == nil || entry.Cluster == "" || entry.Serial == "" {
+			continue
+		}
+		key := refKey(*entry.DPUNode)
+		groups[key] = append(groups[key], i)
+	}
+	for _, indexes := range groups {
+		if len(indexes) < 2 {
+			continue
+		}
+		identity := entryIdentity(entries[indexes[0]])
+		conflict := false
+		for _, index := range indexes[1:] {
+			if entryIdentity(entries[index]) != identity {
+				conflict = true
+				break
+			}
+		}
+		if !conflict {
+			continue
+		}
+		for _, index := range indexes {
+			entry := &entries[index]
+			entry.Cluster = ""
+			setMappingStatus(entry, StatusAmbiguous, "the DPUs on this node resolve to different hosts or Agents")
+			entry.Status = entry.MappingStatus
+			if entry.RebootRequired {
+				entry.Status = StatusRebootRequired
+			}
+		}
+	}
+}
+
+func entryIdentity(entry HostMapEntry) string {
+	host := entry.Host
+	if entry.BMH != nil {
+		host = refKey(*entry.BMH)
+	}
+	agent := ""
+	if entry.Agent != nil {
+		agent = refKey(*entry.Agent)
+	}
+	return entry.Cluster + "|" + host + "|" + agent
 }
 
 // hostLink is the effective mapping for one DPU: the objects that were
@@ -309,6 +362,22 @@ func (r *Reconciler) resolveLink(ctx context.Context, node *provisioningv1alpha1
 		refString(manualBMHRef) == refKey(objectRef(discovered.bmh))
 	useEvidence := hasBMHRef && (evidenceMatchesDiscovery ||
 		(discovered.bmh == nil && discovered.status != StatusAmbiguous))
+	if useEvidence && !evidenceMatchesDiscovery {
+		// A live BMH under the remembered name may be a different object: the
+		// host was deleted and recreated (and its serials possibly reassigned).
+		// The recorded UID tells the two apart; without one, trust last-known.
+		var live bmov1alpha1.BareMetalHost
+		err := r.Get(ctx, types.NamespacedName{Namespace: manualBMHRef.Namespace, Name: manualBMHRef.Name}, &live)
+		switch {
+		case err == nil:
+			if recorded := node.Annotations[BMHUIDAnnotation]; recorded != "" && recorded != string(live.UID) {
+				useEvidence = false
+			}
+		case apierrors.IsNotFound(err):
+		default:
+			return hostLink{}, err
+		}
+	}
 
 	switch {
 	case hasAgentRef:

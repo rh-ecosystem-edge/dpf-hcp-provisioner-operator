@@ -198,7 +198,7 @@ func collectRoot(ctx context.Context, httpClient *http.Client, base, rootPath st
 			if err != nil {
 				return err
 			}
-			if err := collectDevices(ctx, httpClient, devicesURL, creds, serials); isFatalInventoryError(err) {
+			if err := collectDevices(ctx, httpClient, base, devicesURL, creds, serials); isFatalInventoryError(err) {
 				return err
 			}
 		}
@@ -207,7 +207,7 @@ func collectRoot(ctx context.Context, httpClient *http.Client, base, rootPath st
 			if err != nil {
 				return err
 			}
-			if err := collectDevices(ctx, httpClient, adaptersURL, creds, serials); isFatalInventoryError(err) {
+			if err := collectDevices(ctx, httpClient, base, adaptersURL, creds, serials); isFatalInventoryError(err) {
 				return err
 			}
 		}
@@ -231,7 +231,7 @@ func collectRawDevices(ctx context.Context, httpClient *http.Client, base string
 		if err != nil {
 			return err
 		}
-		return collectDevices(ctx, httpClient, collectionURL, creds, serials)
+		return collectDevices(ctx, httpClient, base, collectionURL, creds, serials)
 	}
 
 	var devices []device
@@ -265,13 +265,13 @@ func isFatalInventoryError(err error) bool {
 	return errors.Is(err, ErrBMCUnavailable) || errors.Is(err, ErrBMCOffOrigin)
 }
 
-func collectDevices(ctx context.Context, httpClient *http.Client, collectionURL string, creds Credentials, serials map[string]struct{}) error {
+func collectDevices(ctx context.Context, httpClient *http.Client, base, collectionURL string, creds Credentials, serials map[string]struct{}) error {
 	var devices collection
 	if err := getJSON(ctx, httpClient, collectionURL, creds, &devices); err != nil {
 		return err
 	}
 	for _, member := range devices.Members {
-		if err := collectDevice(ctx, httpClient, baseFromURL(collectionURL), member.ODataID, creds, serials); isFatalInventoryError(err) {
+		if err := collectDevice(ctx, httpClient, base, member.ODataID, creds, serials); isFatalInventoryError(err) {
 			return err
 		}
 	}
@@ -328,18 +328,49 @@ func resolveInventoryURL(base, ref string) (string, error) {
 			return "", fmt.Errorf("%w: %w: refusing inventory link with embedded credentials",
 				ErrBMCUnsupported, ErrBMCOffOrigin)
 		}
-		if !strings.EqualFold(parsed.Host, baseURL.Host) {
+		// Compare ASCII hosts only. The HTTP transport applies IDNA to
+		// non-ASCII names, and Unicode case folding (strings.EqualFold) can
+		// equate names that IDNA turns into different ASCII destinations.
+		if !sameOriginHost(parsed.Host, baseURL.Host) {
 			return "", fmt.Errorf("%w: %w: refusing inventory link to %s",
 				ErrBMCUnsupported, ErrBMCOffOrigin, parsed.Host)
 		}
 		return parsed.String(), nil
 	}
 	resolved := baseURL.ResolveReference(parsed)
-	if resolved.Scheme != httpsScheme || !strings.EqualFold(resolved.Host, baseURL.Host) || resolved.User != nil {
+	if strings.HasPrefix(parsed.Path, "/") && baseURL.Path != "" && baseURL.Path != "/" {
+		// A Redfish reference is rooted at the service root. The configured base
+		// can be a gateway prefix (https://gw/bmc-a), which must be kept.
+		resolved.Path = strings.TrimRight(baseURL.Path, "/") + parsed.Path
+		resolved.RawPath = ""
+	}
+	if resolved.Scheme != httpsScheme || !sameOriginHost(resolved.Host, baseURL.Host) || resolved.User != nil {
 		return "", fmt.Errorf("%w: %w: refusing inventory link to %s",
 			ErrBMCUnsupported, ErrBMCOffOrigin, resolved.Host)
 	}
 	return resolved.String(), nil
+}
+
+// sameOriginHost compares two URL hosts case-insensitively but only when both
+// are ASCII. Non-ASCII names are rejected: the HTTP transport maps them through
+// IDNA, so a Unicode-fold comparison could pick a different destination.
+func sameOriginHost(left, right string) bool {
+	if left == "" || right == "" {
+		return false
+	}
+	if !isASCII(left) || !isASCII(right) {
+		return false
+	}
+	return strings.EqualFold(left, right)
+}
+
+func isASCII(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if value[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 func isNVIDIAMellanox(manufacturer string) bool {
@@ -380,7 +411,11 @@ func getJSON(ctx context.Context, httpClient *http.Client, rawURL string, creds 
 		switch {
 		case response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden:
 			return fmt.Errorf("%w: %s", ErrBMCAuth, response.Status)
-		case response.StatusCode >= http.StatusInternalServerError:
+		case response.StatusCode >= http.StatusInternalServerError ||
+			response.StatusCode == http.StatusRequestTimeout ||
+			response.StatusCode == http.StatusTooManyRequests:
+			// A throttled or timed-out member makes the inventory incomplete;
+			// retry instead of treating the missing serial as authoritative.
 			return fmt.Errorf("%w: %s", ErrBMCUnavailable, response.Status)
 		case response.StatusCode == http.StatusBadRequest ||
 			response.StatusCode == http.StatusMethodNotAllowed ||
@@ -411,16 +446,6 @@ func classifyTransportError(err error) error {
 		return fmt.Errorf("%w: %v", ErrBMCUnsupported, err)
 	}
 	return fmt.Errorf("%w: %v", ErrBMCUnavailable, err)
-}
-
-func baseFromURL(rawURL string) string {
-	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		return ""
-	}
-	parsed.Path = ""
-	parsed.RawQuery = ""
-	return strings.TrimRight(parsed.String(), "/")
 }
 
 // NormalizeBMCURL converts the BMH BMC address into an HTTPS base URL. BMC

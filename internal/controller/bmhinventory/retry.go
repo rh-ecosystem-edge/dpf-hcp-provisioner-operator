@@ -120,15 +120,17 @@ func isDPUModel(model string) bool {
 // time-based: repeated reconciles inside it (for example the 10 s requeue) do
 // not shorten it.
 type notReadyState struct {
-	since  time.Time
-	reason string
-	gaveUp bool
+	since      time.Time
+	reason     string
+	generation int64
+	gaveUp     bool
 }
 
 // noteNotReady records a NotReady observation for a BMH and reports how long it
 // has been not ready, whether the window is exhausted, and whether this is the
-// first observation for the current reason. A reason change (for example
-// inspection completing and reporting a BlueField) starts a fresh window.
+// first observation for the current episode. A reason change (for example
+// inspection completing and reporting a BlueField) or a spec change (a new BMC
+// address or credentials) starts a fresh window.
 func (r *Resolver) noteNotReady(bmh *bmov1alpha1.BareMetalHost, reason string) (elapsed time.Duration, gaveUp, first bool) {
 	r.notReadyMu.Lock()
 	defer r.notReadyMu.Unlock()
@@ -137,8 +139,8 @@ func (r *Resolver) noteNotReady(bmh *bmov1alpha1.BareMetalHost, reason string) (
 	}
 	now := r.now()
 	state, ok := r.notReadyStates[bmh.UID]
-	if !ok || state.reason != reason {
-		state = &notReadyState{since: now, reason: reason}
+	if !ok || state.reason != reason || state.generation != bmh.Generation {
+		state = &notReadyState{since: now, reason: reason, generation: bmh.Generation}
 		r.notReadyStates[bmh.UID] = state
 		first = true
 	}

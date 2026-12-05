@@ -220,6 +220,48 @@ func TestResolveEntriesKeepsALiveDPUNodeWithoutADPU(t *testing.T) {
 	}
 }
 
+func TestMarkConflictingMemberEntries(t *testing.T) {
+	ref := func(namespace, name string) *SourceRef {
+		return &SourceRef{Namespace: namespace, Name: name}
+	}
+	nodeA := ref("dpf-operator-system", "node-a")
+	nodeB := ref("dpf-operator-system", "node-b")
+	entries := []HostMapEntry{
+		{
+			DPUNode: nodeA, Serial: "s1", Cluster: "tenant",
+			BMH: ref("clusters-tenant", "bmh-1"), Agent: ref("clusters-tenant", "agent-1"),
+			MappingStatus: StatusSynced, Status: StatusSynced,
+		},
+		{
+			DPUNode: nodeA, Serial: "s2", Cluster: "other",
+			BMH: ref("clusters-other", "bmh-2"), Agent: ref("clusters-other", "agent-2"),
+			MappingStatus: StatusSynced, Status: StatusSynced, RebootRequired: true,
+		},
+		{
+			DPUNode: nodeB, Serial: "s3", Cluster: "tenant",
+			BMH: ref("clusters-tenant", "bmh-3"), Agent: ref("clusters-tenant", "agent-3"),
+			MappingStatus: StatusSynced, Status: StatusSynced,
+		},
+	}
+
+	markConflictingMemberEntries(entries)
+
+	for i := 0; i < 2; i++ {
+		if entries[i].Cluster != "" {
+			t.Fatalf("entry %d kept cluster %q, want no tenant", i, entries[i].Cluster)
+		}
+		if entries[i].MappingStatus != StatusAmbiguous {
+			t.Fatalf("entry %d mappingStatus = %q, want Ambiguous", i, entries[i].MappingStatus)
+		}
+	}
+	if entries[1].Status != StatusRebootRequired {
+		t.Fatalf("legacy status = %q, want the RebootRequired projection kept", entries[1].Status)
+	}
+	if entries[2].Cluster != "tenant" || entries[2].MappingStatus != StatusSynced {
+		t.Fatalf("single-member node changed: %#v", entries[2])
+	}
+}
+
 func TestResolveEntriesDoesNotDuplicateALiveNodeWithADPU(t *testing.T) {
 	fixture := defaultFixture()
 	fixture.live = true

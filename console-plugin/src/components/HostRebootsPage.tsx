@@ -52,6 +52,18 @@ function hostKey(
   return `${cluster}|node:${node ?? ''}|${fallback}`;
 }
 
+// Identifies the row when it has no BMH or worker Node. Two DPUNodes without a
+// DPU must not collapse into one host count.
+function rowFallbackID(row: HostMapEntry): string {
+  if (row.dpu) {
+    return `${row.dpu.namespace}/${row.dpu.name}`;
+  }
+  if (row.dpuNode) {
+    return `${row.dpuNode.namespace}/${row.dpuNode.name}`;
+  }
+  return '';
+}
+
 export const HostRebootsPage = () => {
   const {
     rows,
@@ -95,14 +107,14 @@ export const HostRebootsPage = () => {
     for (const row of mapRows) {
       if (isRebootRequired(row)) {
         keys.set(
-          hostKey(row.cluster, row.bmh, row.node, row.dpu?.name ?? ''),
+          hostKey(row.cluster, row.bmh, row.node, rowFallbackID(row)),
           row.cluster,
         );
       }
     }
     for (const row of unattributedRows) {
       if (isRebootRequired(row)) {
-        keys.set(hostKey('', row.bmh, row.node, row.dpu?.name ?? ''), '');
+        keys.set(hostKey('', row.bmh, row.node, rowFallbackID(row)), '');
       }
     }
     for (const row of rows) {

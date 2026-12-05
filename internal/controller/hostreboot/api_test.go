@@ -2,6 +2,7 @@ package hostreboot
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -204,7 +205,7 @@ func TestCallerConfigDropsPrivilegedAuth(t *testing.T) {
 func TestUserClientSendsOnlyTheCallerToken(t *testing.T) {
 	var authHeader string
 	var peerCertificates int
-	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	api := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		authHeader = r.Header.Get("Authorization")
 		if r.TLS != nil {
 			peerCertificates = len(r.TLS.PeerCertificates)
@@ -223,6 +224,9 @@ func TestUserClientSendsOnlyTheCallerToken(t *testing.T) {
 			_, _ = w.Write([]byte(`{"apiVersion":"cluster.open-cluster-management.io/v1","kind":"ManagedClusterList","items":[{"metadata":{"name":"tenant"}}]}`))
 		}
 	}))
+	// Ask for a client certificate so "none presented" is actually tested.
+	api.TLS = &tls.Config{ClientAuth: tls.RequestClientCert}
+	api.StartTLS()
 	defer api.Close()
 
 	reconciler, _, _ := newReconciler(t)

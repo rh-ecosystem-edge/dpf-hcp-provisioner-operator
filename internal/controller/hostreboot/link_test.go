@@ -15,7 +15,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-const testDPUNodeNamespace = "dpf-operator-system"
+const (
+	testDPUNodeNamespace = "dpf-operator-system"
+	unmappedTestSerial   = "OTHER"
+)
 
 func setNodeAnnotation(t *testing.T, c client.Client, key, value string) {
 	t.Helper()
@@ -127,7 +130,7 @@ func TestResolveLinkManualAgentContradictoryBMC(t *testing.T) {
 func TestResolveLinkManualBMHAlias(t *testing.T) {
 	fixture := defaultFixture()
 	fixture.live = false
-	fixture.bmhSerial = "OTHER" // discovery cannot map the serial
+	fixture.bmhSerial = unmappedTestSerial // discovery cannot map the serial
 	r, c, _ := newReconciler(t, fixtureObjects(fixture)...)
 	setNodeAnnotation(t, c, BMHAnnotation, "clusters-tenant/nvd-srv-23")
 
@@ -206,6 +209,80 @@ func TestLinkWriterRecordsTheDiscoveredBMH(t *testing.T) {
 	}
 	if got := node.Annotations[BMHAnnotation]; got != "clusters-tenant/nvd-srv-23" {
 		t.Fatalf("annotation = %q, want clusters-tenant/nvd-srv-23", got)
+	}
+	if got := node.Annotations[BMHUIDAnnotation]; got != "bmh-uid" {
+		t.Fatalf("uid annotation = %q, want bmh-uid", got)
+	}
+}
+
+func TestResolveLinkRejectsEvidenceForARecreatedBMH(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.live = false
+	fixture.bmhSerial = unmappedTestSerial // the serial chain no longer finds the BMH
+	r, c, _ := newReconciler(t, fixtureObjects(fixture)...)
+	setNodeAnnotation(t, c, BMHAnnotation, "clusters-tenant/nvd-srv-23")
+	setNodeAnnotation(t, c, BMHUIDAnnotation, "old-bmh-uid")
+
+	entries, err := r.resolveEntries(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := entries[0]
+	if entry.Status != StatusUnmapped || entry.Cluster != "" {
+		t.Fatalf("entry = %#v, want Unmapped and no tenant; the evidence UID no longer matches", entry)
+	}
+}
+
+func TestResolveLinkAcceptsEvidenceWithMatchingUID(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.live = false
+	fixture.bmhSerial = unmappedTestSerial
+	r, c, _ := newReconciler(t, fixtureObjects(fixture)...)
+	setNodeAnnotation(t, c, BMHAnnotation, "clusters-tenant/nvd-srv-23")
+	setNodeAnnotation(t, c, BMHUIDAnnotation, "bmh-uid")
+
+	entries, err := r.resolveEntries(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := entries[0]
+	if entry.Status != StatusSynced || entry.Cluster != testClusterName {
+		t.Fatalf("entry = %#v, want the last-known host attributed through matching evidence", entry)
+	}
+}
+
+func TestResolveLinkAcceptsEvidenceWithoutAUID(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.live = false
+	fixture.bmhSerial = unmappedTestSerial
+	r, c, _ := newReconciler(t, fixtureObjects(fixture)...)
+	// Evidence written before the UID annotation existed is still trusted.
+	setNodeAnnotation(t, c, BMHAnnotation, "clusters-tenant/nvd-srv-23")
+
+	entries, err := r.resolveEntries(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry := entries[0]; entry.Status != StatusSynced || entry.Cluster != testClusterName {
+		t.Fatalf("entry = %#v, want legacy evidence trusted", entry)
+	}
+}
+
+func TestClaimsAnySerial(t *testing.T) {
+	bmh := &bmov1alpha1.BareMetalHost{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+		hostmapping.BMHSerialsAnnotation: "MT1, mt2",
+	}}}
+	if !claimsAnySerial(bmh, []string{"MT2"}) {
+		t.Fatal("a claimed serial was not recognised")
+	}
+	if claimsAnySerial(bmh, []string{"MT3"}) {
+		t.Fatal("an unclaimed serial was not rejected")
+	}
+	if claimsAnySerial(&bmov1alpha1.BareMetalHost{}, []string{"MT1"}) {
+		t.Fatal("an unannotated host no longer claims the serial and must be refreshed")
+	}
+	if !claimsAnySerial(bmh, nil) {
+		t.Fatal("with no serials to compare, the existing evidence must be kept")
 	}
 }
 

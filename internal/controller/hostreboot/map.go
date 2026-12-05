@@ -14,6 +14,12 @@ const (
 	// resolves to exactly one BMH and is kept as last-known evidence.
 	BMHAnnotation = "host.dpu.hcp.io/bmh"
 
+	// BMHUIDAnnotation records the UID of the evidenced BareMetalHost. A BMH
+	// deleted and recreated under the same name gets a new UID, so stale
+	// evidence can be detected instead of attributing the node to the host's
+	// next tenant. Operator-owned, like BMHAnnotation.
+	BMHUIDAnnotation = "host.dpu.hcp.io/bmh-uid"
+
 	StatusSynced         = "Synced"
 	StatusRebootRequired = "RebootRequired" // legacy status projection only
 	StatusUnmapped       = "Unmapped"

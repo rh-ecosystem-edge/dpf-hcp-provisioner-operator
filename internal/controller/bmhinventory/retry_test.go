@@ -229,6 +229,27 @@ func TestReconcileNotReadyWindowIsTimeBased(t *testing.T) {
 	}
 }
 
+func TestNotReadyWindowRestartsAfterASpecChange(t *testing.T) {
+	r := &Resolver{}
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	r.Now = func() time.Time { return now }
+	bmh := hardwareBMH("0x15b3 0xa2dc")
+	bmh.Generation = 1
+
+	if _, gaveUp, first := r.noteNotReady(bmh, "why"); gaveUp || !first {
+		t.Fatalf("first observation: gaveUp=%v first=%v, want false/true", gaveUp, first)
+	}
+	now = now.Add(notReadyWindow + time.Second)
+	if _, gaveUp, _ := r.noteNotReady(bmh, "why"); !gaveUp {
+		t.Fatal("window not exhausted")
+	}
+	// A new BMC address/credentials bumps generation: the fast window restarts.
+	bmh.Generation = 2
+	if _, gaveUp, first := r.noteNotReady(bmh, "why"); gaveUp || !first {
+		t.Fatalf("after spec change: gaveUp=%v first=%v, want a fresh window", gaveUp, first)
+	}
+}
+
 func TestReconcileConfidentScanClearsSerials(t *testing.T) {
 	bmh := hardwareBMH("0x15b3 0x101b") // inspected, no DPU
 	bmh.Annotations = map[string]string{

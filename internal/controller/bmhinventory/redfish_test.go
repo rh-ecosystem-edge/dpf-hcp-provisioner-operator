@@ -343,7 +343,6 @@ func TestResolveInventoryURL(t *testing.T) {
 	}{
 		{name: "relative path", ref: "/redfish/v1/Chassis", want: "https://10.6.136.2/redfish/v1/Chassis"},
 		{name: "same origin absolute", ref: "https://10.6.136.2/redfish/v1/Systems/1", want: "https://10.6.136.2/redfish/v1/Systems/1"},
-		{name: "same origin uppercase host", ref: "https://10.6.136.2/redfish/v1/Chassis", want: "https://10.6.136.2/redfish/v1/Chassis"},
 		{name: "plain http", ref: "http://10.6.136.2/redfish/v1/Chassis", wantErr: ErrBMCOffOrigin},
 		{name: "other host", ref: "https://192.0.2.10/redfish/v1/Chassis", wantErr: ErrBMCOffOrigin},
 		{name: "protocol relative", ref: "//192.0.2.10/redfish/v1/Chassis", wantErr: ErrBMCOffOrigin},
@@ -369,6 +368,55 @@ func TestResolveInventoryURL(t *testing.T) {
 				t.Fatalf("url = %q, want %q", got, test.want)
 			}
 		})
+	}
+}
+
+func TestSameOriginHostRejectsUnicodeFolding(t *testing.T) {
+	// KELVIN SIGN folds to "k" under strings.EqualFold but not under IDNA.
+	if sameOriginHost("k.example", "K.example") {
+		t.Fatal("non-ASCII host accepted; the transport could resolve a different destination")
+	}
+	if !sameOriginHost("K.example", "k.example") {
+		t.Fatal("ASCII case-insensitive hosts rejected")
+	}
+	if sameOriginHost("k.example", "k.example.evil") {
+		t.Fatal("different hosts accepted")
+	}
+}
+
+func TestHTTPRedfishClientKeepsTheBasePathPrefix(t *testing.T) {
+	mux := http.NewServeMux()
+	write := func(w http.ResponseWriter, body string) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}
+	mux.HandleFunc("/bmc-a/redfish/v1/Chassis", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, `{"Members":[{"@odata.id":"/redfish/v1/Chassis/C1"}]}`)
+	})
+	mux.HandleFunc("/bmc-a/redfish/v1/Chassis/C1", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, `{"PCIeDevices":{"@odata.id":"/redfish/v1/Chassis/C1/PCIeDevices"}}`)
+	})
+	mux.HandleFunc("/bmc-a/redfish/v1/Chassis/C1/PCIeDevices", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, `{"Members":[{"@odata.id":"/redfish/v1/Chassis/C1/PCIeDevices/1"}]}`)
+	})
+	mux.HandleFunc("/bmc-a/redfish/v1/Chassis/C1/PCIeDevices/1", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, `{"SerialNumber":"MT999","Manufacturer":"Mellanox"}`)
+	})
+	mux.HandleFunc("/bmc-a/redfish/v1/Systems", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, `{"Members":[]}`)
+	})
+	server := httptest.NewTLSServer(mux)
+	defer server.Close()
+
+	// A gateway address with a path prefix must keep the prefix on every
+	// reference, including nested collection members.
+	got, err := NewHTTPRedfishClient().SerialNumbers(
+		context.Background(), server.URL+"/bmc-a", Credentials{Username: "root", Password: "calvin"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, []string{"MT999"}) {
+		t.Fatalf("serials = %#v, want MT999 through the prefixed gateway", got)
 	}
 }
 
@@ -471,6 +519,8 @@ func TestHTTPRedfishClientErrorClassification(t *testing.T) {
 		{name: "unauthorized", code: http.StatusUnauthorized, want: ErrBMCAuth},
 		{name: "forbidden", code: http.StatusForbidden, want: ErrBMCAuth},
 		{name: "server error", code: http.StatusInternalServerError, want: ErrBMCUnavailable},
+		{name: "too many requests", code: http.StatusTooManyRequests, want: ErrBMCUnavailable},
+		{name: "request timeout", code: http.StatusRequestTimeout, want: ErrBMCUnavailable},
 		{name: "bad request", code: http.StatusBadRequest, want: ErrBMCUnsupported},
 	}
 	for _, test := range tests {

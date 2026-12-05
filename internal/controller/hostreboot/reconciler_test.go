@@ -106,6 +106,7 @@ func fixtureObjects(f hostFixture) []client.Object {
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      f.bmhName,
 				Namespace: "clusters-tenant",
+				UID:       types.UID("bmh-uid"),
 				Annotations: map[string]string{
 					hostmapping.BMHSerialsAnnotation: serial,
 				},
@@ -467,6 +468,31 @@ func TestReconcilePublishesALiveDPUNodeWithoutADPU(t *testing.T) {
 	host := record.Hosts[0]
 	if host.BMH.Name != testBMHName || host.Node != testNodeName {
 		t.Fatalf("host = %#v, want the evidence-resolved BMH and node", host)
+	}
+}
+
+func TestReconcileDoesNotPublishAnUnattributableInvalidSource(t *testing.T) {
+	fixture := defaultFixture()
+	// The Agent's cluster binding is outside its namespace: Invalid, no tenant.
+	fixture.agentClusterNamespace = "another-namespace"
+	objs := fixtureObjects(fixture)
+	objs = append(objs, &clusterv1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "other"}})
+	r, c, recorder := newReconciler(t, objs...)
+
+	reconcileNamed(t, r, testClusterName)
+	reconcileNamed(t, r, "other")
+
+	for _, name := range []string{testClusterName, "other"} {
+		mc := getMC(t, c, name)
+		if _, ok := mc.Annotations[RebootRequiredAnnotation]; ok {
+			t.Fatalf("cluster %s received an unattributable invalid source", name)
+		}
+		if condition := meta.FindStatusCondition(mc.Status.Conditions, ConditionHostRebootRequired); condition != nil {
+			t.Fatalf("cluster %s received condition %#v for an unattributable source", name, condition)
+		}
+	}
+	if events := drainEvents(recorder); !strings.Contains(events, EventHostMappingInvalid) {
+		t.Fatalf("events = %q, want %s on the DPUNode", events, EventHostMappingInvalid)
 	}
 }
 

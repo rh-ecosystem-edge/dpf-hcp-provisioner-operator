@@ -287,6 +287,33 @@ describe('HostRebootsPage', () => {
     ).toBeInTheDocument();
   });
 
+  it('counts two DPUNodes without a DPU as two hosts', () => {
+    const nodeOnly = (name: string): HostMapEntry => ({
+      ...mapSynced,
+      dpu: undefined,
+      dpuNode: { namespace: 'dpf-operator-system', name },
+      serial: undefined,
+      bmh: undefined,
+      host: undefined,
+      agent: undefined,
+      machine: undefined,
+      node: undefined,
+      cluster: '',
+      status: 'RebootRequired',
+      mappingStatus: 'Unmapped',
+      rebootRequired: true,
+    });
+    setHook({
+      unattributedRows: [nodeOnly('dpu-node-a'), nodeOnly('dpu-node-b')],
+      clusterNames: ['tenant'],
+    });
+    render(<HostRebootsPage />);
+
+    expect(
+      screen.getByText('2 hosts require a reboot (2 not attributed)'),
+    ).toBeInTheDocument();
+  });
+
   it('keeps a reboot visible when the mapping status is Synced', () => {
     const rebooted: HostMapEntry = {
       ...mapSynced,

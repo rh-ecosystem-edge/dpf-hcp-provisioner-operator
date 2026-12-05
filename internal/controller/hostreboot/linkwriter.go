@@ -47,11 +47,13 @@ func (w *LinkWriter) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	desired := bmh.Namespace + "/" + bmh.Name
+	desiredUID := string(bmh.UID)
 	current := node.Annotations[BMHAnnotation]
-	if current == desired {
+	uidChanged := desiredUID != "" && node.Annotations[BMHUIDAnnotation] != desiredUID
+	if current == desired && !uidChanged {
 		return ctrl.Result{}, nil
 	}
-	if current != "" {
+	if current != "" && current != desired {
 		if ref, ok := parseAnnotationRef(current); ok {
 			var existing bmov1alpha1.BareMetalHost
 			err := w.Get(ctx, types.NamespacedName{Namespace: ref.Namespace, Name: ref.Name}, &existing)
@@ -80,6 +82,11 @@ func (w *LinkWriter) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		node.Annotations = map[string]string{}
 	}
 	node.Annotations[BMHAnnotation] = desired
+	if desiredUID != "" {
+		node.Annotations[BMHUIDAnnotation] = desiredUID
+	} else {
+		delete(node.Annotations, BMHUIDAnnotation)
+	}
 	if err := w.Patch(ctx, &node, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 		// A concurrent writer changed the object; the retry re-reads and
 		// recomputes, including any manual override the user just added.

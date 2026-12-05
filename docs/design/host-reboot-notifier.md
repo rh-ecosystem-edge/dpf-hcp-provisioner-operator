@@ -147,6 +147,11 @@ Two annotations on the DPUNode express the binding:
   attribution is always recomputed from the Agent, and the annotation is read
   only when the live serial chain is missing (for example, when the BMH object
   was deleted). It never grants a tenant on its own.
+- `host.dpu.hcp.io/bmh-uid` — the evidenced BMH's UID, also operator-owned.
+  A BMH deleted and recreated under the same name gets a new UID; if the live
+  object no longer matches the recorded UID, the evidence is ignored, so a
+  reused host name cannot re-attribute an old request to the host's next
+  tenant. Evidence written before this annotation existed is still trusted.
 
 Precedence: manual agent > operator BMH evidence (resolve the Agent by its
 `agent-install.openshift.io/bmh` label) > live serial → BMH → Agent. Live
@@ -199,10 +204,19 @@ bearer token, the API host, and its CA trust. Client certificates,
 impersonation, basic auth, exec/auth providers and transport wrappers from the
 manager config are never reused.
 
+When two resolvable DPUs on one DPUNode point at different hosts or Agents, the
+live API marks all their rows `Ambiguous` and unattributed, matching the
+notifier, which refuses to publish either. Unresolved members do not take part
+in that agreement check.
+
 A live DPUNode whose DPU object is missing is still returned: the entry carries
 the DPUNode and the reboot flag, no serial or DPU, and resolves the host and
 tenant through the evidence/manual annotations. Object refs include the object
 UID so phase 2 can revalidate them.
+
+An `Invalid` mapping that cannot be attributed to a tenant is never written to
+any ManagedCluster record (it would leak host identity across tenants); it is
+reported as a DPUNode event and appears only in the API's `unattributed` array.
 
 The `reboot-required` annotation and the condition remain as the
 machine-readable contract for alerts, `oc`, and clusters whose operator does not
