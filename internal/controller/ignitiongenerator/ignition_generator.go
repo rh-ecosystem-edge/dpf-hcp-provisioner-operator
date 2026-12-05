@@ -45,12 +45,14 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	igntypes "github.com/coreos/ignition/v2/config/v3_4/types"
+	"github.com/google/go-containerregistry/pkg/name"
 	dpuservicev1alpha1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	operatorv1alpha1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	dpuprovisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	hyperv1 "github.com/openshift/hypershift/api/hypershift/v1beta1"
 	provisioningv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
 	operatorcommon "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/common"
+	bfocplookup "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/bfocplookup"
 	hostedclustermanager "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/hostedcluster"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/ignition"
 	igncontent "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/ignition/content"
@@ -118,14 +120,18 @@ type IgnitionGenerator struct {
 	Client   client.Client
 	Scheme   *runtime.Scheme
 	Recorder record.EventRecorder
+	// DigestResolver resolves tag-based image references to their digest.
+	// Defaults to bfocplookup.RemoteImageChecker; overridable for tests.
+	DigestResolver bfocplookup.DigestResolver
 }
 
 // NewIgnitionGenerator creates a new IgnitionGenerator
 func NewIgnitionGenerator(c client.Client, s *runtime.Scheme, recorder record.EventRecorder) *IgnitionGenerator {
 	return &IgnitionGenerator{
-		Client:   c,
-		Scheme:   s,
-		Recorder: recorder,
+		Client:         c,
+		Scheme:         s,
+		Recorder:       recorder,
+		DigestResolver: &bfocplookup.RemoteImageChecker{},
 	}
 }
 
@@ -270,6 +276,16 @@ func (ig *IgnitionGenerator) generateIgnition(ctx context.Context, cr *provision
 		return fmt.Errorf("no machine OS URL available: spec.machineOSURL is empty and status.blueFieldOCPLayerImage is not set")
 	}
 
+	// Pin tags to a digest so the installed image matches what MCD compares on first boot
+	pinnedURL, err := ig.pinMachineOSURLDigest(ctx, cr, machineOSURL)
+	if err != nil {
+		return fmt.Errorf("failed to resolve machineOSURL to a digest: %w", err)
+	}
+	if pinnedURL != machineOSURL {
+		log.Info("Resolved machineOSURL to digest-pinned reference", "from", machineOSURL, "to", pinnedURL)
+		machineOSURL = pinnedURL
+	}
+
 	// Legacy path for DPF 26.4 and older (zero-trust mode): the operator
 	// resolves the bfb-registry URL and embeds it as a target environment
 	// file. DPF newer than 26.4 consumes the BFBRegistryURL template
@@ -309,7 +325,7 @@ func (ig *IgnitionGenerator) generateIgnition(ctx context.Context, cr *provision
 	bfbRegistryURLTemplate := isRedfishInstall(dpfOperatorConfig) && dpfNewerThan26x4
 	// CATrustBundle is unavailable on DPF 26.4 and older, regardless of transport.
 	caTrustBundleTemplate := dpfNewerThan26x4
-	liveIgnition, err := ig.buildLiveIgnition(targetIgnition, hcpIgnitionBytes, dpuFlavor, zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrustBundleTemplate)
+	liveIgnition, err := ig.buildLiveIgnition(targetIgnition, hcpIgnitionBytes, dpuFlavor, zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrustBundleTemplate, machineOSURL)
 	if err != nil {
 		return fmt.Errorf("failed to build live ignition: %w", err)
 	}
@@ -740,7 +756,7 @@ func (ig *IgnitionGenerator) buildTargetIgnition(hcpIgnitionBytes []byte, dpuFla
 }
 
 // buildLiveIgnition builds the live ignition with embedded target ignition
-func (ig *IgnitionGenerator) buildLiveIgnition(targetIgnition *igntypes.Config, hcpIgnitionBytes []byte, dpuFlavor *dpuprovisioningv1alpha1.DPUFlavor, zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrustBundleTemplate bool) (*igntypes.Config, error) {
+func (ig *IgnitionGenerator) buildLiveIgnition(targetIgnition *igntypes.Config, hcpIgnitionBytes []byte, dpuFlavor *dpuprovisioningv1alpha1.DPUFlavor, zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrustBundleTemplate bool, machineOSURL string) (*igntypes.Config, error) {
 	// Parse HCP to extract passwd
 	hcpIgnition := &igntypes.Config{}
 	if err := json.Unmarshal(hcpIgnitionBytes, hcpIgnition); err != nil {
@@ -756,7 +772,7 @@ func (ig *IgnitionGenerator) buildLiveIgnition(targetIgnition *igntypes.Config, 
 	}
 
 	// Add live content files and systemd units
-	liveProvider := live.NewProvider(zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrustBundleTemplate)
+	liveProvider := live.NewProvider(zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrustBundleTemplate, machineOSURL)
 	if err := igncontent.AddContent(liveIgnition, liveProvider); err != nil {
 		return nil, fmt.Errorf("failed to add live content: %w", err)
 	}
@@ -883,6 +899,49 @@ func (ig *IgnitionGenerator) createOrUpdateConfigMap(ctx context.Context, cr *pr
 
 	log.Info("Updated ignition ConfigMap", "name", cmName, "namespace", cmNamespace)
 	return nil
+}
+
+// pinMachineOSURLDigest resolves a tag-based machineOSURL to a digest-pinned
+// reference (repository@sha256:...), authenticating to the registry with the
+// CR's pull secret. URLs that already carry a digest, or that are not valid
+// OCI references (e.g. plain https:// download URLs), are returned unchanged.
+func (ig *IgnitionGenerator) pinMachineOSURLDigest(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner, machineOSURL string) (string, error) {
+	if strings.Contains(machineOSURL, "@") {
+		// Already digest-pinned
+		return machineOSURL, nil
+	}
+	if strings.Contains(machineOSURL, "://") {
+		// Direct download URL (e.g. https://), not an OCI reference — use as-is
+		logf.FromContext(ctx).V(1).Info("machineOSURL is a direct download URL, using as-is", "url", machineOSURL)
+		return machineOSURL, nil
+	}
+
+	ref, err := name.ParseReference(machineOSURL)
+	if err != nil {
+		// Not an OCI reference — assume a direct download URL and use it as-is
+		logf.FromContext(ctx).V(1).Info("machineOSURL is not an OCI reference, using as-is", "url", machineOSURL)
+		return machineOSURL, nil
+	}
+
+	keychain, err := operatorcommon.KeychainFromPullSecret(ctx, ig.Client, cr.Spec.PullSecretRef.Name, cr.Namespace)
+	if err != nil {
+		return "", fmt.Errorf("failed to get registry credentials from pull secret: %w", err)
+	}
+
+	resolver := ig.DigestResolver
+	if resolver == nil {
+		resolver = &bfocplookup.RemoteImageChecker{}
+	}
+
+	digest, err := resolver.ResolveDigest(ctx, ref, keychain)
+	if err != nil {
+		return "", fmt.Errorf("registry lookup failed for %s: %w", machineOSURL, err)
+	}
+	if digest == "" {
+		return "", fmt.Errorf("registry returned an empty digest for %s", machineOSURL)
+	}
+
+	return fmt.Sprintf("%s@%s", ref.Context().Name(), digest), nil
 }
 
 // resolveBFBRegistryURL resolves the bfb-registry URL for zero-trust mode on

@@ -67,6 +67,20 @@ func (r *RemoteImageChecker) ListTags(ctx context.Context, repo name.Repository,
 	return remote.List(repo, remote.WithAuthFromKeychain(keychain), remote.WithContext(ctx))
 }
 
+// DigestResolver abstracts resolving an image reference to its immutable digest in a registry
+type DigestResolver interface {
+	ResolveDigest(ctx context.Context, ref name.Reference, keychain authn.Keychain) (string, error)
+}
+
+// ResolveDigest returns the digest the reference currently resolves to (e.g. "sha256:...")
+func (r *RemoteImageChecker) ResolveDigest(ctx context.Context, ref name.Reference, keychain authn.Keychain) (string, error) {
+	desc, err := remote.Head(ref, remote.WithAuthFromKeychain(keychain), remote.WithContext(ctx))
+	if err != nil {
+		return "", err
+	}
+	return desc.Digest.String(), nil
+}
+
 // ImageLookup handles BlueField OCP layer image lookup by querying a container registry
 type ImageLookup struct {
 	client.Client
