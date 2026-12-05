@@ -34,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	clusterv1 "open-cluster-management.io/api/cluster/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
@@ -59,6 +60,7 @@ import (
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/dpuservicetemplate"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/finalizer"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/hostedcluster"
+	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/hostreboot"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/ignitiongenerator"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/kubeconfiginjection"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/metallb"
@@ -85,6 +87,7 @@ func init() {
 	utilruntime.Must(metallbv1beta1.AddToScheme(scheme))
 	utilruntime.Must(configv1.Install(scheme))
 	utilruntime.Must(bmov1alpha1.AddToScheme(scheme))
+	utilruntime.Must(clusterv1.Install(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
@@ -93,6 +96,7 @@ func main() {
 	var metricsAddr string
 	var metricsCertPath, metricsCertName, metricsCertKey string
 	var webhookCertPath, webhookCertName, webhookCertKey string
+	var hostAPIAddr, hostAPICertDir string
 	var enableLeaderElection bool
 	var probeAddr string
 	var secureMetrics bool
@@ -101,6 +105,10 @@ func main() {
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
+	flag.StringVar(&hostAPIAddr, "host-api-bind-address", ":8082",
+		"The address the live DPU-to-host API binds to. The console plugin proxies to it over TLS. Use 0 to disable.")
+	flag.StringVar(&hostAPICertDir, "host-api-cert-dir", "/var/host-api-cert",
+		"The directory containing the host API serving certificate (tls.crt, tls.key).")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
 		"Enable leader election for controller manager. "+
 			"Enabling this will ensure there is only one active controller manager.")
@@ -373,6 +381,33 @@ func main() {
 		}
 	} else {
 		setupLog.Info("BareMetalHost API not found; BMH inventory resolver disabled")
+	}
+
+	if apis, supported, err := hostreboot.DiscoverAPIs(mgr.GetRESTMapper()); err != nil {
+		setupLog.Error(err, "unable to discover host reboot APIs")
+		os.Exit(1)
+	} else if supported {
+		setupLog.Info("host reboot APIs selected",
+			"machine", apis.Machine.String(), "agentMachine", apis.AgentMachine.String())
+		hostRebootReconciler := &hostreboot.Reconciler{
+			Client:          client,
+			APIReader:       mgr.GetAPIReader(),
+			Recorder:        mgr.GetEventRecorderFor("hostreboot"),
+			MachineGVK:      apis.Machine,
+			AgentMachineGVK: apis.AgentMachine,
+		}
+		if err := hostRebootReconciler.SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "HostReboot")
+			os.Exit(1)
+		}
+		if err := mgr.Add(hostreboot.NewHostAPIServer(
+			hostRebootReconciler, mgr.GetConfig(), hostAPIAddr, hostAPICertDir,
+		)); err != nil {
+			setupLog.Error(err, "unable to create the host API server")
+			os.Exit(1)
+		}
+	} else {
+		setupLog.Info("ManagedCluster/Agent/AgentMachine/Machine APIs not found; host reboot notifier disabled")
 	}
 	// +kubebuilder:scaffold:builder
 

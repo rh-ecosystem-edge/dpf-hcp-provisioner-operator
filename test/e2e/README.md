@@ -7,7 +7,12 @@ Tests are split into two groups using Ginkgo labels:
 - **`ocp-required`** — tests that need a real OCP cluster with HyperShift (HostedCluster lifecycle,
   CSR approval, upgrades, cleanup). These validate the full DPFHCPProvisioner lifecycle.
 - **Unlabeled** — tests that run on any Kubernetes cluster, including Kind. Currently covers
-  DPUServiceTemplate controller lifecycle (creation, self-heal, deletion).
+  DPUServiceTemplate controller lifecycle (creation, self-heal, deletion) and the host-reboot
+  feature (BMC serial discovery against an in-cluster nginx Redfish stub, ManagedCluster
+  publication, the live host API and the `hostRebootEnabled` flag). On kind the suite installs
+  stub BMH/ManagedCluster/Agent/AgentMachine/Machine CRDs from `test/e2e/manifests/host-reboot-crds/`
+  (`make apply-host-reboot-crds-for-e2e`); never apply them on OCP. Override the fake BMC image
+  with `E2E_FAKE_BMC_IMAGE` (default `docker.io/library/nginx:1.27-alpine`).
 
 ## Running on Kind
 

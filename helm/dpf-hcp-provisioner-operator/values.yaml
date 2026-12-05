@@ -70,6 +70,12 @@ healthProbe:
     initialDelaySeconds: 5
     periodSeconds: 10
 
+# Live DPU-to-host API consumed by the console plugin. It serves HTTPS with a
+# service-CA certificate; the console proxies to it with the user's token.
+hostAPI:
+  enabled: true
+  port: 8082
+
 # Security context for the operator pod
 podSecurityContext:
   runAsNonRoot: true

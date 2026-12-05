@@ -45,6 +45,13 @@ apply-crds-for-e2e: generate-crds-for-e2e ## [E2E] Generate and install external
 	$(KUBECTL) apply --server-side --force-conflicts -f internal/controller/testdata/crds/
 	$(KUBECTL) wait --for=condition=Established -f internal/controller/testdata/crds/ --timeout=60s
 
+# Minimal stub CRDs for BMH, ManagedCluster, Agent, AgentMachine and Machine used by
+# the host-reboot e2e spec. Kind only: on OCP these would replace the real CRDs.
+.PHONY: apply-host-reboot-crds-for-e2e
+apply-host-reboot-crds-for-e2e: ## [E2E][kind only] Install stub CRDs for the host-reboot e2e spec.
+	$(KUBECTL) apply -f test/e2e/manifests/host-reboot-crds/
+	$(KUBECTL) wait --for=condition=Established -f test/e2e/manifests/host-reboot-crds/ --timeout=60s
+
 E2E_KIND_TIMEOUT ?= 10m
 
 .PHONY: test-e2e-kind
