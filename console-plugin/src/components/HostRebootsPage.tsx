@@ -20,7 +20,7 @@ import {
 import { useMemo, useState } from 'react';
 import { filterMapRows, filterRows } from '../filter';
 import { formatSince } from '../format';
-import { STATUS, type HostMapEntry } from '../hostmap';
+import { STATUS, rowFallbackID, type HostMapEntry } from '../hostmap';
 import { useHostReboots } from '../hooks/useHostReboots';
 import type { SourceRef } from '../types';
 import { HostMapTable } from './HostMapTable';
@@ -53,17 +53,7 @@ function hostKey(
 }
 
 // Identifies the row when it has no BMH or worker Node. Two DPUNodes without a
-// DPU must not collapse into one host count, and a DPU must not collide with a
-// same-named DPUNode of a different kind.
-function rowFallbackID(row: HostMapEntry): string {
-  if (row.dpu) {
-    return `dpu:${row.dpu.namespace}/${row.dpu.name}`;
-  }
-  if (row.dpuNode) {
-    return `dpuNode:${row.dpuNode.namespace}/${row.dpuNode.name}`;
-  }
-  return '';
-}
+// DPU must not collapse into one host count (rowFallbackID is kind-prefixed).
 
 export const HostRebootsPage = () => {
   const {

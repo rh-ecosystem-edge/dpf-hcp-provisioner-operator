@@ -13,7 +13,8 @@ If the operator chart used fullnameOverride, the Service name is
 "<fullnameOverride>-host-api": set operator.hostAPI.serviceName explicitly.
 The namespace must be the namespace the operator chart was installed into.
 
-  helm upgrade {{ .Release.Name }} {{ .Chart.Name }} \
+  helm upgrade {{ .Release.Name }} <chart-reference> \
+    --namespace {{ .Release.Namespace }} \
     --set operator.hostAPI.serviceName=<operator-release>-host-api \
     --set operator.hostAPI.namespace=<operator-namespace>
 

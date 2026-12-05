@@ -85,6 +85,15 @@ describe('parseHostsResponse', () => {
     );
   });
 
+  it('drops an entry with neither a DPU nor a DPUNode', () => {
+    const { dpu: _dpu, dpuNode: _dpuNode, ...noIdentity } = validEntry;
+    const result = parseHostsResponse({
+      clusters: [{ cluster: 'tenant', dpus: [noIdentity] }],
+    });
+    expect(result.response?.clusters[0].dpus).toEqual([]);
+    expect(result.error).toMatch(/malformed/i);
+  });
+
   it('defaults a missing dpus array to empty', () => {
     const result = parseHostsResponse({ clusters: [{ cluster: 'tenant' }] });
     expect(result.response?.clusters[0].dpus).toEqual([]);

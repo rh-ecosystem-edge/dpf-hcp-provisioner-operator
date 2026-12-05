@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/client-go/util/workqueue"
 	clusterv1 "open-cluster-management.io/api/cluster/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -135,7 +136,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 
-	logger.Info("host reboot state evaluated",
+	logger.V(1).Info("host reboot state evaluated",
 		"liveDPUNodes", len(nodes), "hosts", len(hosts), "invalidSources", len(invalid), "participating", participating)
 
 	snapshot := BuildRecord(hosts, invalid)
@@ -189,16 +190,15 @@ func (r *Reconciler) resolve(ctx context.Context, node *provisioningv1alpha1.DPU
 		cache = &resolveCache{}
 	}
 	var dpus provisioningv1alpha1.DPUList
-	if err := r.List(ctx, &dpus, client.MatchingFields{dpuNodeIndexField: node.Name}); err != nil {
+	if err := r.List(ctx, &dpus,
+		client.InNamespace(node.Namespace),
+		client.MatchingFields{dpuNodeIndexField: node.Name},
+	); err != nil {
 		return resolution{}, err
 	}
-	// The index matches by name only; DPU and DPUNode are namespaced, so keep
-	// the DPUs that live beside this DPUNode.
 	owned := make([]*provisioningv1alpha1.DPU, 0, len(dpus.Items))
 	for i := range dpus.Items {
-		if dpus.Items[i].Namespace == node.Namespace {
-			owned = append(owned, &dpus.Items[i])
-		}
+		owned = append(owned, &dpus.Items[i])
 	}
 
 	members, err := r.resolveMemberLinks(ctx, node, owned, cache)
@@ -445,17 +445,34 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 	}
 
-	enqueueAll := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
+	// enqueueAll fans out to every ManagedCluster. The mapped handler would run
+	// its mapper once for the old and once for the new object on updates, doing
+	// two full cluster LISTs before the queue deduplicates; this handler runs
+	// once per event.
+	enqueueAllClusters := func(ctx context.Context, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 		var list clusterv1.ManagedClusterList
 		if err := r.List(ctx, &list); err != nil {
-			return nil
+			log.FromContext(ctx).Error(err, "failed to list ManagedClusters for fan-out")
+			return
 		}
-		requests := make([]reconcile.Request, 0, len(list.Items))
-		for _, mc := range list.Items {
-			requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: mc.Name}})
+		for i := range list.Items {
+			q.Add(reconcile.Request{NamespacedName: types.NamespacedName{Name: list.Items[i].Name}})
 		}
-		return requests
-	})
+	}
+	enqueueAll := handler.Funcs{
+		CreateFunc: func(ctx context.Context, _ event.CreateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			enqueueAllClusters(ctx, q)
+		},
+		UpdateFunc: func(ctx context.Context, _ event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			enqueueAllClusters(ctx, q)
+		},
+		DeleteFunc: func(ctx context.Context, _ event.DeleteEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			enqueueAllClusters(ctx, q)
+		},
+		GenericFunc: func(ctx context.Context, _ event.GenericEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			enqueueAllClusters(ctx, q)
+		},
+	}
 
 	// ManagedCluster updates are not relevant: the record is derived from
 	// DPU/host objects. Create covers the initial list and new/recreated

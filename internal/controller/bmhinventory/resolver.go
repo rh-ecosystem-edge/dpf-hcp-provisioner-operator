@@ -15,6 +15,7 @@ import (
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/hostmapping"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
@@ -49,7 +50,7 @@ type Resolver struct {
 	// notReadyMu guards the bounded fast-retry windows used when a BMC answers
 	// before it has populated its inventory.
 	notReadyMu     sync.Mutex
-	notReadyStates map[types.UID]*notReadyState
+	notReadyStates map[types.NamespacedName]*notReadyState
 }
 
 // +kubebuilder:rbac:groups=metal3.io,resources=baremetalhosts,verbs=get;list;watch;patch
@@ -63,14 +64,20 @@ type Resolver struct {
 func (r *Resolver) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var bmh bmov1alpha1.BareMetalHost
 	if err := r.Get(ctx, req.NamespacedName, &bmh); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		if apierrors.IsNotFound(err) {
+			// The object is gone; drop any retry window so a later same-name
+			// object does not inherit it.
+			r.clearNotReadyByName(req.NamespacedName)
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
 	}
 	if !bmh.DeletionTimestamp.IsZero() {
 		r.clearNotReady(&bmh)
 		return ctrl.Result{}, nil
 	}
 	logger := log.FromContext(ctx).WithValues("bmh", req.NamespacedName, "bmc", BMCAddressHost(bmh.Spec.BMC.Address))
-	logger.Info("reconciling BMH inventory")
+	logger.V(1).Info("reconciling BMH inventory")
 
 	requeue := ctrl.Result{}
 	if r.Resync > 0 {
@@ -128,11 +135,16 @@ func (r *Resolver) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result
 		}
 	}
 
-	known, err := r.knownDPUSerials(ctx)
-	if err != nil {
-		return ctrl.Result{}, err
+	// An empty scan cannot match any device, and the NotReady retry path runs
+	// every 10 s; do not list every DPUDevice for it.
+	var matched []string
+	if len(serials) > 0 {
+		known, err := r.knownDPUSerials(ctx)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		matched = matchKnownSerials(serials, known)
 	}
-	matched := matchKnownSerials(serials, known)
 	if len(matched) == 0 {
 		return r.reconcileUnmatched(ctx, &bmh, requeue, logger)
 	}
@@ -192,7 +204,7 @@ func (r *Resolver) reconcileUnmatched(ctx context.Context, bmh *bmov1alpha1.Bare
 	}
 
 	r.clearNotReady(bmh)
-	logger.Info("no DPU serial matched the BMC inventory")
+	logger.V(1).Info("no DPU serial matched the BMC inventory")
 	r.event(bmh, EventDPUSerialNotFound,
 		"no NVIDIA/Mellanox serial from the BMC matches a DPUDevice")
 	annotations := map[string]any{}

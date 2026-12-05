@@ -158,13 +158,13 @@ Two annotations on the DPUNode express the binding:
 
 Precedence: manual agent > operator BMH evidence (resolve the Agent by its
 `agent-install.openshift.io/bmh` label) > live serial → BMH → Agent. Live
-discovery wins over stale evidence: the annotation is consulted only when the
-serial chain found no BMH (and did not report ambiguity), or when it names the
-BMH discovery just found. A manual Agent override is cross-checked against the
-discovered host — its BMH label must match and its BMC address must not
-contradict the BMH, or the row becomes `Ambiguous`. A manual vs discovered Agent
-mismatch is a conflict: the effective tenant is unknown, the row is unattributed,
-and both refs are surfaced. No tenant record is published for a conflict.
+discovery wins over stale evidence: the annotation is consulted only when no
+manual Agent is set and the serial chain found no BMH (and did not report
+ambiguity). A manual Agent override is cross-checked against the discovered
+host — its BMH label must match and its BMC address must not contradict the
+BMH, or the row becomes `Ambiguous`. A manual vs discovered Agent mismatch is a
+conflict: the effective tenant is unknown, the row is unattributed, and both
+refs are surfaced. No tenant record is published for a conflict.
 
 The `LinkWriter` records the discovered host as last-known evidence and keeps
 it while the remembered BMH still claims one of the node's serials. When the

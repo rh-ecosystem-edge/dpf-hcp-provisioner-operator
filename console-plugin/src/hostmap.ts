@@ -44,6 +44,19 @@ export type HostsResponse = {
   unattributed?: HostMapEntry[];
 };
 
+// Stable identity for a live row when there is no BMH or worker Node: the DPU
+// when present, otherwise the DPUNode. Kind-prefixed so a DPU and a same-named
+// DPUNode cannot collide.
+export function rowFallbackID(entry: HostMapEntry): string {
+  if (entry.dpu) {
+    return `dpu:${entry.dpu.namespace}/${entry.dpu.name}`;
+  }
+  if (entry.dpuNode) {
+    return `dpuNode:${entry.dpuNode.namespace}/${entry.dpuNode.name}`;
+  }
+  return '';
+}
+
 // parseHostsResponse validates the live API response and drops malformed
 // entries without discarding the rest of the page.
 export function parseHostsResponse(value: unknown): {
@@ -138,6 +151,11 @@ function parseEntry(value: unknown, cluster: string): HostMapEntry | null {
     return null;
   }
   const dpuNode = optionalRef(value.dpuNode);
+  // A row must identify at least one DPU-side object; otherwise two malformed
+  // rows could share a key or inflate the reboot count.
+  if (!dpu && !dpuNode) {
+    return null;
+  }
   const bmh = optionalRef(value.bmh);
   const agent = optionalRef(value.agent);
   const agentMachine = optionalRef(value.agentMachine);

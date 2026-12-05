@@ -248,6 +248,33 @@ func TestNotReadyWindowRestartsAfterASpecChange(t *testing.T) {
 	if _, gaveUp, first := r.noteNotReady(bmh, "why"); gaveUp || !first {
 		t.Fatalf("after spec change: gaveUp=%v first=%v, want a fresh window", gaveUp, first)
 	}
+	// A same-name replacement has a new UID: it must not inherit the window.
+	bmh.UID = "replacement-uid"
+	if _, gaveUp, first := r.noteNotReady(bmh, "why"); gaveUp || !first {
+		t.Fatalf("after object replacement: gaveUp=%v first=%v, want a fresh window", gaveUp, first)
+	}
+}
+
+func TestReconcileNotFoundClearsNotReadyState(t *testing.T) {
+	bmh := hardwareBMH("0x15b3 0xa2dc")
+	r, c, _ := newFakeResolver(t, &fakeRedfish{}, bmh, testSecret(bmh.Spec.BMC.CredentialsName))
+
+	if _, err := r.Reconcile(context.Background(), requestFor(bmh)); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.notReadyStates) != 1 {
+		t.Fatalf("notReadyStates = %d, want one retry window", len(r.notReadyStates))
+	}
+
+	if err := c.Delete(context.Background(), bmh); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(context.Background(), requestFor(bmh)); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.notReadyStates) != 0 {
+		t.Fatalf("notReadyStates = %d after NotFound, want the window removed", len(r.notReadyStates))
+	}
 }
 
 func TestReconcileConfidentScanClearsSerials(t *testing.T) {

@@ -315,10 +315,12 @@ func finishEntry(entry *HostMapEntry, node *provisioningv1alpha1.DPUNode, dpu *p
 //	manual agent > operator BMH evidence > serial -> BMH -> Agent
 //
 // The user owns the agent annotation; the operator owns the bmh annotation.
-// Live discovery wins over stale evidence, and a contradiction never picks a
-// tenant: the link becomes Ambiguous and the entry is published as
-// unattributed. A nil DPU means the node has no DPU object; the serial chain
-// is skipped and only the annotations can resolve the host.
+// Live discovery wins over stale evidence: the evidence is consulted only when
+// no manual Agent is set and the serial chain found no BMH (and did not report
+// ambiguity). A contradiction never picks a tenant: the link becomes Ambiguous
+// and the entry is published as unattributed. A nil DPU means the node has no
+// DPU object; the serial chain is skipped and only the annotations can resolve
+// the host.
 func (r *Reconciler) resolveLink(ctx context.Context, node *provisioningv1alpha1.DPUNode, dpu *provisioningv1alpha1.DPU, cache *resolveCache) (hostLink, error) {
 	serial := ""
 	if dpu != nil {
@@ -355,13 +357,12 @@ func (r *Reconciler) resolveLink(ctx context.Context, node *provisioningv1alpha1
 	manualAgentRef, hasAgentRef := parseAnnotationRef(node.Annotations[AgentAnnotation])
 	manualBMHRef, hasBMHRef := parseAnnotationRef(node.Annotations[BMHAnnotation])
 
-	// The evidence annotation is last-known: use it only when the live serial
-	// chain found no BMH (and did not report ambiguity), or when it names the
-	// BMH that discovery just found. A discovered different BMH is authoritative.
-	evidenceMatchesDiscovery := hasBMHRef && discovered.bmh != nil &&
-		refString(manualBMHRef) == refKey(objectRef(discovered.bmh))
-	useEvidence := hasBMHRef && (evidenceMatchesDiscovery ||
-		(discovered.bmh == nil && discovered.status != StatusAmbiguous))
+	// The evidence annotation is last-known and only a fallback: when the live
+	// serial chain resolved a BMH, discovery is authoritative. Re-resolving the
+	// same BMH would repeat the Agent scan and the Machine-chain reads (the
+	// manager client does not cache unstructured objects).
+	useEvidence := hasBMHRef && !hasAgentRef &&
+		discovered.bmh == nil && discovered.status != StatusAmbiguous
 	// Read the evidenced BMH once and use that same object for both the UID
 	// check and resolution. Two reads could validate the original and then
 	// resolve a same-name replacement.
@@ -372,14 +373,12 @@ func (r *Reconciler) resolveLink(ctx context.Context, node *provisioningv1alpha1
 		switch {
 		case err == nil:
 			evidenceBMH = &live
-			if !evidenceMatchesDiscovery {
-				// A live BMH under the remembered name may be a different
-				// object: the host was deleted and recreated (and its serials
-				// possibly reassigned). Without a recorded UID, trust last-known.
-				if recorded := node.Annotations[BMHUIDAnnotation]; recorded != "" && recorded != string(live.UID) {
-					useEvidence = false
-					evidenceBMH = nil
-				}
+			// A live BMH under the remembered name may be a different object:
+			// the host was deleted and recreated (and its serials possibly
+			// reassigned). Without a recorded UID, trust last-known.
+			if recorded := node.Annotations[BMHUIDAnnotation]; recorded != "" && recorded != string(live.UID) {
+				useEvidence = false
+				evidenceBMH = nil
 			}
 		case apierrors.IsNotFound(err):
 			// Last-known evidence for a deleted BMH: resolve its Agent by label.
@@ -394,7 +393,7 @@ func (r *Reconciler) resolveLink(ctx context.Context, node *provisioningv1alpha1
 			return hostLink{}, err
 		}
 	case useEvidence:
-		if err := r.applyHostEvidence(ctx, &link, discovered, manualBMHRef, evidenceBMH, cache); err != nil {
+		if err := r.applyHostEvidence(ctx, &link, manualBMHRef, evidenceBMH, cache); err != nil {
 			return hostLink{}, err
 		}
 	default:
@@ -466,7 +465,7 @@ func (r *Reconciler) applyManualAgent(ctx context.Context, link *hostLink, disco
 // applyHostEvidence resolves the operator-owned BMH evidence through the Agent
 // that carries the BMH label. bmhObj is the exact object validated by the
 // caller (nil when the BMH no longer exists).
-func (r *Reconciler) applyHostEvidence(ctx context.Context, link *hostLink, discovered hostLookup, ref SourceRef, bmhObj *bmov1alpha1.BareMetalHost, cache *resolveCache) error {
+func (r *Reconciler) applyHostEvidence(ctx context.Context, link *hostLink, ref SourceRef, bmhObj *bmov1alpha1.BareMetalHost, cache *resolveCache) error {
 	link.status, link.reason = "", ""
 	if bmhObj != nil {
 		link.bmh = bmhObj
@@ -480,15 +479,6 @@ func (r *Reconciler) applyHostEvidence(ctx context.Context, link *hostLink, disc
 		link.agent, link.agentMachine, link.machine, link.node = nil, nil, nil, ""
 		link.cluster = ""
 		setLinkStatus(link, status, reason)
-		return nil
-	}
-	if discovered.agent != nil && !sameObject(discovered.agent, agent) {
-		link.agent, link.agentMachine, link.machine, link.node = agent, nil, nil, ""
-		link.cluster = ""
-		setLinkStatus(link, StatusAmbiguous, fmt.Sprintf(
-			"BMH evidence resolves to Agent %s, but the serial chain resolves to %s",
-			refString(objectRef(agent)), refString(objectRef(discovered.agent)),
-		))
 		return nil
 	}
 	link.agent, link.agentMachine, link.machine, link.node = agent, nil, nil, ""

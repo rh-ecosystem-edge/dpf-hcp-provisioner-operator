@@ -2,7 +2,6 @@ package hostreboot
 
 import (
 	"context"
-	"sort"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
@@ -101,7 +100,10 @@ func (w *LinkWriter) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 // yield no evidence rather than letting the first processed DPU win.
 func (w *LinkWriter) discoveredBMHForNode(ctx context.Context, node *provisioningv1alpha1.DPUNode) (*bmov1alpha1.BareMetalHost, []string, error) {
 	var dpus provisioningv1alpha1.DPUList
-	if err := w.List(ctx, &dpus); err != nil {
+	if err := w.List(ctx, &dpus,
+		client.InNamespace(node.Namespace),
+		client.MatchingFields{dpuNodeIndexField: node.Name},
+	); err != nil {
 		return nil, nil, err
 	}
 	var found *bmov1alpha1.BareMetalHost
@@ -109,7 +111,7 @@ func (w *LinkWriter) discoveredBMHForNode(ctx context.Context, node *provisionin
 	serialSet := make(map[string]struct{})
 	for i := range dpus.Items {
 		dpu := &dpus.Items[i]
-		if dpu.Namespace != node.Namespace || dpu.Spec.DPUNodeName != node.Name || dpu.Spec.SerialNumber == "" {
+		if dpu.Spec.SerialNumber == "" {
 			continue
 		}
 		serialSet[NormalizeSerial(dpu.Spec.SerialNumber)] = struct{}{}
@@ -126,8 +128,11 @@ func (w *LinkWriter) discoveredBMHForNode(ctx context.Context, node *provisionin
 			continue
 		}
 		if foundKey != key {
-			return nil, serialList(serialSet), nil
+			return nil, nil, nil
 		}
+	}
+	if found == nil {
+		return nil, nil, nil
 	}
 	return found, serialList(serialSet), nil
 }
@@ -137,7 +142,6 @@ func serialList(serials map[string]struct{}) []string {
 	for serial := range serials {
 		out = append(out, serial)
 	}
-	sort.Strings(out)
 	return out
 }
 
@@ -173,13 +177,13 @@ func (w *LinkWriter) mapDPUToNode(_ context.Context, obj client.Object) []reconc
 
 func (w *LinkWriter) mapDPUDeviceToNodes(ctx context.Context, obj client.Object) []reconcile.Request {
 	var dpus provisioningv1alpha1.DPUList
-	if err := w.List(ctx, &dpus); err != nil {
+	if err := w.List(ctx, &dpus, client.InNamespace(obj.GetNamespace())); err != nil {
 		return nil
 	}
 	seen := make(map[types.NamespacedName]struct{})
 	for i := range dpus.Items {
 		dpu := &dpus.Items[i]
-		if dpu.Namespace != obj.GetNamespace() || dpu.Spec.DPUDeviceName != obj.GetName() {
+		if dpu.Spec.DPUDeviceName != obj.GetName() {
 			continue
 		}
 		key := types.NamespacedName{Namespace: dpu.Namespace, Name: dpu.Spec.DPUNodeName}
@@ -207,7 +211,7 @@ func (w *LinkWriter) mapBMHToNodes(ctx context.Context, obj client.Object) []rec
 		return nil
 	}
 	var dpus provisioningv1alpha1.DPUList
-	if err := w.List(ctx, &dpus); err != nil {
+	if err := w.List(ctx, &dpus, client.InNamespace(bmh.Namespace)); err != nil {
 		return nil
 	}
 	seen := make(map[types.NamespacedName]struct{})

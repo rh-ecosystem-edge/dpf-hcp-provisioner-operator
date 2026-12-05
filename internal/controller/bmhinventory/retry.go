@@ -116,10 +116,11 @@ func isDPUModel(model string) bool {
 	return ok
 }
 
-// notReadyState is the bounded fast-retry window for one BMH. The window is
-// time-based: repeated reconciles inside it (for example the 10 s requeue) do
-// not shorten it.
+// notReadyState is the bounded fast-retry window for one BMH name. The window
+// is time-based: repeated reconciles inside it (for example the 10 s requeue)
+// do not shorten it. The UID is stored so a same-name replacement starts clean.
 type notReadyState struct {
+	uid        types.UID
 	since      time.Time
 	reason     string
 	generation int64
@@ -129,19 +130,20 @@ type notReadyState struct {
 // noteNotReady records a NotReady observation for a BMH and reports how long it
 // has been not ready, whether the window is exhausted, and whether this is the
 // first observation for the current episode. A reason change (for example
-// inspection completing and reporting a BlueField) or a spec change (a new BMC
-// address or credentials) starts a fresh window.
+// inspection completing and reporting a BlueField), a spec change (a new BMC
+// address or credentials) or a recreated object (new UID) starts a fresh window.
 func (r *Resolver) noteNotReady(bmh *bmov1alpha1.BareMetalHost, reason string) (elapsed time.Duration, gaveUp, first bool) {
 	r.notReadyMu.Lock()
 	defer r.notReadyMu.Unlock()
 	if r.notReadyStates == nil {
-		r.notReadyStates = make(map[types.UID]*notReadyState)
+		r.notReadyStates = make(map[types.NamespacedName]*notReadyState)
 	}
+	key := types.NamespacedName{Namespace: bmh.Namespace, Name: bmh.Name}
 	now := r.now()
-	state, ok := r.notReadyStates[bmh.UID]
-	if !ok || state.reason != reason || state.generation != bmh.Generation {
-		state = &notReadyState{since: now, reason: reason, generation: bmh.Generation}
-		r.notReadyStates[bmh.UID] = state
+	state, ok := r.notReadyStates[key]
+	if !ok || state.uid != bmh.UID || state.reason != reason || state.generation != bmh.Generation {
+		state = &notReadyState{uid: bmh.UID, since: now, reason: reason, generation: bmh.Generation}
+		r.notReadyStates[key] = state
 		first = true
 	}
 	elapsed = now.Sub(state.since)
@@ -152,9 +154,13 @@ func (r *Resolver) noteNotReady(bmh *bmov1alpha1.BareMetalHost, reason string) (
 }
 
 func (r *Resolver) clearNotReady(bmh *bmov1alpha1.BareMetalHost) {
+	r.clearNotReadyByName(types.NamespacedName{Namespace: bmh.Namespace, Name: bmh.Name})
+}
+
+func (r *Resolver) clearNotReadyByName(key types.NamespacedName) {
 	r.notReadyMu.Lock()
 	defer r.notReadyMu.Unlock()
-	delete(r.notReadyStates, bmh.UID)
+	delete(r.notReadyStates, key)
 }
 
 func (r *Resolver) now() time.Time {
