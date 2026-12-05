@@ -34,7 +34,6 @@ import (
 	"text/template"
 
 	igntypes "github.com/coreos/ignition/v2/config/v3_4/types"
-	dpuprovisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	. "github.com/onsi/gomega"
 
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/ignition"
@@ -59,6 +58,7 @@ func renderDPFTemplate(raw []byte, bundle string) ([]byte, error) {
 		"DPUNamespace": "dpf-operator-system", "DPUUID": "12345678-1234-1234-1234-123456789abc",
 		"KernelParameters": "console=ttyAMA0", "ControlPlaneMTU": 1500,
 		"BootstrapKubeconfig": "", "BFBRegistryURL": "https://registry.example.com:30000",
+		"DPUFlavorYAML": "apiVersion: provisioning.dpu.nvidia.com/v1alpha1\nkind: DPUFlavor\n",
 	}
 	var rendered bytes.Buffer
 	err = tmpl.Execute(&rendered, params)
@@ -79,7 +79,7 @@ func TestCATrustBundleTemplateGate(t *testing.T) {
 				g := NewWithT(t)
 				ig := &IgnitionGenerator{}
 				live, err := ig.buildLiveIgnition(ignition.NewEmptyIgnition(testIgnitionVersion),
-					buildRealisticHCPIgnition(), &dpuprovisioningv1alpha1.DPUFlavor{}, zeroTrust, zeroTrust || includeCA, false, includeCA)
+					buildRealisticHCPIgnition(), zeroTrust, zeroTrust || includeCA, false, includeCA)
 				g.Expect(err).NotTo(HaveOccurred())
 				var anchors []igntypes.File
 				for _, file := range live.Storage.Files {
@@ -111,7 +111,7 @@ func TestCATrustBundleRendering(t *testing.T) {
 				g := NewWithT(t)
 				ig := &IgnitionGenerator{}
 				live, err := ig.buildLiveIgnition(ignition.NewEmptyIgnition(testIgnitionVersion),
-					buildRealisticHCPIgnition(), &dpuprovisioningv1alpha1.DPUFlavor{}, zeroTrust, true, false, true)
+					buildRealisticHCPIgnition(), zeroTrust, true, false, true)
 				g.Expect(err).NotTo(HaveOccurred())
 				var anchors []igntypes.File
 				for _, file := range live.Storage.Files {
@@ -152,8 +152,14 @@ func TestCATrustBundleHandoff(t *testing.T) {
 	// Run the actual updater, mocking only fixed live filesystem inputs. All
 	// other reads/writes are restricted to a disposable directory, never /etc.
 	const harness = `
-import builtins, io, json, os, runpy, sys
+import builtins, io, json, os, runpy, sys, types
 from unittest.mock import patch
+
+# Stub yaml only when pyyaml is missing (e.g. local dev).
+try:
+    import yaml
+except ImportError:
+    sys.modules['yaml'] = types.SimpleNamespace(safe_load=lambda f: json.loads(f.read()))
 
 script, target, case_path = sys.argv[1:]
 with open(case_path) as f:
@@ -172,6 +178,8 @@ def live_open(path, mode='r', *args, **kwargs):
         return io.StringIO('test-dpu\n')
     if path == '/etc/dpf/environment':
         return io.StringIO('DPUName=test-dpu\nDPUMode=zero-trust\n')
+    if path == '/etc/dpf/dpuflavor.yaml':
+        return io.StringIO(json.dumps({'spec': {'ovs': {'rawConfigScript': 'echo ovs\n'}}}))
     if path == target:
         return real_open(path, mode, *args, **kwargs)
     raise AssertionError('unexpected filesystem access: ' + str(path))
@@ -197,7 +205,7 @@ with patch('builtins.open', side_effect=live_open), patch('os.path.exists', retu
 			g := NewWithT(t)
 			ig := &IgnitionGenerator{}
 			live, err := ig.buildLiveIgnition(ignition.NewEmptyIgnition(testIgnitionVersion),
-				buildRealisticHCPIgnition(), &dpuprovisioningv1alpha1.DPUFlavor{}, false, true, false, true)
+				buildRealisticHCPIgnition(), false, true, false, true)
 			g.Expect(err).NotTo(HaveOccurred())
 			var updater igntypes.File
 			for _, file := range live.Storage.Files {
@@ -248,6 +256,15 @@ with patch('builtins.open', side_effect=live_open), patch('os.path.exists', retu
 			}
 			g.Expect(updated.Storage.Files[0].Path).To(Equal("/etc/unrelated"))
 			g.Expect(updated.Storage.Files[0].Contents.Source).To(HaveValue(Equal("data:,keep")))
+			var ovsScripts []igntypes.File
+			for _, file := range updated.Storage.Files {
+				if file.Path == "/usr/local/bin/dpf-ovs-script.sh" {
+					ovsScripts = append(ovsScripts, file)
+				}
+			}
+			g.Expect(ovsScripts).To(HaveLen(1))
+			g.Expect(ovsScripts[0].Mode).To(HaveValue(Equal(0755)))
+			g.Expect(ovsScripts[0].Contents.Source).To(HaveValue(Equal("data:;base64," + base64.StdEncoding.EncodeToString([]byte("echo ovs\n")))))
 			if tc.bundle == nil || strings.TrimSpace(*tc.bundle) == "" {
 				g.Expect(anchors).To(BeEmpty())
 				return
@@ -266,7 +283,7 @@ func TestCAHandoffPreservesInstallerCommands(t *testing.T) {
 	for _, zeroTrust := range []bool{false, true} {
 		ig := &IgnitionGenerator{}
 		live, err := ig.buildLiveIgnition(ignition.NewEmptyIgnition(testIgnitionVersion),
-			buildRealisticHCPIgnition(), &dpuprovisioningv1alpha1.DPUFlavor{}, zeroTrust, true, false, true)
+			buildRealisticHCPIgnition(), zeroTrust, true, false, true)
 		NewWithT(t).Expect(err).NotTo(HaveOccurred())
 		targetIgn := ignition.NewEmptyIgnition(testIgnitionVersion)
 		NewWithT(t).Expect(content.AddContent(targetIgn, target.NewProvider(zeroTrust))).To(Succeed())

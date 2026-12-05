@@ -343,100 +343,6 @@ var _ = Describe("getIgnitionEndpoint", func() {
 	})
 })
 
-var _ = Describe("retrieveDPUFlavor", func() {
-	var (
-		ctx    context.Context
-		scheme *runtime.Scheme
-		cr     *provisioningv1alpha1.DPFHCPProvisioner
-	)
-
-	BeforeEach(func() {
-		ctx = context.TODO()
-		scheme = newTestScheme()
-		cr = newTestProvisioner()
-	})
-
-	It("should return DPUFlavor when DPUDeployment and DPUFlavor exist", func() {
-		deployment := &dpuservicev1alpha1.DPUDeployment{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "my-deployment",
-				Namespace: "dpf-operator-system",
-			},
-			Spec: dpuservicev1alpha1.DPUDeploymentSpec{
-				DPUs: dpuservicev1alpha1.DPUs{
-					Flavor: ptr.To("test-flavor"),
-				},
-			},
-		}
-		flavor := &dpuprovisioningv1alpha1.DPUFlavor{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "test-flavor",
-				Namespace: "dpf-operator-system",
-			},
-			Spec: dpuprovisioningv1alpha1.DPUFlavorSpec{
-				OVS: dpuprovisioningv1alpha1.DPUFlavorOVS{
-					RawConfigScript: "#!/bin/bash\novs-vsctl add-br br0",
-				},
-			},
-		}
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(deployment, flavor).Build()
-		ig := &IgnitionGenerator{Client: fakeClient}
-
-		result, err := ig.retrieveDPUFlavor(ctx, cr)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(result.Spec.OVS.RawConfigScript).To(Equal("#!/bin/bash\novs-vsctl add-br br0"))
-	})
-
-	It("should return error when DPUDeployment is not found", func() {
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
-		ig := &IgnitionGenerator{Client: fakeClient}
-
-		_, err := ig.retrieveDPUFlavor(ctx, cr)
-		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring("failed to get DPUDeployment"))
-	})
-
-	It("should return error when DPUDeployment has empty flavor", func() {
-		deployment := &dpuservicev1alpha1.DPUDeployment{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "my-deployment",
-				Namespace: "dpf-operator-system",
-			},
-			Spec: dpuservicev1alpha1.DPUDeploymentSpec{
-				DPUs: dpuservicev1alpha1.DPUs{
-					Flavor: ptr.To(""),
-				},
-			},
-		}
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(deployment).Build()
-		ig := &IgnitionGenerator{Client: fakeClient}
-
-		_, err := ig.retrieveDPUFlavor(ctx, cr)
-		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring("Flavor is empty"))
-	})
-
-	It("should return error when DPUFlavor is not found", func() {
-		deployment := &dpuservicev1alpha1.DPUDeployment{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "my-deployment",
-				Namespace: "dpf-operator-system",
-			},
-			Spec: dpuservicev1alpha1.DPUDeploymentSpec{
-				DPUs: dpuservicev1alpha1.DPUs{
-					Flavor: ptr.To("nonexistent-flavor"),
-				},
-			},
-		}
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(deployment).Build()
-		ig := &IgnitionGenerator{Client: fakeClient}
-
-		_, err := ig.retrieveDPUFlavor(ctx, cr)
-		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring("failed to get DPUFlavor"))
-	})
-})
-
 var _ = Describe("GetSingletonDPFOperatorConfig", func() {
 	var (
 		ctx    context.Context
@@ -518,28 +424,18 @@ var _ = Describe("buildTargetIgnition", func() {
 
 	It("should produce a valid target ignition with DPF files", func() {
 		hcpJSON := buildHCPIgnitionJSON()
-		flavor := &dpuprovisioningv1alpha1.DPUFlavor{
-			Spec: dpuprovisioningv1alpha1.DPUFlavorSpec{
-				OVS: dpuprovisioningv1alpha1.DPUFlavorOVS{RawConfigScript: "#!/bin/bash\necho ovs"},
-			},
-		}
 
-		result, err := ig.buildTargetIgnition(hcpJSON, flavor, "https://new-image.example.com", 1500, false, false, false, false, "")
+		result, err := ig.buildTargetIgnition(hcpJSON, "https://new-image.example.com", 1500, false, false, false, "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result).NotTo(BeNil())
 
-		// Should have the original file + target files + common files + OVS script
 		Expect(len(result.Storage.Files)).To(BeNumerically(">", 1))
 
-		// Verify OVS script was added
-		var hasOVS bool
+		// update_ignition.py adds the OVS script and flavor on the DPU.
 		for _, f := range result.Storage.Files {
-			if f.Path == "/usr/local/bin/dpf-ovs-script.sh" {
-				hasOVS = true
-				break
-			}
+			Expect(f.Path).NotTo(Equal("/usr/local/bin/dpf-ovs-script.sh"))
+			Expect(f.Path).NotTo(Equal("/etc/dpf/dpuflavor.yaml"))
 		}
-		Expect(hasOVS).To(BeTrue())
 
 		var dpuAgentUnit *igntypes.Unit
 		for i := range result.Systemd.Units {
@@ -558,7 +454,7 @@ var _ = Describe("buildTargetIgnition", func() {
 
 	DescribeTable("should always configure dpu-agent with a bootstrap kubeconfig",
 		func(zeroTrust bool) {
-			result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), &dpuprovisioningv1alpha1.DPUFlavor{}, "https://new-image.example.com", 1500, zeroTrust, true, false, false, "")
+			result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), "https://new-image.example.com", 1500, zeroTrust, true, false, "")
 			Expect(err).NotTo(HaveOccurred())
 
 			var dpuAgentUnit *igntypes.Unit
@@ -579,31 +475,9 @@ var _ = Describe("buildTargetIgnition", func() {
 		Entry("zero-trust", true),
 	)
 
-	DescribeTable("should gate the dpu-agent --dpuflavor flag",
-		func(dpuFlavorFlag bool) {
-			result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), &dpuprovisioningv1alpha1.DPUFlavor{}, "https://new-image.example.com", 1500, false, false, dpuFlavorFlag, false, "")
-			Expect(err).NotTo(HaveOccurred())
-
-			var dpuAgentUnit *igntypes.Unit
-			for i := range result.Systemd.Units {
-				if result.Systemd.Units[i].Name == testDPUAgentUnitName {
-					dpuAgentUnit = &result.Systemd.Units[i]
-					break
-				}
-			}
-			Expect(dpuAgentUnit).NotTo(BeNil())
-			Expect(dpuAgentUnit.Contents).NotTo(BeNil())
-			unit := *dpuAgentUnit.Contents
-			Expect(strings.Contains(unit, "--dpuflavor /etc/dpf/dpuflavor.yaml")).To(Equal(dpuFlavorFlag))
-			Expect(unit).NotTo(ContainSubstring("{{"))
-		},
-		Entry("DPF <= 26.4 passes --dpuflavor", true),
-		Entry("DPF > 26.4 drops --dpuflavor", false),
-	)
-
 	DescribeTable("should gate the dpu-agent --skip-node-labeling flag",
 		func(skipNodeLabeling bool) {
-			result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), &dpuprovisioningv1alpha1.DPUFlavor{}, "https://new-image.example.com", 1500, false, false, false, skipNodeLabeling, "")
+			result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), "https://new-image.example.com", 1500, false, false, skipNodeLabeling, "")
 			Expect(err).NotTo(HaveOccurred())
 
 			var dpuAgentUnit *igntypes.Unit
@@ -628,7 +502,7 @@ var _ = Describe("buildTargetIgnition", func() {
 	)
 
 	It("should embed the bfb-registry environment file when a URL is provided", func() {
-		result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), &dpuprovisioningv1alpha1.DPUFlavor{}, "https://new-image.example.com", 1500, true, true, false, false, "http://192.168.1.1:30080")
+		result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), "https://new-image.example.com", 1500, true, true, false, "http://192.168.1.1:30080")
 		Expect(err).NotTo(HaveOccurred())
 
 		var registryFile *igntypes.File
@@ -643,7 +517,7 @@ var _ = Describe("buildTargetIgnition", func() {
 	})
 
 	It("should not embed the bfb-registry environment file without a URL", func() {
-		result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), &dpuprovisioningv1alpha1.DPUFlavor{}, "https://new-image.example.com", 1500, true, true, false, false, "")
+		result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), "https://new-image.example.com", 1500, true, true, false, "")
 		Expect(err).NotTo(HaveOccurred())
 
 		for i := range result.Storage.Files {
@@ -676,25 +550,22 @@ var _ = Describe("buildTargetIgnition", func() {
 			},
 		}
 		data, _ := json.Marshal(ign)
-		flavor := &dpuprovisioningv1alpha1.DPUFlavor{}
 
-		result, err := ig.buildTargetIgnition(data, flavor, "https://new-image.example.com", 1500, false, false, false, false, "")
+		result, err := ig.buildTargetIgnition(data, "https://new-image.example.com", 1500, false, false, false, "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Ignition.Version).To(Equal("3.2.0"))
 	})
 
 	It("should return error for invalid JSON", func() {
-		flavor := &dpuprovisioningv1alpha1.DPUFlavor{}
-		_, err := ig.buildTargetIgnition([]byte("not-json"), flavor, "https://example.com", 1500, false, false, false, false, "")
+		_, err := ig.buildTargetIgnition([]byte("not-json"), "https://example.com", 1500, false, false, false, "")
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("failed to parse HCP ignition"))
 	})
 
 	It("should skip MTU configuration when MTU is 1500", func() {
 		hcpJSON := buildHCPIgnitionJSON()
-		flavor := &dpuprovisioningv1alpha1.DPUFlavor{}
 
-		result, err := ig.buildTargetIgnition(hcpJSON, flavor, "https://example.com", 1500, false, false, false, false, "")
+		result, err := ig.buildTargetIgnition(hcpJSON, "https://example.com", 1500, false, false, false, "")
 		Expect(err).NotTo(HaveOccurred())
 
 		// No p0/p1/pf0hpf/pf1hpf NM connections should be added
@@ -705,9 +576,8 @@ var _ = Describe("buildTargetIgnition", func() {
 
 	It("should apply MTU configuration when MTU is not 1500", func() {
 		hcpJSON := buildHCPIgnitionJSON()
-		flavor := &dpuprovisioningv1alpha1.DPUFlavor{}
 
-		result, err := ig.buildTargetIgnition(hcpJSON, flavor, "https://example.com", 9000, false, false, false, false, "")
+		result, err := ig.buildTargetIgnition(hcpJSON, "https://example.com", 9000, false, false, false, "")
 		Expect(err).NotTo(HaveOccurred())
 
 		// Should have p0 NM connection with MTU
@@ -723,14 +593,8 @@ var _ = Describe("buildTargetIgnition", func() {
 
 	It("should exclude pf-monitor.service from systemd units in zero-trust mode", func() {
 		hcpJSON := buildHCPIgnitionJSON()
-		flavor := &dpuprovisioningv1alpha1.DPUFlavor{
-			Spec: dpuprovisioningv1alpha1.DPUFlavorSpec{
-				DpuMode: dpuprovisioningv1alpha1.ZeroTrustMode,
-				OVS:     dpuprovisioningv1alpha1.DPUFlavorOVS{RawConfigScript: "#!/bin/bash\necho ovs"},
-			},
-		}
 
-		result, err := ig.buildTargetIgnition(hcpJSON, flavor, "https://new-image.example.com", 1500, true, true, false, false, "")
+		result, err := ig.buildTargetIgnition(hcpJSON, "https://new-image.example.com", 1500, true, true, false, "")
 		Expect(err).NotTo(HaveOccurred())
 
 		for _, u := range result.Systemd.Units {
@@ -741,14 +605,8 @@ var _ = Describe("buildTargetIgnition", func() {
 
 	It("should exclude pf-monitor.sh file in zero-trust mode", func() {
 		hcpJSON := buildHCPIgnitionJSON()
-		flavor := &dpuprovisioningv1alpha1.DPUFlavor{
-			Spec: dpuprovisioningv1alpha1.DPUFlavorSpec{
-				DpuMode: dpuprovisioningv1alpha1.ZeroTrustMode,
-				OVS:     dpuprovisioningv1alpha1.DPUFlavorOVS{RawConfigScript: "#!/bin/bash\necho ovs"},
-			},
-		}
 
-		result, err := ig.buildTargetIgnition(hcpJSON, flavor, "https://new-image.example.com", 1500, true, true, false, false, "")
+		result, err := ig.buildTargetIgnition(hcpJSON, "https://new-image.example.com", 1500, true, true, false, "")
 		Expect(err).NotTo(HaveOccurred())
 
 		for _, f := range result.Storage.Files {
@@ -759,13 +617,8 @@ var _ = Describe("buildTargetIgnition", func() {
 
 	It("should include pf-monitor in non-zero-trust mode", func() {
 		hcpJSON := buildHCPIgnitionJSON()
-		flavor := &dpuprovisioningv1alpha1.DPUFlavor{
-			Spec: dpuprovisioningv1alpha1.DPUFlavorSpec{
-				OVS: dpuprovisioningv1alpha1.DPUFlavorOVS{RawConfigScript: "#!/bin/bash\necho ovs"},
-			},
-		}
 
-		result, err := ig.buildTargetIgnition(hcpJSON, flavor, "https://new-image.example.com", 1500, false, false, false, false, "")
+		result, err := ig.buildTargetIgnition(hcpJSON, "https://new-image.example.com", 1500, false, false, false, "")
 		Expect(err).NotTo(HaveOccurred())
 
 		var hasPfMonitorUnit, hasPfMonitorFile bool
@@ -794,14 +647,8 @@ var _ = Describe("buildTargetIgnition", func() {
 
 	It("should keep other systemd units in zero-trust mode", func() {
 		hcpJSON := buildHCPIgnitionJSON()
-		flavor := &dpuprovisioningv1alpha1.DPUFlavor{
-			Spec: dpuprovisioningv1alpha1.DPUFlavorSpec{
-				DpuMode: dpuprovisioningv1alpha1.ZeroTrustMode,
-				OVS:     dpuprovisioningv1alpha1.DPUFlavorOVS{RawConfigScript: "#!/bin/bash\necho ovs"},
-			},
-		}
 
-		result, err := ig.buildTargetIgnition(hcpJSON, flavor, "https://new-image.example.com", 1500, true, true, false, false, "")
+		result, err := ig.buildTargetIgnition(hcpJSON, "https://new-image.example.com", 1500, true, true, false, "")
 		Expect(err).NotTo(HaveOccurred())
 
 		unitNames := make(map[string]bool)
@@ -825,12 +672,7 @@ var _ = Describe("buildLiveIgnition", func() {
 	It("should produce live ignition with embedded target at /var/target.ign", func() {
 		targetIgnition := ignition.NewEmptyIgnition("3.4.0")
 		hcpJSON, _ := json.Marshal(ignition.NewEmptyIgnition("3.4.0"))
-		flavor := &dpuprovisioningv1alpha1.DPUFlavor{
-			Spec: dpuprovisioningv1alpha1.DPUFlavorSpec{
-				OVS: dpuprovisioningv1alpha1.DPUFlavorOVS{RawConfigScript: "#!/bin/bash\necho ovs"},
-			},
-		}
-		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, flavor, false, false, false, false)
+		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, false, false, false, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Ignition.Version).To(Equal(testIgnitionVersion))
 
@@ -857,6 +699,18 @@ var _ = Describe("buildLiveIgnition", func() {
 		Expect(envFile).NotTo(BeNil())
 		Expect(*envFile.Contents.Source).To(ContainSubstring("ControlPlaneMTU={{.ControlPlaneMTU}}"))
 		Expect(*envFile.Contents.Source).NotTo(ContainSubstring("BFBRegistryURL="))
+
+		var flavorFile *igntypes.File
+		for i := range result.Storage.Files {
+			if result.Storage.Files[i].Path == "/etc/dpf/dpuflavor.yaml" {
+				flavorFile = &result.Storage.Files[i]
+				break
+			}
+		}
+		Expect(flavorFile).NotTo(BeNil())
+		Expect(*flavorFile.Mode).To(Equal(0644))
+		Expect(*flavorFile.Contents.Source).To(Equal("data:;base64,{{ .DPUFlavorYAML | b64enc }}"))
+		Expect(flavorFile.Contents.Compression).To(BeNil(), "DPF must substitute the template before decoding")
 	})
 
 	DescribeTable("should always embed the bootstrap kubeconfig template",
@@ -864,7 +718,7 @@ var _ = Describe("buildLiveIgnition", func() {
 			targetIgnition := ignition.NewEmptyIgnition("3.4.0")
 			hcpJSON, err := json.Marshal(ignition.NewEmptyIgnition("3.4.0"))
 			Expect(err).NotTo(HaveOccurred())
-			result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, &dpuprovisioningv1alpha1.DPUFlavor{}, zeroTrust, true, false, false)
+			result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, zeroTrust, true, false, false)
 			Expect(err).NotTo(HaveOccurred())
 
 			var kubeconfigs []igntypes.File
@@ -891,12 +745,7 @@ var _ = Describe("buildLiveIgnition", func() {
 		}
 		hcpJSON, _ := json.Marshal(hcpIgnition)
 
-		flavor := &dpuprovisioningv1alpha1.DPUFlavor{
-			Spec: dpuprovisioningv1alpha1.DPUFlavorSpec{
-				OVS: dpuprovisioningv1alpha1.DPUFlavorOVS{RawConfigScript: "#!/bin/bash\necho ovs"},
-			},
-		}
-		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, flavor, false, false, false, false)
+		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, false, false, false, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Passwd.Users).To(HaveLen(1))
 		Expect(result.Passwd.Users[0].Name).To(Equal("core"))
@@ -905,21 +754,15 @@ var _ = Describe("buildLiveIgnition", func() {
 	It("should work when HCP ignition has no passwd", func() {
 		targetIgnition := ignition.NewEmptyIgnition("3.4.0")
 		hcpJSON, _ := json.Marshal(ignition.NewEmptyIgnition("3.4.0"))
-		flavor := &dpuprovisioningv1alpha1.DPUFlavor{
-			Spec: dpuprovisioningv1alpha1.DPUFlavorSpec{
-				OVS: dpuprovisioningv1alpha1.DPUFlavorOVS{RawConfigScript: "#!/bin/bash\necho ovs"},
-			},
-		}
-		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, flavor, false, false, false, false)
+		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, false, false, false, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Passwd.Users).To(BeEmpty())
 	})
 
 	It("should return error for invalid HCP JSON", func() {
 		targetIgnition := ignition.NewEmptyIgnition("3.4.0")
-		flavor := &dpuprovisioningv1alpha1.DPUFlavor{}
 
-		_, err := ig.buildLiveIgnition(targetIgnition, []byte("invalid"), flavor, false, false, false, false)
+		_, err := ig.buildLiveIgnition(targetIgnition, []byte("invalid"), false, false, false, false)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("failed to parse HCP ignition for passwd"))
 	})
@@ -929,12 +772,7 @@ var _ = Describe("buildLiveIgnition", func() {
 			targetIgnition := ignition.NewEmptyIgnition("3.4.0")
 			hcpJSON, err := json.Marshal(ignition.NewEmptyIgnition("3.4.0"))
 			Expect(err).NotTo(HaveOccurred())
-			flavor := &dpuprovisioningv1alpha1.DPUFlavor{
-				Spec: dpuprovisioningv1alpha1.DPUFlavorSpec{
-					OVS: dpuprovisioningv1alpha1.DPUFlavorOVS{RawConfigScript: "#!/bin/bash\necho ovs"},
-				},
-			}
-			result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, flavor, zeroTrust, true, bfbRegistryURLTemplate, false)
+			result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, zeroTrust, true, bfbRegistryURLTemplate, false)
 			Expect(err).NotTo(HaveOccurred())
 
 			var envFile *igntypes.File

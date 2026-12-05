@@ -5,12 +5,17 @@ import json
 import os
 import sys
 
+import yaml
+
 IGNITION_FILE = sys.argv[1]
 ENV_FILE = '/etc/dpf/environment'
 BOOTSTRAP_KUBECONFIG = '/var/lib/dpf/dpuagent/bootstrap-kubeconfig'
 CA_TRUST_BUNDLE = '/etc/pki/ca-trust/source/anchors/dpf-ca.crt'
+DPU_FLAVOR = '/etc/dpf/dpuflavor.yaml'
+OVS_SCRIPT = '/usr/local/bin/dpf-ovs-script.sh'
 
 ignition = json.load(open(IGNITION_FILE))
+flavor_spec = (yaml.safe_load(open(DPU_FLAVOR)) or {}).get('spec') or {}
 
 
 def add_file(path, mode, source):
@@ -26,6 +31,36 @@ def add_file(path, mode, source):
         }
     })
 
+
+def b64_source(data):
+    return 'data:;base64,' + base64.b64encode(data.encode()).decode()
+
+
+# Flavor configFiles go first so they win on path collisions, matching
+# Ignition merge semantics: override replaces contents, append adds to them.
+# agent-applied files are written later by dpu-agent.
+def apply_config_files(config_files):
+    files = ignition.setdefault('storage', {}).setdefault('files', [])
+    for cf in config_files:
+        if cf.get('type', 'cloud-init') != 'cloud-init' or not cf.get('path'):
+            continue
+        if cf.get('raw') is None:
+            raise ValueError('config file %s has no raw content' % cf['path'])
+        mode = int(cf.get('permissions') or '0644', 8)
+        source = b64_source(cf['raw'])
+        entry = next((f for f in files if f.get('path') == cf['path']), None)
+        if entry is None:
+            entry = {'path': cf['path']}
+            files.append(entry)
+        entry['mode'] = mode
+        if cf.get('operation') == 'append':
+            entry.setdefault('append', []).append({'source': source})
+        else:
+            entry['overwrite'] = True
+            entry['contents'] = {'source': source}
+
+
+apply_config_files(flavor_spec.get('configFiles') or [])
 
 hostname: str = open('/etc/hostname').read().strip()
 add_file('/etc/hostname', 420, 'data:,' + hostname)
@@ -59,6 +94,9 @@ if ca_bundle.strip():
             'source': 'data:;base64,' + base64.b64encode(ca_bundle).decode()
         }
     })
+
+ovs_script = (flavor_spec.get('ovs') or {}).get('rawConfigScript') or ''
+add_file(OVS_SCRIPT, 493, b64_source(ovs_script))
 
 with open(IGNITION_FILE, 'w') as f:
     json.dump(ignition, f, indent=4)
