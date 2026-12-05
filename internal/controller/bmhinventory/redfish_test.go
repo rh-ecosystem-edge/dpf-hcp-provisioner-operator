@@ -118,6 +118,54 @@ func TestHTTPRedfishClientSerialNumbers(t *testing.T) {
 	}
 }
 
+func TestHTTPRedfishClientSubCollectionStatus(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		wantErr error
+	}{
+		{name: "server error is transient", status: http.StatusInternalServerError, wantErr: ErrBMCUnavailable},
+		{name: "not found is optional", status: http.StatusNotFound},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			write := func(w http.ResponseWriter, body string) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+			}
+			mux.HandleFunc("/redfish/v1/Chassis", func(w http.ResponseWriter, _ *http.Request) {
+				write(w, `{"Members":[{"@odata.id":"/redfish/v1/Chassis/C1"}]}`)
+			})
+			mux.HandleFunc("/redfish/v1/Chassis/C1", func(w http.ResponseWriter, _ *http.Request) {
+				write(w, `{"PCIeDevices":{"@odata.id":"/redfish/v1/Chassis/C1/PCIeDevices"}}`)
+			})
+			mux.HandleFunc("/redfish/v1/Chassis/C1/PCIeDevices", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(test.status)
+			})
+			mux.HandleFunc("/redfish/v1/Systems", func(w http.ResponseWriter, _ *http.Request) {
+				write(w, `{"Members":[]}`)
+			})
+
+			server := httptest.NewTLSServer(mux)
+			defer server.Close()
+
+			_, err := NewHTTPRedfishClient().SerialNumbers(
+				context.Background(), server.URL, Credentials{Username: "root", Password: "calvin"}, true)
+			if test.wantErr == nil {
+				if err != nil {
+					t.Fatalf("err = %v, want nil for an optional 404", err)
+				}
+				return
+			}
+			if !errors.Is(err, test.wantErr) {
+				t.Fatalf("err = %v, want %v", err, test.wantErr)
+			}
+		})
+	}
+}
+
 func TestHTTPRedfishClientInsecureTLS(t *testing.T) {
 	server := httptest.NewUnstartedServer(idracHandler("root", "calvin"))
 	server.Config.ErrorLog = log.New(io.Discard, "", 0)

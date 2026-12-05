@@ -47,6 +47,18 @@ serials untouched. Authentication and unsupported-configuration failures retry
 at the 10-minute resync; transient network or 5xx failures retry after a minute.
 Neither returns a reconcile error, so there is no error-backoff loop.
 
+A BMC that answers but has not populated its inventory yet — the post-power-on
+race fixed in openshift-dpf #545 — is handled separately. When the scan finds
+no NVIDIA serial at all and the BMH hardware reports a DPU (BlueField-2,
+BlueField-3, BlueField-4, or the ConnectX-9 cards of a BlueField-4 CMX), or the
+hardware is not inspected yet on a fresh BMH, the resolver retries every 10
+seconds for two minutes with a `NotReady` reason and a `BMCSerialNotReady`
+event, then falls back to the resync. A host whose hardware shows no DPU
+settles immediately. Last good serials are never cleared on this path. Errors
+from optional sub-collections are ignored only when they mean absent/forbidden
+(4xx); a 5xx or timeout makes the whole scan transient, so a half-ready BMC is
+retried instead of being read as "no serial".
+
 ## Notifier
 
 `internal/controller/hostreboot` reconciles each `ManagedCluster`:

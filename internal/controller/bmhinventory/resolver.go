@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
@@ -27,6 +28,9 @@ const (
 	EventDPUSerialNotFound = "DPUSerialNotFound"
 	// EventBMCRedfishError means the BMC could not be read.
 	EventBMCRedfishError = "BMCRedfishError"
+	// EventBMCSerialNotReady means the BMC answered but its inventory is not
+	// populated yet; the resolver retries quickly for a bounded window.
+	EventBMCSerialNotReady = "BMCSerialNotReady"
 )
 
 // Resolver discovers DPU serials from a host BMC and writes them onto the BMH.
@@ -35,6 +39,11 @@ type Resolver struct {
 	Redfish  RedfishClient
 	Recorder record.EventRecorder
 	Resync   time.Duration
+
+	// notReadyMu guards the bounded fast-retry counters used when a BMC
+	// answers before it has populated its inventory.
+	notReadyMu       sync.Mutex
+	notReadyAttempts map[types.UID]int
 }
 
 // +kubebuilder:rbac:groups=metal3.io,resources=baremetalhosts,verbs=get;list;watch;patch
@@ -51,6 +60,7 @@ func (r *Resolver) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !bmh.DeletionTimestamp.IsZero() {
+		r.clearNotReady(&bmh)
 		return ctrl.Result{}, nil
 	}
 	logger := log.FromContext(ctx).WithValues("bmh", req.NamespacedName, "bmc", BMCAddressHost(bmh.Spec.BMC.Address))
@@ -118,6 +128,40 @@ func (r *Resolver) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result
 	}
 	matched := matchKnownSerials(serials, known)
 	if len(matched) == 0 {
+		if len(serials) == 0 {
+			if retry, why := shouldFastRetry(&bmh, time.Now()); retry {
+				attempt := r.nextNotReadyAttempt(&bmh)
+				if attempt <= maxNotReadyAttempts {
+					message := fmt.Sprintf("NotReady: %s (attempt %d/%d)", why, attempt, maxNotReadyAttempts)
+					if bmh.Annotations[hostmapping.BMHSerialsErrorAnnotation] != message {
+						if attempt == 1 {
+							logger.Info("BMC inventory not ready, retrying", "reason", why)
+							r.event(&bmh, EventBMCSerialNotReady, message)
+						}
+						if err := r.patchAnnotations(ctx, &bmh, map[string]any{
+							hostmapping.BMHSerialsErrorAnnotation: message,
+						}); err != nil {
+							return ctrl.Result{}, err
+						}
+					}
+					logger.V(1).Info("BMC inventory still not ready", "attempt", attempt, "reason", why)
+					requeue.RequeueAfter = notReadyRetryDelay
+					return requeue, nil
+				}
+				message := fmt.Sprintf("NotReady: %s (gave up after %d attempts)", why, maxNotReadyAttempts)
+				if bmh.Annotations[hostmapping.BMHSerialsErrorAnnotation] != message {
+					logger.Info("BMC inventory still not ready after the fast window", "reason", why)
+					r.event(&bmh, EventDPUSerialNotFound, message)
+					if err := r.patchAnnotations(ctx, &bmh, map[string]any{
+						hostmapping.BMHSerialsErrorAnnotation: message,
+					}); err != nil {
+						return ctrl.Result{}, err
+					}
+				}
+				return requeue, nil
+			}
+		}
+		r.clearNotReady(&bmh)
 		logger.Info("no DPU serial matched the BMC inventory")
 		r.event(&bmh, EventDPUSerialNotFound,
 			"no NVIDIA/Mellanox serial from the BMC matches a DPUDevice")
@@ -130,6 +174,7 @@ func (r *Resolver) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result
 		}
 		return requeue, nil
 	}
+	r.clearNotReady(&bmh)
 
 	annotations := map[string]any{}
 	if _, hadError := bmh.Annotations[hostmapping.BMHSerialsErrorAnnotation]; hadError {

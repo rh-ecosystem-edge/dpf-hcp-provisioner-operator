@@ -161,14 +161,24 @@ func collectRoot(ctx context.Context, httpClient *http.Client, base, rootPath st
 		if err := getJSON(ctx, httpClient, joinURL(base, member.ODataID), creds, &res); err != nil {
 			return err
 		}
-		collectRawDevices(ctx, httpClient, base, res.PCIeDevices, creds, serials)
-		collectRawDevices(ctx, httpClient, base, res.NetworkAdapters, creds, serials)
+		collectErr := collectRawDevices(ctx, httpClient, base, res.PCIeDevices, creds, serials)
+		if isTransientInventoryError(collectErr) {
+			return collectErr
+		}
+		collectErr = collectRawDevices(ctx, httpClient, base, res.NetworkAdapters, creds, serials)
+		if isTransientInventoryError(collectErr) {
+			return collectErr
+		}
 		// Some BMCs expose the collections directly without links.
 		if len(bytes.TrimSpace(res.PCIeDevices)) == 0 {
-			_ = collectDevices(ctx, httpClient, joinURL(base, member.ODataID+"/PCIeDevices"), creds, serials)
+			if err := collectDevices(ctx, httpClient, joinURL(base, member.ODataID+"/PCIeDevices"), creds, serials); isTransientInventoryError(err) {
+				return err
+			}
 		}
 		if len(bytes.TrimSpace(res.NetworkAdapters)) == 0 {
-			_ = collectDevices(ctx, httpClient, joinURL(base, member.ODataID+"/NetworkAdapters"), creds, serials)
+			if err := collectDevices(ctx, httpClient, joinURL(base, member.ODataID+"/NetworkAdapters"), creds, serials); isTransientInventoryError(err) {
+				return err
+			}
 		}
 	}
 	return nil
@@ -176,21 +186,22 @@ func collectRoot(ctx context.Context, httpClient *http.Client, base, rootPath st
 
 // collectRawDevices accepts the three shapes seen in the field: a collection
 // reference, an inline array of device objects, or an inline array of links.
-func collectRawDevices(ctx context.Context, httpClient *http.Client, base string, raw json.RawMessage, creds Credentials, serials map[string]struct{}) {
+// It returns only errors worth retrying; unsupported or forbidden optional
+// sub-resources are ignored.
+func collectRawDevices(ctx context.Context, httpClient *http.Client, base string, raw json.RawMessage, creds Credentials, serials map[string]struct{}) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return
+		return nil
 	}
 
 	var ref odataRef
 	if err := json.Unmarshal(trimmed, &ref); err == nil && ref.ODataID != "" {
-		_ = collectDevices(ctx, httpClient, joinURL(base, ref.ODataID), creds, serials)
-		return
+		return collectDevices(ctx, httpClient, joinURL(base, ref.ODataID), creds, serials)
 	}
 
 	var devices []device
 	if err := json.Unmarshal(trimmed, &devices); err != nil {
-		return
+		return nil
 	}
 	for _, dev := range devices {
 		addDevice(dev, serials)
@@ -199,11 +210,22 @@ func collectRawDevices(ctx context.Context, httpClient *http.Client, base string
 	var refs []odataRef
 	if err := json.Unmarshal(trimmed, &refs); err == nil {
 		for _, ref := range refs {
-			if ref.ODataID != "" {
-				_ = collectDevice(ctx, httpClient, base, ref.ODataID, creds, serials)
+			if ref.ODataID == "" {
+				continue
+			}
+			if err := collectDevice(ctx, httpClient, base, ref.ODataID, creds, serials); isTransientInventoryError(err) {
+				return err
 			}
 		}
 	}
+	return nil
+}
+
+// isTransientInventoryError reports whether an optional sub-resource failed in
+// a way a retry may fix. Unsupported or forbidden sub-resources are ignored so
+// one vendor quirk cannot fail the whole scan.
+func isTransientInventoryError(err error) bool {
+	return errors.Is(err, ErrBMCUnavailable)
 }
 
 func collectDevices(ctx context.Context, httpClient *http.Client, collectionURL string, creds Credentials, serials map[string]struct{}) error {
