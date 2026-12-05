@@ -14,8 +14,10 @@ const (
 	// for the same race: a BMC that answers Redfish before it has populated its
 	// inventory must be retried quickly, not at the 10-minute resync.
 	notReadyRetryDelay = 10 * time.Second
-	// maxNotReadyAttempts bounds the fast window to two minutes.
-	maxNotReadyAttempts = 12
+	// notReadyWindow bounds the fast retry to two minutes from the first
+	// NotReady observation. It is time-based, not attempt-counted, so a spurious
+	// reconcile cannot consume the window.
+	notReadyWindow = 2 * time.Minute
 	// freshBMHWindow keeps the fast retry for hosts whose inspection has not
 	// populated status.hardware yet, without retrying settled non-DPU hosts.
 	freshBMHWindow = 15 * time.Minute
@@ -70,17 +72,16 @@ func hasDPUHardware(bmh *bmov1alpha1.BareMetalHost) bool {
 }
 
 // hardwareKnown distinguishes "inspected, no DPU" from "not inspected yet".
+// Only the NIC list is a reliable inspection marker: SystemVendor can be set
+// while the PCIe/NIC walk is still in progress.
 func hardwareKnown(bmh *bmov1alpha1.BareMetalHost) bool {
-	hardware := bmh.Status.HardwareDetails
-	if hardware == nil {
-		return false
-	}
-	return len(hardware.NIC) > 0 || hardware.SystemVendor.Manufacturer != ""
+	return bmh.Status.HardwareDetails != nil && len(bmh.Status.HardwareDetails.NIC) > 0
 }
 
-// bmhFresh covers the gap between BMH creation/power-on and inspection, where
-// status.hardware is still empty. The timestamps are the latest evidence that
-// the host is new or was just provisioned.
+// bmhFresh covers the gap between BMH power-on and inspection, where
+// status.hardware is still empty. BMO's provisioning state and operation
+// history are the evidence; object creation time is deliberately not used
+// (an imported or recreated object can carry a misleading timestamp).
 func bmhFresh(bmh *bmov1alpha1.BareMetalHost, now time.Time) bool {
 	switch bmh.Status.Provisioning.State {
 	case bmov1alpha1.StateRegistering, bmov1alpha1.StatePreparing, bmov1alpha1.StateProvisioning:
@@ -88,7 +89,6 @@ func bmhFresh(bmh *bmov1alpha1.BareMetalHost, now time.Time) bool {
 	}
 	cutoff := now.Add(-freshBMHWindow)
 	for _, timestamp := range []metav1.Time{
-		bmh.CreationTimestamp,
 		bmh.Status.OperationHistory.Register.End,
 		bmh.Status.OperationHistory.Provision.Start,
 		bmh.Status.OperationHistory.Provision.End,
@@ -116,20 +116,48 @@ func isDPUModel(model string) bool {
 	return ok
 }
 
-// nextNotReadyAttempt counts the fast retries for one BMH. The map is bounded
-// by the number of BMHs and reset as soon as the inventory resolves.
-func (r *Resolver) nextNotReadyAttempt(bmh *bmov1alpha1.BareMetalHost) int {
+// notReadyState is the bounded fast-retry window for one BMH. The window is
+// time-based: repeated reconciles inside it (for example the 10 s requeue) do
+// not shorten it.
+type notReadyState struct {
+	since  time.Time
+	reason string
+	gaveUp bool
+}
+
+// noteNotReady records a NotReady observation for a BMH and reports how long it
+// has been not ready, whether the window is exhausted, and whether this is the
+// first observation for the current reason. A reason change (for example
+// inspection completing and reporting a BlueField) starts a fresh window.
+func (r *Resolver) noteNotReady(bmh *bmov1alpha1.BareMetalHost, reason string) (elapsed time.Duration, gaveUp, first bool) {
 	r.notReadyMu.Lock()
 	defer r.notReadyMu.Unlock()
-	if r.notReadyAttempts == nil {
-		r.notReadyAttempts = make(map[types.UID]int)
+	if r.notReadyStates == nil {
+		r.notReadyStates = make(map[types.UID]*notReadyState)
 	}
-	r.notReadyAttempts[bmh.UID]++
-	return r.notReadyAttempts[bmh.UID]
+	now := r.now()
+	state, ok := r.notReadyStates[bmh.UID]
+	if !ok || state.reason != reason {
+		state = &notReadyState{since: now, reason: reason}
+		r.notReadyStates[bmh.UID] = state
+		first = true
+	}
+	elapsed = now.Sub(state.since)
+	if !state.gaveUp && elapsed > notReadyWindow {
+		state.gaveUp = true
+	}
+	return elapsed, state.gaveUp, first
 }
 
 func (r *Resolver) clearNotReady(bmh *bmov1alpha1.BareMetalHost) {
 	r.notReadyMu.Lock()
 	defer r.notReadyMu.Unlock()
-	delete(r.notReadyAttempts, bmh.UID)
+	delete(r.notReadyStates, bmh.UID)
+}
+
+func (r *Resolver) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
 }

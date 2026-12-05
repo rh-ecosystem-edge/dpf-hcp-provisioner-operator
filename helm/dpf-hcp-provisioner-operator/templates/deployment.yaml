@@ -65,6 +65,9 @@ spec:
         {{- if .Values.hostAPI.enabled }}
         - --host-api-bind-address=:{{ .Values.hostAPI.port }}
         - --host-api-cert-dir=/var/host-api-cert
+        {{- else }}
+        # Disable the server explicitly; the binary defaults to :8082.
+        - --host-api-bind-address=0
         {{- end }}
         {{- if .Values.logLevel }}
         - --zap-log-level={{ .Values.logLevel }}

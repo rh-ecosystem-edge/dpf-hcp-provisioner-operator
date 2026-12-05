@@ -50,7 +50,7 @@ func TestBuildHostMapStatuses(t *testing.T) {
 				if entry.Machine == nil || entry.Machine.Name != "tenant-workers-zjx7t-6xq4z" {
 					t.Fatalf("machine = %#v", entry.Machine)
 				}
-				if entry.Node != "e8-9e-49-91-b1-3e" {
+				if entry.Node != testNodeName {
 					t.Fatalf("node = %q", entry.Node)
 				}
 				if entry.Host != testBMHName {
@@ -176,6 +176,56 @@ func TestBuildHostMapStatuses(t *testing.T) {
 				test.check(t, entry)
 			}
 		})
+	}
+}
+
+func TestResolveEntriesPopulatesUIDs(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.live = false
+	entry := resolveOne(t, fixture)
+	if entry.DPU == nil || entry.DPU.UID != "dpu-uid" {
+		t.Fatalf("dpu = %#v, want its UID populated", entry.DPU)
+	}
+	if entry.DPUNode == nil || entry.DPUNode.UID != "dpunode-uid" {
+		t.Fatalf("dpuNode = %#v, want its UID populated", entry.DPUNode)
+	}
+}
+
+func TestResolveEntriesKeepsALiveDPUNodeWithoutADPU(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.omitDPU = true
+	fixture.live = true
+	r, c, _ := newReconciler(t, fixtureObjects(fixture)...)
+	setNodeAnnotation(t, c, BMHAnnotation, "clusters-tenant/nvd-srv-23")
+
+	entries, err := r.resolveEntries(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("entries = %#v, want exactly one synthesized row", entries)
+	}
+	entry := entries[0]
+	if entry.DPU != nil || entry.Serial != "" {
+		t.Fatalf("dpu = %#v serial = %q, want no DPU for a node without one", entry.DPU, entry.Serial)
+	}
+	if entry.DPUNode == nil || entry.DPUNode.Name != "dpu-node-worker-1" {
+		t.Fatalf("dpuNode = %#v, want the live DPUNode", entry.DPUNode)
+	}
+	if !entry.RebootRequired || entry.Status != StatusRebootRequired || entry.MappingStatus != StatusSynced {
+		t.Fatalf("entry = %#v, want a live reboot resolved through the evidence", entry)
+	}
+	if entry.Cluster != testClusterName || entry.Host != testBMHName {
+		t.Fatalf("cluster = %q host = %q, want the evidence-resolved tenant and host", entry.Cluster, entry.Host)
+	}
+}
+
+func TestResolveEntriesDoesNotDuplicateALiveNodeWithADPU(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.live = true
+	entries := resolveFor(t, fixture)
+	if len(entries) != 1 {
+		t.Fatalf("entries = %#v, want one row for a node with a DPU", entries)
 	}
 }
 

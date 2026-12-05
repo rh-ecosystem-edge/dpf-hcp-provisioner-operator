@@ -9,6 +9,7 @@ import (
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/hostmapping"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
 func hardwareBMH(models ...string) *bmov1alpha1.BareMetalHost {
@@ -84,7 +85,18 @@ func TestReconcileNotReadyRetryPolicy(t *testing.T) {
 			name: "uninspected fresh bmh retries",
 			bmh: func() *bmov1alpha1.BareMetalHost {
 				bmh := testBMH()
-				bmh.CreationTimestamp = metav1.NewTime(time.Now().Add(-time.Minute))
+				bmh.Status.Provisioning.State = bmov1alpha1.StateRegistering
+				return bmh
+			},
+			wantDelay:  notReadyRetryDelay,
+			wantPrefix: "NotReady: ",
+			wantEvent:  EventBMCSerialNotReady,
+		},
+		{
+			name: "recent provisioning operation retries",
+			bmh: func() *bmov1alpha1.BareMetalHost {
+				bmh := testBMH()
+				bmh.Status.OperationHistory.Provision.End = metav1.NewTime(time.Now().Add(-time.Minute))
 				return bmh
 			},
 			wantDelay:  notReadyRetryDelay,
@@ -96,6 +108,22 @@ func TestReconcileNotReadyRetryPolicy(t *testing.T) {
 			bmh:       testBMH,
 			wantDelay: 10 * time.Minute,
 			wantEvent: EventDPUSerialNotFound,
+		},
+		{
+			name: "partial inspection falls back to freshness",
+			bmh: func() *bmov1alpha1.BareMetalHost {
+				bmh := testBMH()
+				// SystemVendor is populated but the NIC walk has not finished;
+				// this must not be read as "inspected, no DPU".
+				bmh.Status.HardwareDetails = &bmov1alpha1.HardwareDetails{
+					SystemVendor: bmov1alpha1.HardwareSystemVendor{Manufacturer: "Dell Inc."},
+				}
+				bmh.Status.Provisioning.State = bmov1alpha1.StateProvisioning
+				return bmh
+			},
+			wantDelay:  notReadyRetryDelay,
+			wantPrefix: "NotReady: ",
+			wantEvent:  EventBMCSerialNotReady,
 		},
 	}
 
@@ -127,6 +155,27 @@ func TestReconcileNotReadyRetryPolicy(t *testing.T) {
 	}
 }
 
+func TestReconcileNotReadyRetriesOnNonDPUSerialOnly(t *testing.T) {
+	bmh := hardwareBMH("0x15b3 0xa2dc")
+	rf := &fakeRedfish{serials: []string{"MT2228T01816"}} // a ConnectX serial, not a DPU
+	r, c, _ := newFakeResolver(t, rf, bmh, testSecret(bmh.Spec.BMC.CredentialsName))
+
+	result, err := r.Reconcile(context.Background(), requestFor(bmh))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RequeueAfter != notReadyRetryDelay {
+		t.Fatalf("RequeueAfter = %v, want the fast retry; a non-DPU serial must not settle the window", result.RequeueAfter)
+	}
+	message := bmhFrom(t, c, bmh).Annotations[hostmapping.BMHSerialsErrorAnnotation]
+	if !strings.HasPrefix(message, "NotReady: ") {
+		t.Fatalf("error annotation = %q, want NotReady", message)
+	}
+	if got := annotationOf(t, c, bmh); got != "" {
+		t.Fatalf("serials annotation = %q, want empty", got)
+	}
+}
+
 func TestReconcileNotReadyKeepsLastGoodSerials(t *testing.T) {
 	bmh := hardwareBMH("0x15b3 0xa2dc")
 	bmh.Annotations = map[string]string{hostmapping.BMHSerialsAnnotation: testSerial}
@@ -145,22 +194,32 @@ func TestReconcileNotReadyKeepsLastGoodSerials(t *testing.T) {
 	}
 }
 
-func TestReconcileNotReadyGivesUpAfterWindow(t *testing.T) {
+func TestReconcileNotReadyWindowIsTimeBased(t *testing.T) {
 	bmh := hardwareBMH("0x15b3 0xa2dc")
 	rf := &fakeRedfish{}
-	r, c, recorder := newFakeResolver(t, rf, bmh, testSecret(bmh.Spec.BMC.CredentialsName))
+	r, c, _ := newFakeResolver(t, rf, bmh, testSecret(bmh.Spec.BMC.CredentialsName))
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	r.Now = func() time.Time { return now }
 
-	var result = struct {
-		RequeueAfter time.Duration
-	}{}
-	for attempt := 0; attempt <= maxNotReadyAttempts; attempt++ {
-		res, err := r.Reconcile(context.Background(), requestFor(bmh))
+	// Many rapid reconciles must not consume the window.
+	for i := 0; i < 30; i++ {
+		result, err := r.Reconcile(context.Background(), requestFor(bmh))
 		if err != nil {
 			t.Fatal(err)
 		}
-		result.RequeueAfter = res.RequeueAfter
+		if result.RequeueAfter != notReadyRetryDelay {
+			t.Fatalf("RequeueAfter = %v at reconcile %d, want %v", result.RequeueAfter, i, notReadyRetryDelay)
+		}
+		if message := bmhFrom(t, c, bmh).Annotations[hostmapping.BMHSerialsErrorAnnotation]; strings.Contains(message, "gave up") {
+			t.Fatalf("gave up too early at reconcile %d: %q", i, message)
+		}
 	}
 
+	now = now.Add(notReadyWindow + time.Second)
+	result, err := r.Reconcile(context.Background(), requestFor(bmh))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if result.RequeueAfter != 10*time.Minute {
 		t.Fatalf("RequeueAfter = %v after the window, want the 10m resync", result.RequeueAfter)
 	}
@@ -168,7 +227,101 @@ func TestReconcileNotReadyGivesUpAfterWindow(t *testing.T) {
 	if !strings.Contains(message, "gave up") {
 		t.Fatalf("error annotation = %q, want a gave-up message", message)
 	}
-	if events := drainEvents(recorder); !strings.Contains(events, EventDPUSerialNotFound) {
-		t.Fatalf("events = %q, want %s", events, EventDPUSerialNotFound)
+}
+
+func TestReconcileConfidentScanClearsSerials(t *testing.T) {
+	bmh := hardwareBMH("0x15b3 0x101b") // inspected, no DPU
+	bmh.Annotations = map[string]string{
+		hostmapping.BMHSerialsAnnotation:      "MT2536600EMJ",
+		hostmapping.BMHSerialsErrorAnnotation: "NotReady: old",
+	}
+	rf := &fakeRedfish{}
+	r, c, _ := newFakeResolver(t, rf, bmh, testSecret(bmh.Spec.BMC.CredentialsName))
+
+	if _, err := r.Reconcile(context.Background(), requestFor(bmh)); err != nil {
+		t.Fatal(err)
+	}
+	got := bmhFrom(t, c, bmh)
+	if value, ok := got.Annotations[hostmapping.BMHSerialsAnnotation]; ok {
+		t.Fatalf("serials annotation = %q, want it cleared by a confident scan", value)
+	}
+	if value, ok := got.Annotations[hostmapping.BMHSerialsErrorAnnotation]; ok {
+		t.Fatalf("error annotation = %q, want it cleared", value)
+	}
+}
+
+func TestReconcileUnconfidentScanKeepsSerials(t *testing.T) {
+	// Inspected is unknown (no NIC list) and the host is not fresh: do not
+	// claim the serial is gone.
+	bmh := testBMH()
+	bmh.Annotations = map[string]string{hostmapping.BMHSerialsAnnotation: testSerial}
+	rf := &fakeRedfish{}
+	r, c, _ := newFakeResolver(t, rf, bmh, testSecret(bmh.Spec.BMC.CredentialsName))
+
+	if _, err := r.Reconcile(context.Background(), requestFor(bmh)); err != nil {
+		t.Fatal(err)
+	}
+	if got := annotationOf(t, c, bmh); got != testSerial {
+		t.Fatalf("serials annotation = %q, want the last good %q", got, testSerial)
+	}
+}
+
+func TestBMHUpdateNeedsReconcile(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*bmov1alpha1.BareMetalHost)
+		want   bool
+	}{
+		{
+			name: "owned serial annotation only",
+			mutate: func(b *bmov1alpha1.BareMetalHost) {
+				b.Annotations = map[string]string{hostmapping.BMHSerialsAnnotation: "X"}
+			},
+			want: false,
+		},
+		{
+			name: "owned error annotation only",
+			mutate: func(b *bmov1alpha1.BareMetalHost) {
+				b.Annotations = map[string]string{hostmapping.BMHSerialsErrorAnnotation: "NotReady"}
+			},
+			want: false,
+		},
+		{
+			name: "foreign annotation",
+			mutate: func(b *bmov1alpha1.BareMetalHost) {
+				b.Annotations = map[string]string{"example.com/foreign": "x"}
+			},
+			want: true,
+		},
+		{
+			name: "status change",
+			mutate: func(b *bmov1alpha1.BareMetalHost) {
+				b.Status.HardwareDetails = &bmov1alpha1.HardwareDetails{
+					NIC: []bmov1alpha1.NIC{{Model: "0x15b3 0xa2dc"}},
+				}
+			},
+			want: true,
+		},
+		{
+			name:   "spec change",
+			mutate: func(b *bmov1alpha1.BareMetalHost) { b.Spec.BMC.Address = "redfish-virtualmedia+https://10.6.136.9" },
+			want:   true,
+		},
+		{
+			name:   "label change",
+			mutate: func(b *bmov1alpha1.BareMetalHost) { b.Labels = map[string]string{"a": "b"} },
+			want:   true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			oldBMH := testBMH()
+			newBMH := oldBMH.DeepCopy()
+			test.mutate(newBMH)
+			got := bmhUpdateNeedsReconcile(event.UpdateEvent{ObjectOld: oldBMH, ObjectNew: newBMH})
+			if got != test.want {
+				t.Fatalf("bmhUpdateNeedsReconcile = %v, want %v", got, test.want)
+			}
+		})
 	}
 }

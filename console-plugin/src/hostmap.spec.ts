@@ -70,6 +70,21 @@ describe('parseHostsResponse', () => {
     expect(result.response?.unattributed?.[0].rebootRequired).toBe(true);
   });
 
+  it('keeps a live DPUNode reported before its DPU exists', () => {
+    const { dpu: _dpu, serial: _serial, ...nodeOnly } = validEntry;
+    const result = parseHostsResponse({
+      clusters: [
+        { cluster: 'tenant', dpus: [{ ...nodeOnly, rebootRequired: true }] },
+      ],
+    });
+    expect(result.error).toBeNull();
+    expect(result.response?.clusters[0].dpus).toHaveLength(1);
+    expect(result.response?.clusters[0].dpus[0].dpu).toBeUndefined();
+    expect(result.response?.clusters[0].dpus[0].dpuNode?.name).toBe(
+      'dpu-node-worker-1',
+    );
+  });
+
   it('defaults a missing dpus array to empty', () => {
     const result = parseHostsResponse({ clusters: [{ cluster: 'tenant' }] });
     expect(result.response?.clusters[0].dpus).toEqual([]);

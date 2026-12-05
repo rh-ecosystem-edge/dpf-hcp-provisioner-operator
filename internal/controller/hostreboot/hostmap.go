@@ -49,7 +49,7 @@ type hostLookup struct {
 	reason       string
 }
 
-// resolveCache avoids listing every Agent once per DPU in a single reconcile.
+// resolveCache avoids listing every Agent once per DPU in a single response.
 type resolveCache struct {
 	agents *unstructured.UnstructuredList
 }
@@ -108,10 +108,30 @@ func (r *Reconciler) resolveEntries(ctx context.Context) ([]HostMapEntry, error)
 	}
 
 	entries := make([]HostMapEntry, 0, len(dpus.Items))
+	covered := make(map[string]struct{}, len(dpus.Items))
 	for i := range dpus.Items {
 		dpu := &dpus.Items[i]
 		node := nodeByKey[refKey(SourceRef{Namespace: dpu.Namespace, Name: dpu.Spec.DPUNodeName})]
+		if node != nil {
+			covered[refKey(SourceRef{Namespace: node.Namespace, Name: node.Name})] = struct{}{}
+		}
 		entry, err := r.mapDPU(ctx, dpu, node, cache)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+	}
+	// A live request whose DPU object is missing must stay visible. Resolve the
+	// host from the DPUNode's evidence/manual annotations instead of the serial.
+	for i := range nodes.Items {
+		node := &nodes.Items[i]
+		if !IsLiveRequest(node) {
+			continue
+		}
+		if _, ok := covered[refKey(SourceRef{Namespace: node.Namespace, Name: node.Name})]; ok {
+			continue
+		}
+		entry, err := r.mapDPUNodeOnly(ctx, node, cache)
 		if err != nil {
 			return nil, err
 		}
@@ -141,8 +161,9 @@ func (r *Reconciler) mapDPU(
 	node *provisioningv1alpha1.DPUNode,
 	cache *resolveCache,
 ) (HostMapEntry, error) {
+	dpuRef := objectRef(dpu)
 	entry := HostMapEntry{
-		DPU:           objectRef(dpu),
+		DPU:           &dpuRef,
 		Serial:        dpu.Spec.SerialNumber,
 		MappingStatus: StatusSynced,
 	}
@@ -157,6 +178,34 @@ func (r *Reconciler) mapDPU(
 	if err != nil {
 		return HostMapEntry{}, err
 	}
+	applyLink(&entry, link)
+	finishEntry(&entry, node, dpu)
+	return entry, nil
+}
+
+// mapDPUNodeOnly renders a live DPUNode that has no DPU object. The serial
+// chain cannot run, so the host and tenant come only from the evidence/manual
+// annotations; the reboot flag comes straight from the DPUNode.
+func (r *Reconciler) mapDPUNodeOnly(
+	ctx context.Context,
+	node *provisioningv1alpha1.DPUNode,
+	cache *resolveCache,
+) (HostMapEntry, error) {
+	ref := objectRef(node)
+	entry := HostMapEntry{
+		DPUNode:       &ref,
+		MappingStatus: StatusSynced,
+	}
+	link, err := r.resolveLink(ctx, node, nil, cache)
+	if err != nil {
+		return HostMapEntry{}, err
+	}
+	applyLink(&entry, link)
+	finishEntry(&entry, node, nil)
+	return entry, nil
+}
+
+func applyLink(entry *HostMapEntry, link hostLink) {
 	if link.bmh != nil {
 		ref := objectRef(link.bmh)
 		entry.BMH = &ref
@@ -177,9 +226,11 @@ func (r *Reconciler) mapDPU(
 	entry.Node = link.node
 	entry.Cluster = link.cluster
 	if link.status != "" {
-		setMappingStatus(&entry, link.status, link.reason)
+		setMappingStatus(entry, link.status, link.reason)
 	}
+}
 
+func finishEntry(entry *HostMapEntry, node *provisioningv1alpha1.DPUNode, dpu *provisioningv1alpha1.DPU) {
 	if node != nil && IsLiveRequest(node) {
 		entry.RebootRequired = true
 		var since metav1.Time
@@ -195,7 +246,7 @@ func (r *Reconciler) mapDPU(
 	}
 	if entry.Node == "" && entry.MappingStatus == StatusSynced {
 		// Do not mask an incomplete mapping with NodeJoining.
-		setMappingStatus(&entry, StatusNodeJoining, "the Machine has no node yet")
+		setMappingStatus(entry, StatusNodeJoining, "the Machine has no node yet")
 	}
 
 	// Legacy projection for old console plugins: a live request keeps the old
@@ -204,7 +255,6 @@ func (r *Reconciler) mapDPU(
 	if entry.RebootRequired {
 		entry.Status = StatusRebootRequired
 	}
-	return entry, nil
 }
 
 // resolveLink applies the binding precedence:
@@ -212,10 +262,16 @@ func (r *Reconciler) mapDPU(
 //	manual agent > operator BMH evidence > serial -> BMH -> Agent
 //
 // The user owns the agent annotation; the operator owns the bmh annotation.
-// A contradiction never picks a tenant: the link becomes Ambiguous and the
-// entry is published as unattributed.
+// Live discovery wins over stale evidence, and a contradiction never picks a
+// tenant: the link becomes Ambiguous and the entry is published as
+// unattributed. A nil DPU means the node has no DPU object; the serial chain
+// is skipped and only the annotations can resolve the host.
 func (r *Reconciler) resolveLink(ctx context.Context, node *provisioningv1alpha1.DPUNode, dpu *provisioningv1alpha1.DPU, cache *resolveCache) (hostLink, error) {
-	discovered, err := r.lookupHost(ctx, dpu.Spec.SerialNumber, cache)
+	serial := ""
+	if dpu != nil {
+		serial = dpu.Spec.SerialNumber
+	}
+	discovered, err := r.lookupHost(ctx, serial, cache)
 	if err != nil {
 		return hostLink{}, err
 	}
@@ -232,7 +288,11 @@ func (r *Reconciler) resolveLink(ctx context.Context, node *provisioningv1alpha1
 		link.host = discovered.bmh.Name
 	}
 	if discovered.agent != nil {
-		link.cluster = agentCluster(discovered.agent)
+		cluster, status, reason := tenantForAgent(discovered.agent)
+		link.cluster = cluster
+		if status != "" {
+			setLinkStatus(&link, status, reason)
+		}
 	}
 
 	if node == nil {
@@ -242,88 +302,23 @@ func (r *Reconciler) resolveLink(ctx context.Context, node *provisioningv1alpha1
 	manualAgentRef, hasAgentRef := parseAnnotationRef(node.Annotations[AgentAnnotation])
 	manualBMHRef, hasBMHRef := parseAnnotationRef(node.Annotations[BMHAnnotation])
 
+	// The evidence annotation is last-known: use it only when the live serial
+	// chain found no BMH (and did not report ambiguity), or when it names the
+	// BMH that discovery just found. A discovered different BMH is authoritative.
+	evidenceMatchesDiscovery := hasBMHRef && discovered.bmh != nil &&
+		refString(manualBMHRef) == refKey(objectRef(discovered.bmh))
+	useEvidence := hasBMHRef && (evidenceMatchesDiscovery ||
+		(discovered.bmh == nil && discovered.status != StatusAmbiguous))
+
 	switch {
 	case hasAgentRef:
-		// The user's binding replaces the discovered failure status: the
-		// effective mapping is whatever the manual reference resolves to.
-		link.status, link.reason = "", ""
-		manual := newUnstructured(agentGVK)
-		err := r.Get(ctx, types.NamespacedName{Namespace: manualAgentRef.Namespace, Name: manualAgentRef.Name}, manual)
-		if err != nil {
-			if !apierrors.IsNotFound(err) {
-				return hostLink{}, err
-			}
-			// The user's override is dead. Do not silently publish another
-			// tenant; keep the host evidence but mark the mapping incomplete.
-			link.agent, link.agentMachine, link.machine, link.node = nil, nil, nil, ""
-			link.cluster = ""
-			setLinkStatus(&link, StatusAgentMissing, fmt.Sprintf("referenced Agent %s not found", refString(manualAgentRef)))
-			break
-		}
-		if discovered.agent != nil && !sameObject(discovered.agent, manual) {
-			link.agent, link.agentMachine, link.machine, link.node = manual, nil, nil, ""
-			link.cluster = ""
-			setLinkStatus(&link, StatusAmbiguous, fmt.Sprintf(
-				"configured Agent %s differs from discovered Agent %s",
-				refString(manualAgentRef), refString(objectRef(discovered.agent)),
-			))
-			break
-		}
-		link.agent, link.agentMachine, link.machine, link.node = manual, nil, nil, ""
-		link.cluster = agentCluster(manual)
-		if link.cluster == "" {
-			setLinkStatus(&link, StatusAgentUnbound, "Agent is not bound to a cluster")
-			break
-		}
-		if err := r.followMachineChain(ctx, &link); err != nil {
+		if err := r.applyManualAgent(ctx, &link, discovered, manualAgentRef); err != nil {
 			return hostLink{}, err
 		}
-
-	case hasBMHRef:
-		// The host evidence replaces a discovery failure; it is resolved to an
-		// Agent through the BMH label below.
-		link.status, link.reason = "", ""
-		var bmhObj *bmov1alpha1.BareMetalHost
-		obj := &bmov1alpha1.BareMetalHost{}
-		err := r.Get(ctx, types.NamespacedName{Namespace: manualBMHRef.Namespace, Name: manualBMHRef.Name}, obj)
-		if err != nil {
-			if !apierrors.IsNotFound(err) {
-				return hostLink{}, err
-			}
-		} else {
-			bmhObj = obj
-			link.bmh = obj
-		}
-		link.host = manualBMHRef.Name
-		agent, status, reason, err := r.agentForBMHRef(ctx, manualBMHRef, bmhObj, cache)
-		if err != nil {
+	case useEvidence:
+		if err := r.applyHostEvidence(ctx, &link, discovered, manualBMHRef, cache); err != nil {
 			return hostLink{}, err
 		}
-		if agent == nil {
-			link.agent, link.agentMachine, link.machine, link.node = nil, nil, nil, ""
-			link.cluster = ""
-			setLinkStatus(&link, status, reason)
-			break
-		}
-		if discovered.agent != nil && !sameObject(discovered.agent, agent) {
-			link.agent, link.agentMachine, link.machine, link.node = agent, nil, nil, ""
-			link.cluster = ""
-			setLinkStatus(&link, StatusAmbiguous, fmt.Sprintf(
-				"BMH evidence resolves to Agent %s, but the serial chain resolves to %s",
-				refString(objectRef(agent)), refString(objectRef(discovered.agent)),
-			))
-			break
-		}
-		link.agent, link.agentMachine, link.machine, link.node = agent, nil, nil, ""
-		link.cluster = agentCluster(agent)
-		if link.cluster == "" {
-			setLinkStatus(&link, StatusAgentUnbound, "Agent is not bound to a cluster")
-			break
-		}
-		if err := r.followMachineChain(ctx, &link); err != nil {
-			return hostLink{}, err
-		}
-
 	default:
 		if link.agent == nil {
 			// discovered already carries Unmapped/Ambiguous/AgentMissing.
@@ -332,11 +327,107 @@ func (r *Reconciler) resolveLink(ctx context.Context, node *provisioningv1alpha1
 			}
 		} else if link.cluster == "" {
 			link.agentMachine, link.machine, link.node = nil, nil, ""
-			setLinkStatus(&link, StatusAgentUnbound, "Agent is not bound to a cluster")
+			if link.status == "" {
+				setLinkStatus(&link, StatusAgentUnbound, "Agent is not bound to a cluster")
+			}
 		}
 	}
 	finalizeLink(&link)
 	return link, nil
+}
+
+// applyManualAgent resolves the user-owned Agent override. It is only trusted
+// when it describes the same physical host the serial chain found.
+func (r *Reconciler) applyManualAgent(ctx context.Context, link *hostLink, discovered hostLookup, ref SourceRef) error {
+	// The user's binding replaces the discovered failure status: the effective
+	// mapping is whatever the manual reference resolves to.
+	link.status, link.reason = "", ""
+	manual := newUnstructured(agentGVK)
+	err := r.Get(ctx, types.NamespacedName{Namespace: ref.Namespace, Name: ref.Name}, manual)
+	if err != nil {
+		if !apierrors.IsNotFound(err) {
+			return err
+		}
+		// The user's override is dead. Do not silently publish another tenant;
+		// keep the host evidence but mark the mapping incomplete.
+		link.agent, link.agentMachine, link.machine, link.node = nil, nil, nil, ""
+		link.cluster = ""
+		setLinkStatus(link, StatusAgentMissing, fmt.Sprintf("referenced Agent %s not found", refString(ref)))
+		return nil
+	}
+	if discovered.bmh != nil && !agentLinkedToBMH(manual, discovered.bmh) {
+		// A manual override must not bind an Agent installed on a different
+		// physical host than the serial chain found.
+		link.agent, link.agentMachine, link.machine, link.node = manual, nil, nil, ""
+		link.cluster = ""
+		setLinkStatus(link, StatusAmbiguous, fmt.Sprintf(
+			"configured Agent %s is not linked to the discovered BareMetalHost %s",
+			refString(ref), refKey(objectRef(discovered.bmh)),
+		))
+		return nil
+	}
+	if discovered.agent != nil && !sameObject(discovered.agent, manual) {
+		link.agent, link.agentMachine, link.machine, link.node = manual, nil, nil, ""
+		link.cluster = ""
+		setLinkStatus(link, StatusAmbiguous, fmt.Sprintf(
+			"configured Agent %s differs from discovered Agent %s",
+			refString(ref), refString(objectRef(discovered.agent)),
+		))
+		return nil
+	}
+	link.agent, link.agentMachine, link.machine, link.node = manual, nil, nil, ""
+	cluster, status, reason := tenantForAgent(manual)
+	link.cluster = cluster
+	if status != "" {
+		setLinkStatus(link, status, reason)
+		return nil
+	}
+	return r.followMachineChain(ctx, link)
+}
+
+// applyHostEvidence resolves the operator-owned BMH evidence through the Agent
+// that carries the BMH label.
+func (r *Reconciler) applyHostEvidence(ctx context.Context, link *hostLink, discovered hostLookup, ref SourceRef, cache *resolveCache) error {
+	link.status, link.reason = "", ""
+	var bmhObj *bmov1alpha1.BareMetalHost
+	obj := &bmov1alpha1.BareMetalHost{}
+	err := r.Get(ctx, types.NamespacedName{Namespace: ref.Namespace, Name: ref.Name}, obj)
+	if err != nil {
+		if !apierrors.IsNotFound(err) {
+			return err
+		}
+	} else {
+		bmhObj = obj
+		link.bmh = obj
+	}
+	link.host = ref.Name
+	agent, status, reason, err := r.agentForBMHRef(ctx, ref, bmhObj, cache)
+	if err != nil {
+		return err
+	}
+	if agent == nil {
+		link.agent, link.agentMachine, link.machine, link.node = nil, nil, nil, ""
+		link.cluster = ""
+		setLinkStatus(link, status, reason)
+		return nil
+	}
+	if discovered.agent != nil && !sameObject(discovered.agent, agent) {
+		link.agent, link.agentMachine, link.machine, link.node = agent, nil, nil, ""
+		link.cluster = ""
+		setLinkStatus(link, StatusAmbiguous, fmt.Sprintf(
+			"BMH evidence resolves to Agent %s, but the serial chain resolves to %s",
+			refString(objectRef(agent)), refString(objectRef(discovered.agent)),
+		))
+		return nil
+	}
+	link.agent, link.agentMachine, link.machine, link.node = agent, nil, nil, ""
+	cluster, status, reason := tenantForAgent(agent)
+	link.cluster = cluster
+	if status != "" {
+		setLinkStatus(link, status, reason)
+		return nil
+	}
+	return r.followMachineChain(ctx, link)
 }
 
 func (r *Reconciler) followMachineChain(ctx context.Context, link *hostLink) error {
@@ -351,6 +442,10 @@ func (r *Reconciler) followMachineChain(ctx context.Context, link *hostLink) err
 	return nil
 }
 
+// finalizeLink fills the host fallback and defaults the status. The tenant
+// association is name-based (namespace-guarded); a ManagedCluster recreated
+// under the same name cannot be distinguished from the original until the
+// deferred ClusterDeployment/ManagedCluster UID linkage exists.
 func finalizeLink(link *hostLink) {
 	if link.host == "" && link.agent != nil {
 		if name := link.agent.GetLabels()[agentBMHLabel]; name != "" {
@@ -382,8 +477,22 @@ func setMappingStatus(entry *HostMapEntry, status, reason string) {
 	}
 }
 
-func agentCluster(agent *unstructured.Unstructured) string {
-	return nestedString(agent.Object, "spec", "clusterDeploymentName", "name")
+// tenantForAgent reads the tenant from the Agent. The binding must stay inside
+// the Agent's own namespace; anything else is a malformed association, not a
+// cross-namespace grant.
+func tenantForAgent(agent *unstructured.Unstructured) (cluster, status, reason string) {
+	name := nestedString(agent.Object, "spec", "clusterDeploymentName", "name")
+	namespace := nestedString(agent.Object, "spec", "clusterDeploymentName", "namespace")
+	if name == "" {
+		return "", StatusAgentUnbound, "Agent is not bound to a cluster"
+	}
+	if namespace != "" && namespace != agent.GetNamespace() {
+		return "", StatusInvalid, fmt.Sprintf(
+			"Agent cluster binding %s/%s is outside the Agent's namespace %s",
+			namespace, name, agent.GetNamespace(),
+		)
+	}
+	return name, "", ""
 }
 
 func sameObject(left, right metav1.Object) bool {
@@ -589,7 +698,21 @@ func objectRef(obj metav1.Object) SourceRef {
 	return SourceRef{
 		Namespace: obj.GetNamespace(),
 		Name:      obj.GetName(),
+		UID:       string(obj.GetUID()),
 	}
+}
+
+// agentLinkedToBMH reports whether a manual Agent override describes the same
+// physical host the serial chain found. The BMH name label is the durable link;
+// a contradictory BMC address (both addresses known and different) rejects it.
+func agentLinkedToBMH(agent *unstructured.Unstructured, bmh *bmov1alpha1.BareMetalHost) bool {
+	if agent.GetNamespace() != bmh.Namespace {
+		return false
+	}
+	if agent.GetLabels()[agentBMHLabel] != bmh.Name {
+		return false
+	}
+	return sameBMC(agentBMCAddress(agent), bmcHost(bmh.Spec.BMC.Address))
 }
 
 func agentBMCAddress(agent *unstructured.Unstructured) string {

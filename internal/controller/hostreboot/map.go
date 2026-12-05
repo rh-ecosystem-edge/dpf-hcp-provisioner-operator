@@ -28,7 +28,8 @@ const (
 // HostMapEntry is one DPU and the host objects it resolves to. It is served by
 // the host API; nothing is stored on the cluster.
 type HostMapEntry struct {
-	DPU     SourceRef  `json:"dpu"`
+	// DPU is nil for a live DPUNode that has no DPU object yet.
+	DPU     *SourceRef `json:"dpu,omitempty"`
 	DPUNode *SourceRef `json:"dpuNode,omitempty"`
 	Serial  string     `json:"serial,omitempty"`
 	BMH     *SourceRef `json:"bmh,omitempty"`

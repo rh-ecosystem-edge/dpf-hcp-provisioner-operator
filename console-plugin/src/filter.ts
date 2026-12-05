@@ -43,7 +43,7 @@ export function filterMapRows(
       return true;
     }
     const haystack = [
-      row.dpu.name,
+      row.dpu?.name,
       row.dpuNode?.name,
       row.serial,
       row.bmh?.name,

@@ -60,6 +60,12 @@ type hostFixture struct {
 	agentUnbound bool
 	// ownerUID overrides the Machine owner UID (default machine-uid).
 	ownerUID string
+	// omitDPU removes the DPU object while keeping the live DPUNode.
+	omitDPU bool
+	// agentBMHLabel overrides the Agent's agent-install.openshift.io/bmh label.
+	agentBMHLabel string
+	// agentClusterNamespace overrides the namespace in clusterDeploymentName.
+	agentClusterNamespace string
 }
 
 func defaultFixture() hostFixture {
@@ -70,7 +76,7 @@ func defaultFixture() hostFixture {
 		agentName:   testAgentName,
 		machineName: "tenant-workers-zjx7t-6xq4z",
 		mcName:      testClusterName,
-		nodeRef:     "e8-9e-49-91-b1-3e",
+		nodeRef:     testNodeName,
 		live:        true,
 	}
 }
@@ -84,7 +90,10 @@ func fixtureObjects(f hostFixture) []client.Object {
 
 	if !f.omitMC {
 		objs = append(objs, &clusterv1.ManagedCluster{
-			ObjectMeta: metav1.ObjectMeta{Name: f.mcName, UID: types.UID("mc-uid")},
+			ObjectMeta: metav1.ObjectMeta{
+				Name: f.mcName,
+				UID:  types.UID("mc-uid"),
+			},
 		})
 	}
 
@@ -137,29 +146,39 @@ func fixtureObjects(f hostFixture) []client.Object {
 	if f.orphanDPU {
 		nodeName = ""
 	}
-	objs = append(objs, &provisioningv1alpha1.DPU{
-		ObjectMeta: metav1.ObjectMeta{Name: f.nodeName + "-" + device, Namespace: "dpf-operator-system"},
-		Spec: provisioningv1alpha1.DPUSpec{
-			DPUNodeName:   nodeName,
-			DPUDeviceName: device,
-			SerialNumber:  f.serial,
-			Cluster:       provisioningv1alpha1.K8sCluster{Name: f.dpuCluster},
-		},
-		Status: func() provisioningv1alpha1.DPUStatus {
-			if f.dpuSince.IsZero() {
-				return provisioningv1alpha1.DPUStatus{}
-			}
-			return provisioningv1alpha1.DPUStatus{Conditions: []metav1.Condition{{
-				Type:               string(provisioningv1alpha1.DPUCondRebooted),
-				Status:             metav1.ConditionFalse,
-				Reason:             ReasonWaitingForManualPowerCycleOrReboot,
-				LastTransitionTime: metav1.NewTime(f.dpuSince),
-			}}}
-		}(),
-	})
+	if !f.omitDPU {
+		objs = append(objs, &provisioningv1alpha1.DPU{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      f.nodeName + "-" + device,
+				Namespace: "dpf-operator-system",
+				UID:       types.UID("dpu-uid"),
+			},
+			Spec: provisioningv1alpha1.DPUSpec{
+				DPUNodeName:   nodeName,
+				DPUDeviceName: device,
+				SerialNumber:  f.serial,
+				Cluster:       provisioningv1alpha1.K8sCluster{Name: f.dpuCluster},
+			},
+			Status: func() provisioningv1alpha1.DPUStatus {
+				if f.dpuSince.IsZero() {
+					return provisioningv1alpha1.DPUStatus{}
+				}
+				return provisioningv1alpha1.DPUStatus{Conditions: []metav1.Condition{{
+					Type:               string(provisioningv1alpha1.DPUCondRebooted),
+					Status:             metav1.ConditionFalse,
+					Reason:             ReasonWaitingForManualPowerCycleOrReboot,
+					LastTransitionTime: metav1.NewTime(f.dpuSince),
+				}}}
+			}(),
+		})
+	}
 
 	node := &provisioningv1alpha1.DPUNode{
-		ObjectMeta: metav1.ObjectMeta{Name: f.nodeName, Namespace: "dpf-operator-system"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      f.nodeName,
+			Namespace: "dpf-operator-system",
+			UID:       types.UID("dpunode-uid"),
+		},
 		Spec: provisioningv1alpha1.DPUNodeSpec{
 			DPUs: []provisioningv1alpha1.DPURef{{Name: device}},
 		},
@@ -209,25 +228,34 @@ func fixtureObjects(f hostFixture) []client.Object {
 		if f.agentUnbound {
 			cluster = ""
 		}
+		clusterNamespace := f.agentClusterNamespace
+		if clusterNamespace == "" {
+			clusterNamespace = "clusters-tenant"
+		}
+		bmhLabel := f.bmhName
+		if f.agentBMHLabel != "" {
+			bmhLabel = f.agentBMHLabel
+		}
+		metadata := map[string]any{
+			"name":      f.agentName,
+			"namespace": "clusters-tenant",
+			"uid":       "agent-uid",
+			"labels": map[string]any{
+				agentBMHLabel:        bmhLabel,
+				agentMachineRefLabel: f.machineName,
+			},
+			"annotations": map[string]any{
+				agentMachineRefNamespaceAnnotation: "clusters-tenant",
+			},
+		}
 		agent := map[string]any{
 			"apiVersion": agentGVK.GroupVersion().String(),
 			"kind":       agentGVK.Kind,
-			"metadata": map[string]any{
-				"name":      f.agentName,
-				"namespace": "clusters-tenant",
-				"uid":       "agent-uid",
-				"labels": map[string]any{
-					agentBMHLabel:        f.bmhName,
-					agentMachineRefLabel: f.machineName,
-				},
-				"annotations": map[string]any{
-					agentMachineRefNamespaceAnnotation: "clusters-tenant",
-				},
-			},
+			"metadata":   metadata,
 			"spec": map[string]any{
 				"clusterDeploymentName": map[string]any{
 					"name":      cluster,
-					"namespace": "clusters-tenant",
+					"namespace": clusterNamespace,
 				},
 			},
 		}
@@ -368,7 +396,7 @@ func TestReconcilePublishes(t *testing.T) {
 		t.Fatalf("hosts = %#v, want one", record.Hosts)
 	}
 	host := record.Hosts[0]
-	if host.BMH.Name != testBMHName || host.Node != "e8-9e-49-91-b1-3e" || host.Agent.Name != testAgentName {
+	if host.BMH.Name != testBMHName || host.Node != testNodeName || host.Agent.Name != testAgentName {
 		t.Fatalf("host = %#v, want BMH/Node/Agent", host)
 	}
 	condition := meta.FindStatusCondition(mc.Status.Conditions, ConditionHostRebootRequired)
@@ -422,6 +450,23 @@ func TestReconcileAmbiguousSerial(t *testing.T) {
 	}
 	if events := drainEvents(recorder); !strings.Contains(events, EventHostMappingInvalid) {
 		t.Fatalf("events = %q, want %s", events, EventHostMappingInvalid)
+	}
+}
+
+func TestReconcilePublishesALiveDPUNodeWithoutADPU(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.omitDPU = true
+	r, c, _ := newReconciler(t, fixtureObjects(fixture)...)
+	setNodeAnnotation(t, c, BMHAnnotation, "clusters-tenant/nvd-srv-23")
+	reconcileNamed(t, r, testClusterName)
+
+	record := decodeMC(t, getMC(t, c, testClusterName))
+	if len(record.Hosts) != 1 {
+		t.Fatalf("hosts = %#v, want the live request even without a DPU object", record.Hosts)
+	}
+	host := record.Hosts[0]
+	if host.BMH.Name != testBMHName || host.Node != testNodeName {
+		t.Fatalf("host = %#v, want the evidence-resolved BMH and node", host)
 	}
 }
 

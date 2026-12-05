@@ -2,6 +2,7 @@ package hostreboot
 
 import (
 	"context"
+	"sort"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
@@ -37,7 +38,7 @@ func (w *LinkWriter) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, nil
 	}
 
-	bmh, err := w.discoveredBMHForNode(ctx, &node)
+	bmh, serials, err := w.discoveredBMHForNode(ctx, &node)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -54,13 +55,21 @@ func (w *LinkWriter) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if ref, ok := parseAnnotationRef(current); ok {
 			var existing bmov1alpha1.BareMetalHost
 			err := w.Get(ctx, types.NamespacedName{Namespace: ref.Namespace, Name: ref.Name}, &existing)
-			if err == nil {
-				// A different live host is already recorded. Contradictory
-				// evidence blocks publication; keep what we have.
-				logger.Info("keeping existing BMH evidence", "current", current, "discovered", desired)
-				return ctrl.Result{}, nil
-			}
-			if !apierrors.IsNotFound(err) {
+			switch {
+			case err == nil:
+				if claimsAnySerial(&existing, serials) {
+					// Both hosts still claim the node's serial: contradictory
+					// evidence blocks publication; keep what we have.
+					logger.Info("keeping existing BMH evidence", "current", current, "discovered", desired)
+					return ctrl.Result{}, nil
+				}
+				// The remembered host no longer claims the serial. The node has
+				// moved (or the BMH was reused); record the fresh evidence.
+				logger.Info("refreshing stale BMH evidence", "current", current, "discovered", desired)
+			case apierrors.IsNotFound(err):
+				// Last-known evidence for a deleted BMH is replaced by the live
+				// resolution.
+			default:
 				return ctrl.Result{}, err
 			}
 		}
@@ -81,23 +90,25 @@ func (w *LinkWriter) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 // discoveredBMHForNode returns the single BMH claimed by the node's DPU
-// serials. Conflicting member serials yield no evidence rather than letting the
-// first processed DPU win.
-func (w *LinkWriter) discoveredBMHForNode(ctx context.Context, node *provisioningv1alpha1.DPUNode) (*bmov1alpha1.BareMetalHost, error) {
+// serials, together with the normalized serial set. Conflicting member serials
+// yield no evidence rather than letting the first processed DPU win.
+func (w *LinkWriter) discoveredBMHForNode(ctx context.Context, node *provisioningv1alpha1.DPUNode) (*bmov1alpha1.BareMetalHost, []string, error) {
 	var dpus provisioningv1alpha1.DPUList
 	if err := w.List(ctx, &dpus); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var found *bmov1alpha1.BareMetalHost
 	foundKey := ""
+	serialSet := make(map[string]struct{})
 	for i := range dpus.Items {
 		dpu := &dpus.Items[i]
 		if dpu.Namespace != node.Namespace || dpu.Spec.DPUNodeName != node.Name || dpu.Spec.SerialNumber == "" {
 			continue
 		}
+		serialSet[NormalizeSerial(dpu.Spec.SerialNumber)] = struct{}{}
 		bmh, _, _, err := w.bmhForSerial(ctx, dpu.Spec.SerialNumber)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if bmh == nil {
 			continue
@@ -108,10 +119,38 @@ func (w *LinkWriter) discoveredBMHForNode(ctx context.Context, node *provisionin
 			continue
 		}
 		if foundKey != key {
-			return nil, nil
+			return nil, serialList(serialSet), nil
 		}
 	}
-	return found, nil
+	return found, serialList(serialSet), nil
+}
+
+func serialList(serials map[string]struct{}) []string {
+	out := make([]string, 0, len(serials))
+	for serial := range serials {
+		out = append(out, serial)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// claimsAnySerial reports whether the BMH's owned serial annotation still
+// includes one of the node's serials. With no serials to compare, keep the old
+// evidence rather than clearing it blindly.
+func claimsAnySerial(bmh *bmov1alpha1.BareMetalHost, serials []string) bool {
+	if len(serials) == 0 {
+		return true
+	}
+	claimed := make(map[string]struct{})
+	for _, serial := range ParseSerials(bmh.Annotations[BMHSerialsAnnotation]) {
+		claimed[serial] = struct{}{}
+	}
+	for _, serial := range serials {
+		if _, ok := claimed[serial]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *LinkWriter) mapDPUToNode(_ context.Context, obj client.Object) []reconcile.Request {

@@ -40,6 +40,18 @@ function refCell(
   return <RefLink href={ref ? link(ref) : undefined} name={ref?.name} />;
 }
 
+// A live DPUNode can be reported before its DPU object exists; keep the row
+// key stable and unique in that case.
+function rowKey(row: HostMapEntry): string {
+  if (row.dpu) {
+    return `${row.dpu.namespace}/${row.dpu.name}`;
+  }
+  if (row.dpuNode) {
+    return `dpuNode:${row.dpuNode.namespace}/${row.dpuNode.name}`;
+  }
+  return `row:${row.cluster}/${row.bmh?.namespace}/${row.bmh?.name}/${row.node}`;
+}
+
 type Props = {
   rows: HostMapEntry[];
   machineApiVersion?: string;
@@ -68,7 +80,7 @@ export const HostMapTable: FC<Props> = ({
     </Thead>
     <Tbody>
       {rows.map((row) => (
-        <Tr key={`${row.dpu.namespace}/${row.dpu.name}`}>
+        <Tr key={rowKey(row)}>
           <Td dataLabel="DPU">{refCell(row.dpu, dpuLink)}</Td>
           <Td dataLabel="DPUNode">{refCell(row.dpuNode, dpuNodeLink)}</Td>
           <Td dataLabel="Serial">{row.serial || '—'}</Td>

@@ -232,15 +232,38 @@ func (s *HostAPIServer) authorize(ctx context.Context, token, requested string) 
 }
 
 func (s *HostAPIServer) userClient(token string) (client.Client, error) {
-	if s.restConfig == nil {
+	config, err := callerConfig(s.restConfig, token)
+	if err != nil {
+		return nil, err
+	}
+	return client.New(config, client.Options{Scheme: s.resolver.Scheme()})
+}
+
+// callerConfig builds a client config that carries only the caller's identity:
+// the API host and CA trust from the manager config, the caller's bearer token,
+// and a generic User-Agent. Client certificates, impersonation, basic auth,
+// exec/auth providers and transport wrappers are dropped so the request can
+// never act as the operator or as some other user.
+func callerConfig(base *rest.Config, token string) (*rest.Config, error) {
+	if base == nil {
 		return nil, fmt.Errorf("host API has no REST config")
 	}
-	config := rest.CopyConfig(s.restConfig)
-	config.BearerToken = token
-	config.BearerTokenFile = ""
-	config.Username = ""
-	config.Password = ""
-	return client.New(config, client.Options{Scheme: s.resolver.Scheme()})
+	if strings.TrimSpace(token) == "" {
+		return nil, fmt.Errorf("%w: empty bearer token", errHostAPIUnauthorized)
+	}
+	return &rest.Config{
+		Host:        base.Host,
+		APIPath:     base.APIPath,
+		BearerToken: token,
+		UserAgent:   "dpf-hcp-provisioner-operator-host-api",
+		Proxy:       base.Proxy,
+		TLSClientConfig: rest.TLSClientConfig{
+			CAFile:     base.CAFile,
+			CAData:     base.CAData,
+			ServerName: base.ServerName,
+			Insecure:   base.Insecure,
+		},
+	}, nil
 }
 
 func classifyAuthError(err error) error {

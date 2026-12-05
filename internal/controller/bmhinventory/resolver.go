@@ -2,7 +2,6 @@ package bmhinventory
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -10,16 +9,21 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-logr/logr"
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/hostmapping"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 )
 
 const (
@@ -39,11 +43,13 @@ type Resolver struct {
 	Redfish  RedfishClient
 	Recorder record.EventRecorder
 	Resync   time.Duration
+	// Now overrides the clock for tests; the retry window is time-based.
+	Now func() time.Time
 
-	// notReadyMu guards the bounded fast-retry counters used when a BMC
-	// answers before it has populated its inventory.
-	notReadyMu       sync.Mutex
-	notReadyAttempts map[types.UID]int
+	// notReadyMu guards the bounded fast-retry windows used when a BMC answers
+	// before it has populated its inventory.
+	notReadyMu     sync.Mutex
+	notReadyStates map[types.UID]*notReadyState
 }
 
 // +kubebuilder:rbac:groups=metal3.io,resources=baremetalhosts,verbs=get;list;watch;patch
@@ -128,51 +134,7 @@ func (r *Resolver) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result
 	}
 	matched := matchKnownSerials(serials, known)
 	if len(matched) == 0 {
-		if len(serials) == 0 {
-			if retry, why := shouldFastRetry(&bmh, time.Now()); retry {
-				attempt := r.nextNotReadyAttempt(&bmh)
-				if attempt <= maxNotReadyAttempts {
-					message := fmt.Sprintf("NotReady: %s (attempt %d/%d)", why, attempt, maxNotReadyAttempts)
-					if bmh.Annotations[hostmapping.BMHSerialsErrorAnnotation] != message {
-						if attempt == 1 {
-							logger.Info("BMC inventory not ready, retrying", "reason", why)
-							r.event(&bmh, EventBMCSerialNotReady, message)
-						}
-						if err := r.patchAnnotations(ctx, &bmh, map[string]any{
-							hostmapping.BMHSerialsErrorAnnotation: message,
-						}); err != nil {
-							return ctrl.Result{}, err
-						}
-					}
-					logger.V(1).Info("BMC inventory still not ready", "attempt", attempt, "reason", why)
-					requeue.RequeueAfter = notReadyRetryDelay
-					return requeue, nil
-				}
-				message := fmt.Sprintf("NotReady: %s (gave up after %d attempts)", why, maxNotReadyAttempts)
-				if bmh.Annotations[hostmapping.BMHSerialsErrorAnnotation] != message {
-					logger.Info("BMC inventory still not ready after the fast window", "reason", why)
-					r.event(&bmh, EventDPUSerialNotFound, message)
-					if err := r.patchAnnotations(ctx, &bmh, map[string]any{
-						hostmapping.BMHSerialsErrorAnnotation: message,
-					}); err != nil {
-						return ctrl.Result{}, err
-					}
-				}
-				return requeue, nil
-			}
-		}
-		r.clearNotReady(&bmh)
-		logger.Info("no DPU serial matched the BMC inventory")
-		r.event(&bmh, EventDPUSerialNotFound,
-			"no NVIDIA/Mellanox serial from the BMC matches a DPUDevice")
-		if _, hadError := bmh.Annotations[hostmapping.BMHSerialsErrorAnnotation]; hadError {
-			if err := r.patchAnnotations(ctx, &bmh, map[string]any{
-				hostmapping.BMHSerialsErrorAnnotation: nil,
-			}); err != nil {
-				return ctrl.Result{}, err
-			}
-		}
-		return requeue, nil
+		return r.reconcileUnmatched(ctx, &bmh, requeue, logger)
 	}
 	r.clearNotReady(&bmh)
 
@@ -195,16 +157,84 @@ func (r *Resolver) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result
 	return requeue, nil
 }
 
-// patchAnnotations applies only the given annotation keys; a nil value deletes
-// the key.
-func (r *Resolver) patchAnnotations(ctx context.Context, bmh *bmov1alpha1.BareMetalHost, annotations map[string]any) error {
-	patch, err := json.Marshal(map[string]any{
-		"metadata": map[string]any{"annotations": annotations},
-	})
-	if err != nil {
-		return err
+// reconcileUnmatched handles a scan that matched no DPF-managed serial: a
+// bounded NotReady retry while a DPU is expected, or a settled no-DPU result.
+// It gates on the matched set, not on an empty scan, because a non-DPU Mellanox
+// serial can appear before the BlueField serial does.
+func (r *Resolver) reconcileUnmatched(ctx context.Context, bmh *bmov1alpha1.BareMetalHost, requeue ctrl.Result, logger logr.Logger) (ctrl.Result, error) {
+	if retry, why := shouldFastRetry(bmh, r.now()); retry {
+		elapsed, gaveUp, first := r.noteNotReady(bmh, why)
+		message := fmt.Sprintf("NotReady: %s", why)
+		if gaveUp {
+			message = fmt.Sprintf("NotReady: %s (gave up after %s)", why, notReadyWindow)
+		} else {
+			requeue.RequeueAfter = notReadyRetryDelay
+		}
+		if bmh.Annotations[hostmapping.BMHSerialsErrorAnnotation] != message {
+			if first || gaveUp {
+				eventReason := EventBMCSerialNotReady
+				if gaveUp {
+					eventReason = EventDPUSerialNotFound
+				}
+				logger.Info("BMC inventory not ready", "reason", why, "gaveUp", gaveUp)
+				r.event(bmh, eventReason, message)
+			}
+			// Keep the message stable for a given reason so re-patching the
+			// owned annotation cannot self-trigger the reconcile loop.
+			if err := r.patchAnnotations(ctx, bmh, map[string]any{
+				hostmapping.BMHSerialsErrorAnnotation: message,
+			}); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		logger.V(1).Info("BMC inventory still not ready", "reason", why, "elapsed", elapsed, "gaveUp", gaveUp)
+		return requeue, nil
 	}
-	return r.Patch(ctx, bmh, client.RawPatch(types.MergePatchType, patch))
+
+	r.clearNotReady(bmh)
+	logger.Info("no DPU serial matched the BMC inventory")
+	r.event(bmh, EventDPUSerialNotFound,
+		"no NVIDIA/Mellanox serial from the BMC matches a DPUDevice")
+	annotations := map[string]any{}
+	if _, hadError := bmh.Annotations[hostmapping.BMHSerialsErrorAnnotation]; hadError {
+		annotations[hostmapping.BMHSerialsErrorAnnotation] = nil
+	}
+	// A confident scan (inspected, no DPU at all) must drop a stale serial so a
+	// reused or moved BMH cannot keep claiming a host.
+	if hardwareKnown(bmh) && !hasDPUHardware(bmh) {
+		if _, hadSerials := bmh.Annotations[hostmapping.BMHSerialsAnnotation]; hadSerials {
+			annotations[hostmapping.BMHSerialsAnnotation] = nil
+		}
+	}
+	if len(annotations) > 0 {
+		if err := r.patchAnnotations(ctx, bmh, annotations); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	return requeue, nil
+}
+
+// patchAnnotations applies only the given annotation keys; a nil value deletes
+// the key. The patch is optimistic-locked so a BMH recreated under the same
+// name cannot receive a scan result computed against the old object.
+func (r *Resolver) patchAnnotations(ctx context.Context, bmh *bmov1alpha1.BareMetalHost, annotations map[string]any) error {
+	base := bmh.DeepCopy()
+	patch := client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})
+	if bmh.Annotations == nil && len(annotations) > 0 {
+		bmh.Annotations = map[string]string{}
+	}
+	for key, value := range annotations {
+		if value == nil {
+			delete(bmh.Annotations, key)
+			continue
+		}
+		text, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("annotation %s: unsupported value type %T", key, value)
+		}
+		bmh.Annotations[key] = text
+	}
+	return r.Patch(ctx, bmh, patch)
 }
 
 // inventoryErrorMessage is stable for a given failure, so the resolver only
@@ -259,12 +289,50 @@ func matchKnownSerials(bmcSerials []string, known map[string]string) []string {
 	return out
 }
 
-// SetupWithManager registers the resolver for BMHs.
+// SetupWithManager registers the resolver for BMHs. Updates that only touch the
+// two annotations this controller owns are ignored so its own patch cannot
+// re-trigger the reconcile loop (the bounded retry uses RequeueAfter instead).
 func (r *Resolver) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&bmov1alpha1.BareMetalHost{}).
+		For(&bmov1alpha1.BareMetalHost{}, builder.WithPredicates(predicate.Funcs{
+			UpdateFunc: bmhUpdateNeedsReconcile,
+		})).
 		Named("bmhinventory").
 		Complete(r)
+}
+
+// bmhUpdateNeedsReconcile reports whether a BMH update carries information the
+// inventory scan depends on. Spec, status, labels, annotations, finalizers,
+// generation and deletion all matter; only the operator-owned serial/error
+// annotations are ignored.
+func bmhUpdateNeedsReconcile(e event.UpdateEvent) bool {
+	oldBMH, ok := e.ObjectOld.(*bmov1alpha1.BareMetalHost)
+	if !ok {
+		return true
+	}
+	newBMH, ok := e.ObjectNew.(*bmov1alpha1.BareMetalHost)
+	if !ok {
+		return true
+	}
+	return oldBMH.Generation != newBMH.Generation ||
+		!oldBMH.DeletionTimestamp.Equal(newBMH.DeletionTimestamp) ||
+		!equality.Semantic.DeepEqual(oldBMH.Spec, newBMH.Spec) ||
+		!equality.Semantic.DeepEqual(oldBMH.Status, newBMH.Status) ||
+		!equality.Semantic.DeepEqual(oldBMH.Labels, newBMH.Labels) ||
+		!equality.Semantic.DeepEqual(oldBMH.Finalizers, newBMH.Finalizers) ||
+		!equality.Semantic.DeepEqual(annotationsWithoutOwned(oldBMH), annotationsWithoutOwned(newBMH))
+}
+
+func annotationsWithoutOwned(bmh *bmov1alpha1.BareMetalHost) map[string]string {
+	out := make(map[string]string, len(bmh.Annotations))
+	for key, value := range bmh.Annotations {
+		switch key {
+		case hostmapping.BMHSerialsAnnotation, hostmapping.BMHSerialsErrorAnnotation:
+			continue
+		}
+		out[key] = value
+	}
+	return out
 }
 
 func (r *Resolver) event(obj runtime.Object, reason, message string) {

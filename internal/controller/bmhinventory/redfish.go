@@ -23,10 +23,16 @@ import (
 //   - ErrBMCUnsupported: the BMC cannot serve the inventory (scheme, TLS
 //     trust, or an unexpected payload); only a BMH or firmware change helps.
 //   - ErrBMCUnavailable: network, timeout, or 5xx; a later retry may succeed.
+const httpsScheme = "https"
+
 var (
 	ErrBMCAuth        = errors.New("BMC rejected the credentials")
 	ErrBMCUnsupported = errors.New("BMC does not expose the expected inventory")
 	ErrBMCUnavailable = errors.New("BMC inventory endpoint is unavailable")
+	// ErrBMCOffOrigin marks an inventory link that leaves the configured BMC
+	// origin. Basic auth credentials must never follow such a link, so it is a
+	// permanent configuration failure, not a retryable one.
+	ErrBMCOffOrigin = errors.New("BMC inventory link points outside the configured BMC origin")
 )
 
 // Credentials are the host BMC credentials read from the BMH secret.
@@ -73,8 +79,10 @@ type device struct {
 
 // SerialNumbers walks the BMC's Chassis and Systems collections and returns
 // every NVIDIA/Mellanox serial it finds, trimmed, deduplicated and sorted.
-// Optional subresources that return an error are ignored; a BMC that yields no
-// serials at all is not an error (the caller reports it as not found).
+// Optional subresources that are absent or unsupported are ignored; a 5xx or a
+// link that leaves the BMC origin fails the scan (a partial scan must never
+// overwrite a good mapping). A BMC that yields no serials at all is not an
+// error (the caller reports it as not found).
 func (c *HTTPRedfishClient) SerialNumbers(ctx context.Context, bmcURL string, creds Credentials, insecure bool) ([]string, error) {
 	base, err := NormalizeBMCURL(bmcURL)
 	if err != nil {
@@ -99,7 +107,7 @@ func (c *HTTPRedfishClient) SerialNumbers(ctx context.Context, bmcURL string, cr
 			if len(via) >= 5 {
 				return errors.New("too many BMC redirects")
 			}
-			if req.URL.Scheme != "https" {
+			if req.URL.Scheme != httpsScheme {
 				return fmt.Errorf("refusing BMC redirect to %s", req.URL.Scheme)
 			}
 			if req.URL.Host != via[0].URL.Host {
@@ -110,7 +118,7 @@ func (c *HTTPRedfishClient) SerialNumbers(ctx context.Context, bmcURL string, cr
 	}
 
 	serials := make(map[string]struct{})
-	var authErr, permanentErr, transientErr error
+	var authErr, permanentErr, transientErr, offOriginErr error
 	okRoots := 0
 	for _, rootPath := range []string{"/redfish/v1/Chassis", "/redfish/v1/Systems"} {
 		err := collectRoot(ctx, httpClient, base, rootPath, creds, serials)
@@ -121,6 +129,10 @@ func (c *HTTPRedfishClient) SerialNumbers(ctx context.Context, bmcURL string, cr
 			// This BMC has no such collection.
 		case errors.Is(err, ErrBMCAuth):
 			authErr = err
+		case errors.Is(err, ErrBMCOffOrigin):
+			// A link that leaves the BMC origin must fail the whole scan, even
+			// if the other root happened to succeed.
+			offOriginErr = err
 		case errors.Is(err, ErrBMCUnsupported):
 			// One unsupported collection does not invalidate the other; treat
 			// it like an absent one unless no root worked at all.
@@ -132,6 +144,9 @@ func (c *HTTPRedfishClient) SerialNumbers(ctx context.Context, bmcURL string, cr
 	}
 	if authErr != nil {
 		return nil, authErr
+	}
+	if offOriginErr != nil {
+		return nil, offOriginErr
 	}
 	if transientErr != nil {
 		return nil, fmt.Errorf("redfish inventory incomplete at %s: %w", base, transientErr)
@@ -149,34 +164,50 @@ func (c *HTTPRedfishClient) SerialNumbers(ctx context.Context, bmcURL string, cr
 }
 
 func collectRoot(ctx context.Context, httpClient *http.Client, base, rootPath string, creds Credentials, serials map[string]struct{}) error {
+	rootURL, err := resolveInventoryURL(base, rootPath)
+	if err != nil {
+		return err
+	}
 	var roots collection
-	if err := getJSON(ctx, httpClient, joinURL(base, rootPath), creds, &roots); err != nil {
+	if err := getJSON(ctx, httpClient, rootURL, creds, &roots); err != nil {
 		return err
 	}
 	for _, member := range roots.Members {
 		if member.ODataID == "" {
 			continue
 		}
+		memberURL, err := resolveInventoryURL(base, member.ODataID)
+		if err != nil {
+			return err
+		}
 		var res resource
-		if err := getJSON(ctx, httpClient, joinURL(base, member.ODataID), creds, &res); err != nil {
+		if err := getJSON(ctx, httpClient, memberURL, creds, &res); err != nil {
 			return err
 		}
 		collectErr := collectRawDevices(ctx, httpClient, base, res.PCIeDevices, creds, serials)
-		if isTransientInventoryError(collectErr) {
+		if isFatalInventoryError(collectErr) {
 			return collectErr
 		}
 		collectErr = collectRawDevices(ctx, httpClient, base, res.NetworkAdapters, creds, serials)
-		if isTransientInventoryError(collectErr) {
+		if isFatalInventoryError(collectErr) {
 			return collectErr
 		}
 		// Some BMCs expose the collections directly without links.
 		if len(bytes.TrimSpace(res.PCIeDevices)) == 0 {
-			if err := collectDevices(ctx, httpClient, joinURL(base, member.ODataID+"/PCIeDevices"), creds, serials); isTransientInventoryError(err) {
+			devicesURL, err := resolveInventoryURL(base, member.ODataID+"/PCIeDevices")
+			if err != nil {
+				return err
+			}
+			if err := collectDevices(ctx, httpClient, devicesURL, creds, serials); isFatalInventoryError(err) {
 				return err
 			}
 		}
 		if len(bytes.TrimSpace(res.NetworkAdapters)) == 0 {
-			if err := collectDevices(ctx, httpClient, joinURL(base, member.ODataID+"/NetworkAdapters"), creds, serials); isTransientInventoryError(err) {
+			adaptersURL, err := resolveInventoryURL(base, member.ODataID+"/NetworkAdapters")
+			if err != nil {
+				return err
+			}
+			if err := collectDevices(ctx, httpClient, adaptersURL, creds, serials); isFatalInventoryError(err) {
 				return err
 			}
 		}
@@ -196,7 +227,11 @@ func collectRawDevices(ctx context.Context, httpClient *http.Client, base string
 
 	var ref odataRef
 	if err := json.Unmarshal(trimmed, &ref); err == nil && ref.ODataID != "" {
-		return collectDevices(ctx, httpClient, joinURL(base, ref.ODataID), creds, serials)
+		collectionURL, err := resolveInventoryURL(base, ref.ODataID)
+		if err != nil {
+			return err
+		}
+		return collectDevices(ctx, httpClient, collectionURL, creds, serials)
 	}
 
 	var devices []device
@@ -213,7 +248,7 @@ func collectRawDevices(ctx context.Context, httpClient *http.Client, base string
 			if ref.ODataID == "" {
 				continue
 			}
-			if err := collectDevice(ctx, httpClient, base, ref.ODataID, creds, serials); isTransientInventoryError(err) {
+			if err := collectDevice(ctx, httpClient, base, ref.ODataID, creds, serials); isFatalInventoryError(err) {
 				return err
 			}
 		}
@@ -221,11 +256,13 @@ func collectRawDevices(ctx context.Context, httpClient *http.Client, base string
 	return nil
 }
 
-// isTransientInventoryError reports whether an optional sub-resource failed in
-// a way a retry may fix. Unsupported or forbidden sub-resources are ignored so
-// one vendor quirk cannot fail the whole scan.
-func isTransientInventoryError(err error) bool {
-	return errors.Is(err, ErrBMCUnavailable)
+// isFatalInventoryError reports whether a sub-resource failure must fail the
+// whole scan. A transient network/5xx error means the inventory is incomplete;
+// an off-origin link means the BMC tried to send credentials to another host.
+// Unsupported, forbidden, or absent optional sub-resources are ignored so one
+// vendor quirk cannot fail the whole scan.
+func isFatalInventoryError(err error) bool {
+	return errors.Is(err, ErrBMCUnavailable) || errors.Is(err, ErrBMCOffOrigin)
 }
 
 func collectDevices(ctx context.Context, httpClient *http.Client, collectionURL string, creds Credentials, serials map[string]struct{}) error {
@@ -234,7 +271,9 @@ func collectDevices(ctx context.Context, httpClient *http.Client, collectionURL 
 		return err
 	}
 	for _, member := range devices.Members {
-		_ = collectDevice(ctx, httpClient, baseFromURL(collectionURL), member.ODataID, creds, serials)
+		if err := collectDevice(ctx, httpClient, baseFromURL(collectionURL), member.ODataID, creds, serials); isFatalInventoryError(err) {
+			return err
+		}
 	}
 	return nil
 }
@@ -243,8 +282,12 @@ func collectDevice(ctx context.Context, httpClient *http.Client, base, oDataID s
 	if oDataID == "" {
 		return nil
 	}
+	deviceURL, err := resolveInventoryURL(base, oDataID)
+	if err != nil {
+		return err
+	}
 	var dev device
-	if err := getJSON(ctx, httpClient, joinURL(base, oDataID), creds, &dev); err != nil {
+	if err := getJSON(ctx, httpClient, deviceURL, creds, &dev); err != nil {
 		return err
 	}
 	addDevice(dev, serials)
@@ -259,11 +302,44 @@ func addDevice(dev device, serials map[string]struct{}) {
 	serials[serial] = struct{}{}
 }
 
-func joinURL(base, ref string) string {
-	if strings.HasPrefix(ref, "https://") || strings.HasPrefix(ref, "http://") {
-		return ref
+// resolveInventoryURL turns a Redfish `@odata.id` reference into an absolute
+// URL that is guaranteed to stay on the configured BMC origin. BMC credentials
+// travel as Basic auth, so an absolute link to another host (or a bare HTTP
+// link) would leak them; such a link fails the scan permanently.
+func resolveInventoryURL(base, ref string) (string, error) {
+	baseURL, err := url.Parse(base)
+	if err != nil || baseURL.Scheme != httpsScheme || baseURL.Host == "" {
+		return "", fmt.Errorf("%w: invalid BMC base URL", ErrBMCUnsupported)
 	}
-	return strings.TrimRight(base, "/") + "/" + strings.TrimLeft(ref, "/")
+	value := strings.TrimSpace(ref)
+	if value == "" {
+		return "", fmt.Errorf("%w: empty inventory reference", ErrBMCUnsupported)
+	}
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrBMCUnsupported, err)
+	}
+	if parsed.Scheme != "" || parsed.Host != "" {
+		if parsed.Scheme != httpsScheme {
+			return "", fmt.Errorf("%w: %w: refusing inventory link with scheme %q",
+				ErrBMCUnsupported, ErrBMCOffOrigin, parsed.Scheme)
+		}
+		if parsed.User != nil {
+			return "", fmt.Errorf("%w: %w: refusing inventory link with embedded credentials",
+				ErrBMCUnsupported, ErrBMCOffOrigin)
+		}
+		if !strings.EqualFold(parsed.Host, baseURL.Host) {
+			return "", fmt.Errorf("%w: %w: refusing inventory link to %s",
+				ErrBMCUnsupported, ErrBMCOffOrigin, parsed.Host)
+		}
+		return parsed.String(), nil
+	}
+	resolved := baseURL.ResolveReference(parsed)
+	if resolved.Scheme != httpsScheme || !strings.EqualFold(resolved.Host, baseURL.Host) || resolved.User != nil {
+		return "", fmt.Errorf("%w: %w: refusing inventory link to %s",
+			ErrBMCUnsupported, ErrBMCOffOrigin, resolved.Host)
+	}
+	return resolved.String(), nil
 }
 
 func isNVIDIAMellanox(manufacturer string) bool {
@@ -372,7 +448,7 @@ func NormalizeBMCURL(raw string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("parse BMC address: %w", err)
 	}
-	if parsed.Scheme != "https" {
+	if parsed.Scheme != httpsScheme {
 		return "", fmt.Errorf("unsupported BMC scheme %q; https is required", parsed.Scheme)
 	}
 	if parsed.User != nil {

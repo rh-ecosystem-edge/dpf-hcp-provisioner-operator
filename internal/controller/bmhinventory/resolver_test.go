@@ -12,6 +12,7 @@ import (
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/hostmapping"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -119,6 +120,33 @@ func bmhFrom(t *testing.T, c client.Client, bmh *bmov1alpha1.BareMetalHost) bmov
 		t.Fatal(err)
 	}
 	return got
+}
+
+func TestPatchAnnotationsRejectsAStaleObject(t *testing.T) {
+	bmh := testBMH()
+	r, c, _ := newFakeResolver(t, &fakeRedfish{}, bmh)
+
+	// Read a copy, then let another writer change the BMH before the scan
+	// result is patched back.
+	var stale bmov1alpha1.BareMetalHost
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(bmh), &stale); err != nil {
+		t.Fatal(err)
+	}
+	var live bmov1alpha1.BareMetalHost
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(bmh), &live); err != nil {
+		t.Fatal(err)
+	}
+	live.Annotations = map[string]string{"example.com/foreign": "changed"}
+	if err := c.Update(context.Background(), &live); err != nil {
+		t.Fatal(err)
+	}
+
+	err := r.patchAnnotations(context.Background(), &stale, map[string]any{
+		hostmapping.BMHSerialsAnnotation: "MT111",
+	})
+	if !apierrors.IsConflict(err) {
+		t.Fatalf("err = %v, want a conflict for a stale resourceVersion", err)
+	}
 }
 
 func TestReconcileWritesKnownSerials(t *testing.T) {

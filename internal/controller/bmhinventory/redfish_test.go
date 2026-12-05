@@ -166,6 +166,43 @@ func TestHTTPRedfishClientSubCollectionStatus(t *testing.T) {
 	}
 }
 
+func TestHTTPRedfishClientMemberFailureIsTransient(t *testing.T) {
+	mux := http.NewServeMux()
+	write := func(w http.ResponseWriter, body string) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}
+	mux.HandleFunc("/redfish/v1/Chassis", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, `{"Members":[{"@odata.id":"/redfish/v1/Chassis/C1"}]}`)
+	})
+	mux.HandleFunc("/redfish/v1/Chassis/C1", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, `{"PCIeDevices":{"@odata.id":"/redfish/v1/Chassis/C1/PCIeDevices"}}`)
+	})
+	mux.HandleFunc("/redfish/v1/Chassis/C1/PCIeDevices", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, `{"Members":[
+			{"@odata.id":"/redfish/v1/Chassis/C1/PCIeDevices/1"},
+			{"@odata.id":"/redfish/v1/Chassis/C1/PCIeDevices/2"}
+		]}`)
+	})
+	mux.HandleFunc("/redfish/v1/Chassis/C1/PCIeDevices/1", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"SerialNumber":"MT111","Manufacturer":"Mellanox"}`))
+	})
+	mux.HandleFunc("/redfish/v1/Chassis/C1/PCIeDevices/2", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	})
+	mux.HandleFunc("/redfish/v1/Systems", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, `{"Members":[]}`)
+	})
+	server := httptest.NewTLSServer(mux)
+	defer server.Close()
+
+	_, err := NewHTTPRedfishClient().SerialNumbers(
+		context.Background(), server.URL, Credentials{Username: "root", Password: "calvin"}, true)
+	if !errors.Is(err, ErrBMCUnavailable) {
+		t.Fatalf("err = %v, want ErrBMCUnavailable for one failed member", err)
+	}
+}
+
 func TestHTTPRedfishClientInsecureTLS(t *testing.T) {
 	server := httptest.NewUnstartedServer(idracHandler("root", "calvin"))
 	server.Config.ErrorLog = log.New(io.Discard, "", 0)
@@ -293,6 +330,135 @@ func TestHTTPRedfishClientInlineDevices(t *testing.T) {
 	want := []string{"MT111", "MT222", "MT333"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("serials = %#v, want %#v", got, want)
+	}
+}
+
+func TestResolveInventoryURL(t *testing.T) {
+	const base = "https://10.6.136.2"
+	tests := []struct {
+		name    string
+		ref     string
+		want    string
+		wantErr error
+	}{
+		{name: "relative path", ref: "/redfish/v1/Chassis", want: "https://10.6.136.2/redfish/v1/Chassis"},
+		{name: "same origin absolute", ref: "https://10.6.136.2/redfish/v1/Systems/1", want: "https://10.6.136.2/redfish/v1/Systems/1"},
+		{name: "same origin uppercase host", ref: "https://10.6.136.2/redfish/v1/Chassis", want: "https://10.6.136.2/redfish/v1/Chassis"},
+		{name: "plain http", ref: "http://10.6.136.2/redfish/v1/Chassis", wantErr: ErrBMCOffOrigin},
+		{name: "other host", ref: "https://192.0.2.10/redfish/v1/Chassis", wantErr: ErrBMCOffOrigin},
+		{name: "protocol relative", ref: "//192.0.2.10/redfish/v1/Chassis", wantErr: ErrBMCOffOrigin},
+		{name: "embedded credentials", ref: "https://root:calvin@10.6.136.2/redfish/v1/Chassis", wantErr: ErrBMCOffOrigin},
+		{name: "empty", ref: "", wantErr: ErrBMCUnsupported},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := resolveInventoryURL(base, test.ref)
+			if test.wantErr != nil {
+				if !errors.Is(err, test.wantErr) {
+					t.Fatalf("err = %v, want %v", err, test.wantErr)
+				}
+				if !errors.Is(err, ErrBMCUnsupported) {
+					t.Fatalf("err = %v, want it classified as permanent", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != test.want {
+				t.Fatalf("url = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestHTTPRedfishClientRefusesOffOriginLink(t *testing.T) {
+	hits := make(chan struct{}, 1)
+	foreign := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case hits <- struct{}{}:
+		default:
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"SerialNumber":"MT666","Manufacturer":"Mellanox"}`))
+	}))
+	defer foreign.Close()
+
+	mux := http.NewServeMux()
+	write := func(w http.ResponseWriter, body string) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}
+	mux.HandleFunc("/redfish/v1/Chassis", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, `{"Members":[{"@odata.id":"`+foreign.URL+`/redfish/v1/Chassis/C1"}]}`)
+	})
+	mux.HandleFunc("/redfish/v1/Systems", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, `{"Members":[]}`)
+	})
+	server := httptest.NewTLSServer(mux)
+	defer server.Close()
+
+	_, err := NewHTTPRedfishClient().SerialNumbers(
+		context.Background(), server.URL, Credentials{Username: "root", Password: "calvin"}, true)
+	if !errors.Is(err, ErrBMCOffOrigin) {
+		t.Fatalf("err = %v, want ErrBMCOffOrigin", err)
+	}
+	select {
+	case <-hits:
+		t.Fatal("the foreign host received a request with BMC credentials")
+	default:
+	}
+}
+
+func TestHTTPRedfishClientRefusesHTTPLink(t *testing.T) {
+	mux := http.NewServeMux()
+	write := func(w http.ResponseWriter, body string) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}
+	mux.HandleFunc("/redfish/v1/Chassis", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, `{"Members":[{"@odata.id":"http://127.0.0.1:1/redfish/v1/Chassis/C1"}]}`)
+	})
+	mux.HandleFunc("/redfish/v1/Systems", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, `{"Members":[]}`)
+	})
+	server := httptest.NewTLSServer(mux)
+	defer server.Close()
+
+	_, err := NewHTTPRedfishClient().SerialNumbers(
+		context.Background(), server.URL, Credentials{Username: "root", Password: "calvin"}, true)
+	if !errors.Is(err, ErrBMCOffOrigin) {
+		t.Fatalf("err = %v, want ErrBMCOffOrigin", err)
+	}
+}
+
+func TestHTTPRedfishClientAcceptsAbsoluteSameOriginLink(t *testing.T) {
+	var origin string
+	mux := http.NewServeMux()
+	write := func(w http.ResponseWriter, body string) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}
+	mux.HandleFunc("/redfish/v1/Chassis", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, `{"Members":[{"@odata.id":"`+origin+`/redfish/v1/Chassis/C1"}]}`)
+	})
+	mux.HandleFunc("/redfish/v1/Chassis/C1", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, `{"PCIeDevices":[{"SerialNumber":"MT777","Manufacturer":"Mellanox"}]}`)
+	})
+	mux.HandleFunc("/redfish/v1/Systems", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, `{"Members":[]}`)
+	})
+	server := httptest.NewTLSServer(mux)
+	defer server.Close()
+	origin = server.URL
+
+	got, err := NewHTTPRedfishClient().SerialNumbers(
+		context.Background(), server.URL, Credentials{Username: "root", Password: "calvin"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, []string{"MT777"}) {
+		t.Fatalf("serials = %#v, want MT777", got)
 	}
 }
 

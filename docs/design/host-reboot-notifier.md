@@ -40,24 +40,42 @@ and calls Redfish. It watches `BareMetalHost`s and:
    `host.dpu.hcp.io/dpu-serials-error` on success.
 
 No serial found → no annotation change, `DPUSerialNotFound` event, and any
-previous error annotation is cleared. A BMC failure updates
+previous error annotation is cleared. A scan that is confident the host has no
+DPU at all (the NIC inventory is populated and contains no BlueField PCI
+function) also clears `host.dpu.hcp.io/dpu-serials`, so a reused or moved BMH
+cannot keep claiming a host. A scan whose inspection is still unknown leaves the
+last good serials untouched. A BMC failure updates
 `host.dpu.hcp.io/dpu-serials-error` with a stable reason
 (`AuthenticationFailed`, `Unsupported`, `Unavailable`) and leaves the last good
 serials untouched. Authentication and unsupported-configuration failures retry
 at the 10-minute resync; transient network or 5xx failures retry after a minute.
-Neither returns a reconcile error, so there is no error-backoff loop.
+Neither returns a reconcile error, so there is no error-backoff loop. Annotation
+patches are optimistic-locked, so a BMH recreated under the same name cannot
+receive a stale scan result.
+
+Every Redfish `@odata.id` is resolved against the configured BMC origin before
+it is fetched. An absolute link to another host, a plain-HTTP link, or a link
+with embedded credentials fails the scan as `Unsupported` rather than sending
+the BMC credentials off-origin. Errors from optional sub-collections are ignored
+only when they mean absent, unsupported, or forbidden (4xx); a 5xx or timeout on
+any member makes the whole scan transient, so a half-ready BMC is retried
+instead of being read as "no serial".
 
 A BMC that answers but has not populated its inventory yet — the post-power-on
-race fixed in openshift-dpf #545 — is handled separately. When the scan finds
-no NVIDIA serial at all and the BMH hardware reports a DPU (BlueField-2,
+race fixed in openshift-dpf #545 — is handled separately. When the scan finds no
+DPU serial DPF manages and the BMH hardware reports a DPU (BlueField-2,
 BlueField-3, BlueField-4, or the ConnectX-9 cards of a BlueField-4 CMX), or the
-hardware is not inspected yet on a fresh BMH, the resolver retries every 10
-seconds for two minutes with a `NotReady` reason and a `BMCSerialNotReady`
-event, then falls back to the resync. A host whose hardware shows no DPU
-settles immediately. Last good serials are never cleared on this path. Errors
-from optional sub-collections are ignored only when they mean absent/forbidden
-(4xx); a 5xx or timeout makes the whole scan transient, so a half-ready BMC is
-retried instead of being read as "no serial".
+NIC inventory is still empty while the BMH is registering/preparing/provisioning
+or recorded an operation in the last 15 minutes, the resolver retries every 10
+seconds for two minutes with a stable `NotReady` reason and a
+`BMCSerialNotReady` event, then gives up to the resync. The window is time-based
+per BMH, not attempt-counted, so a spurious reconcile cannot consume it; a
+reason change (for example inspection completing and reporting a BlueField)
+starts a fresh window, and a successful match clears the state. A host whose NIC
+inventory is populated with no DPU settles immediately. Last good serials are
+never cleared on the NotReady path. The controller ignores its own annotation
+patches (the two `host.dpu.hcp.io/dpu-serials*` keys) in the BMH update
+predicate, so patching the message cannot self-trigger the loop.
 
 ## Notifier
 
@@ -131,10 +149,30 @@ Two annotations on the DPUNode express the binding:
   was deleted). It never grants a tenant on its own.
 
 Precedence: manual agent > operator BMH evidence (resolve the Agent by its
-`agent-install.openshift.io/bmh` label) > live serial → BMH → Agent. A manual
-vs discovered Agent mismatch is a conflict: the effective tenant is unknown,
-the row is unattributed, and both refs are surfaced. No tenant record is
-published for a conflict.
+`agent-install.openshift.io/bmh` label) > live serial → BMH → Agent. Live
+discovery wins over stale evidence: the annotation is consulted only when the
+serial chain found no BMH (and did not report ambiguity), or when it names the
+BMH discovery just found. A manual Agent override is cross-checked against the
+discovered host — its BMH label must match and its BMC address must not
+contradict the BMH, or the row becomes `Ambiguous`. A manual vs discovered Agent
+mismatch is a conflict: the effective tenant is unknown, the row is unattributed,
+and both refs are surfaced. No tenant record is published for a conflict.
+
+The `LinkWriter` records the discovered host as last-known evidence and keeps
+it while the remembered BMH still claims one of the node's serials. When the
+node's serials move to a different BMH and the remembered host no longer claims
+them, the evidence is refreshed; while both hosts claim the serial the old value
+is kept (ambiguity blocks publication).
+
+The tenant comes only from `Agent.spec.clusterDeploymentName.name`. Its
+`namespace` must equal the Agent's own namespace; a binding outside it is
+`Invalid`, not a cross-namespace grant. The association is name-based:
+Assisted's late binding means an Agent can be created unbound and bound later,
+so creation timestamps cannot tell a recreated ManagedCluster apart from a
+legitimate late bind. Full ClusterDeployment/ManagedCluster UID linkage is
+deferred; until then a recreated cluster under the same name is indistinguishable
+from the original (the namespace check and the reassignment of Agents during
+provisioning bound the exposure).
 
 The evidence annotation is not a selector. The notifier enumerates live
 DPUNodes and resolves each one from scratch; nothing filters DPUNodes with
@@ -150,8 +188,21 @@ legacy `status` field keeps the RebootRequired projection for old plugins;
 
 DPUs with no tenant are returned in `unattributed`; the API only includes that
 array when the caller's unfiltered `list managedclusters` succeeds. A named
-`?cluster=` request never includes unattributed rows. The page shows one alert
-with the total host count and an "N not attributed" qualifier.
+`?cluster=` request never includes unattributed rows. This is the phase-1 trust
+boundary: a successful cluster-scoped LIST is treated as permission to see
+hardware with no tenant. The page shows one alert with the total host count and
+an "N not attributed" qualifier; a stricter SubjectAccessReview gate is a
+follow-up decision.
+
+The per-user client is built from a minimal config carrying only the caller's
+bearer token, the API host, and its CA trust. Client certificates,
+impersonation, basic auth, exec/auth providers and transport wrappers from the
+manager config are never reused.
+
+A live DPUNode whose DPU object is missing is still returned: the entry carries
+the DPUNode and the reboot flag, no serial or DPU, and resolves the host and
+tenant through the evidence/manual annotations. Object refs include the object
+UID so phase 2 can revalidate them.
 
 The `reboot-required` annotation and the condition remain as the
 machine-readable contract for alerts, `oc`, and clusters whose operator does not

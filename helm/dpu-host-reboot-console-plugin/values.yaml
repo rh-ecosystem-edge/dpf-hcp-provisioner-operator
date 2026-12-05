@@ -20,8 +20,11 @@ plugin:
 
 # The operator's live DPU-to-host API. The console proxies
 # /api/proxy/plugin/<plugin>/hosts/... to this Service with the user's token.
+# The operator chart names the Service "<release>-host-api"; set releaseName to
+# the operator's Helm release name, or serviceName to override the exact name.
 operator:
   hostAPI:
-    serviceName: dpf-hcp-provisioner-operator-host-api
+    releaseName: dpf-hcp-provisioner-operator
+    serviceName: ""
     namespace: dpf-hcp-provisioner-system
     port: 8082

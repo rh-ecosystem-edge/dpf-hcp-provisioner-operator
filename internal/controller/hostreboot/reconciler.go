@@ -200,38 +200,15 @@ func (r *Reconciler) resolve(ctx context.Context, node *provisioningv1alpha1.DPU
 			owned = append(owned, &dpus.Items[i])
 		}
 	}
-	if len(owned) == 0 {
-		r.event(node, EventHostNotBound, "DPUNode has no DPU with a serial")
-		return resolution{}, nil
-	}
 
-	var since metav1.Time
-	links := make([]hostLink, 0, len(owned))
-	invalid := false
-	lastReason := ""
-	lastStatus := ""
-	for _, dpu := range owned {
-		if dpu.Spec.SerialNumber == "" {
-			continue
-		}
-		if dpuSince, ok := rebootedSince(dpu); ok && (since.IsZero() || dpuSince.Before(&since)) {
-			since = dpuSince
-		}
-		link, err := r.resolveLink(ctx, node, dpu, cache)
-		if err != nil {
-			return resolution{}, err
-		}
-		if link.reason != "" {
-			lastReason, lastStatus = link.reason, link.status
-		}
-		if link.status == StatusInvalid {
-			invalid = true
-		}
-		if link.agent == nil || link.cluster == "" {
-			continue
-		}
-		links = append(links, link)
+	members, err := r.resolveMemberLinks(ctx, node, owned, cache)
+	if err != nil {
+		return resolution{}, err
 	}
+	since := members.since
+	links := members.links
+	invalid := members.invalid
+	lastReason, lastStatus := members.lastReason, members.lastStatus
 
 	if len(links) == 0 {
 		if invalid {
@@ -293,6 +270,57 @@ func (r *Reconciler) resolve(ctx context.Context, node *provisioningv1alpha1.DPU
 	return outcome, nil
 }
 
+// memberResolution is the aggregate of resolving every DPU on one node.
+type memberResolution struct {
+	since      metav1.Time
+	links      []hostLink
+	invalid    bool
+	lastStatus string
+	lastReason string
+}
+
+func (out *memberResolution) record(link hostLink) {
+	if link.reason != "" {
+		out.lastReason, out.lastStatus = link.reason, link.status
+	}
+	if link.status == StatusInvalid {
+		out.invalid = true
+	}
+	if link.agent != nil && link.cluster != "" {
+		out.links = append(out.links, link)
+	}
+}
+
+// resolveMemberLinks resolves every DPU on the node. When no DPU has a serial
+// (including no DPU object at all), it falls back to the DPUNode's
+// evidence/manual annotations so a live request is never silently dropped.
+func (r *Reconciler) resolveMemberLinks(ctx context.Context, node *provisioningv1alpha1.DPUNode, owned []*provisioningv1alpha1.DPU, cache *resolveCache) (memberResolution, error) {
+	out := memberResolution{links: make([]hostLink, 0, len(owned))}
+	processed := 0
+	for _, dpu := range owned {
+		if dpu.Spec.SerialNumber == "" {
+			continue
+		}
+		processed++
+		if dpuSince, ok := rebootedSince(dpu); ok && (out.since.IsZero() || dpuSince.Before(&out.since)) {
+			out.since = dpuSince
+		}
+		link, err := r.resolveLink(ctx, node, dpu, cache)
+		if err != nil {
+			return memberResolution{}, err
+		}
+		out.record(link)
+	}
+	if processed == 0 {
+		link, err := r.resolveLink(ctx, node, nil, cache)
+		if err != nil {
+			return memberResolution{}, err
+		}
+		out.record(link)
+	}
+	return out, nil
+}
+
 func linkIdentity(link hostLink) string {
 	hostKey := link.host
 	if link.bmh != nil {
@@ -347,7 +375,7 @@ func previouslyMarked(mc *clusterv1.ManagedCluster) bool {
 }
 
 func nodeSourceRef(node *provisioningv1alpha1.DPUNode) SourceRef {
-	return SourceRef{Namespace: node.Namespace, Name: node.Name}
+	return objectRef(node)
 }
 
 func (r *Reconciler) event(node *provisioningv1alpha1.DPUNode, reason, message string) {

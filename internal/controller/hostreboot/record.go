@@ -180,6 +180,7 @@ func BuildRecord(hosts []HostSource, invalid []SourceRef) Record {
 			entry.DPUNodes = append(entry.DPUNodes, SourceRef{
 				Namespace: node.Namespace,
 				Name:      node.Name,
+				UID:       string(node.UID),
 			})
 			for _, dpu := range node.Spec.DPUs {
 				if dpu.Name == "" {

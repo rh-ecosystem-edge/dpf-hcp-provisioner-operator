@@ -49,6 +49,19 @@ Console operator patcher name.
 {{- end }}
 
 {{/*
+Operator host API Service name. The operator chart names the Service
+"<release>-host-api", so the default is derived from the release name and an
+explicit serviceName wins.
+*/}}
+{{- define "dpu-host-reboot-console-plugin.hostAPIServiceName" -}}
+{{- if .Values.operator.hostAPI.serviceName }}
+{{- .Values.operator.hostAPI.serviceName }}
+{{- else }}
+{{- printf "%s-host-api" .Values.operator.hostAPI.releaseName }}
+{{- end }}
+{{- end }}
+
+{{/*
 Console operator patcher service account name.
 */}}
 {{- define "dpu-host-reboot-console-plugin.patcherServiceAccountName" -}}

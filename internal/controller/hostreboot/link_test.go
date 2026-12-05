@@ -7,6 +7,7 @@ import (
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/hostmapping"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -87,7 +88,7 @@ func TestResolveLinkManualAgentMissing(t *testing.T) {
 	}
 }
 
-func TestResolveLinkManualAgentConflictsWithDiscovery(t *testing.T) {
+func TestResolveLinkManualAgentContradictoryBMC(t *testing.T) {
 	fixture := defaultFixture()
 	fixture.live = false
 	objs := fixtureObjects(fixture)
@@ -97,9 +98,14 @@ func TestResolveLinkManualAgentConflictsWithDiscovery(t *testing.T) {
 		"metadata": map[string]any{
 			"name":      "agent-2",
 			"namespace": "clusters-tenant",
+			"labels":    map[string]any{agentBMHLabel: testBMHName},
 		},
 		"spec": map[string]any{
 			"clusterDeploymentName": map[string]any{"name": "other"},
+		},
+		// The BMH BMC is 10.6.136.2; this Agent says another host.
+		"status": map[string]any{
+			"inventory": map[string]any{"bmcAddress": "10.6.136.99"},
 		},
 	}})
 	r, c, _ := newReconciler(t, objs...)
@@ -113,8 +119,8 @@ func TestResolveLinkManualAgentConflictsWithDiscovery(t *testing.T) {
 	if entry.Status != StatusAmbiguous || entry.Cluster != "" {
 		t.Fatalf("entry = %#v, want Ambiguous and no tenant", entry)
 	}
-	if !strings.Contains(entry.Reason, "agent-2") || !strings.Contains(entry.Reason, "agent-1") {
-		t.Fatalf("reason = %q, want both Agents", entry.Reason)
+	if !strings.Contains(entry.Reason, "agent-2") || !strings.Contains(entry.Reason, testBMHName) {
+		t.Fatalf("reason = %q, want the manual Agent and the discovered host", entry.Reason)
 	}
 }
 
@@ -203,10 +209,11 @@ func TestLinkWriterRecordsTheDiscoveredBMH(t *testing.T) {
 	}
 }
 
-func TestLinkWriterKeepsLiveEvidence(t *testing.T) {
+func TestLinkWriterRefreshesStaleEvidence(t *testing.T) {
 	fixture := defaultFixture()
 	fixture.live = false
 	objs := fixtureObjects(fixture)
+	// The recalled host is still live but no longer claims the node's serial.
 	objs = append(objs, &bmov1alpha1.BareMetalHost{
 		ObjectMeta: metav1.ObjectMeta{Name: "other-bmh", Namespace: "clusters-tenant"},
 	})
@@ -225,7 +232,90 @@ func TestLinkWriterKeepsLiveEvidence(t *testing.T) {
 	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testDPUNodeNamespace, Name: "dpu-node-worker-1"}, &node); err != nil {
 		t.Fatal(err)
 	}
+	if got := node.Annotations[BMHAnnotation]; got != "clusters-tenant/nvd-srv-23" {
+		t.Fatalf("annotation = %q, want the live discovery to replace stale evidence", got)
+	}
+}
+
+func TestLinkWriterKeepsEvidenceWhenBothClaimTheSerial(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.live = false
+	objs := fixtureObjects(fixture)
+	objs = append(objs, &bmov1alpha1.BareMetalHost{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "other-bmh",
+			Namespace: "clusters-tenant",
+			Annotations: map[string]string{
+				hostmapping.BMHSerialsAnnotation: fixture.serial,
+			},
+		},
+	})
+	r, c, _ := newReconciler(t, objs...)
+	setNodeAnnotation(t, c, BMHAnnotation, "clusters-tenant/other-bmh")
+	writer := &LinkWriter{Reconciler: r}
+
+	if _, err := writer.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{
+		Namespace: testDPUNodeNamespace,
+		Name:      "dpu-node-worker-1",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	var node provisioningv1alpha1.DPUNode
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testDPUNodeNamespace, Name: "dpu-node-worker-1"}, &node); err != nil {
+		t.Fatal(err)
+	}
 	if got := node.Annotations[BMHAnnotation]; got != "clusters-tenant/other-bmh" {
-		t.Fatalf("annotation = %q, want the existing live evidence", got)
+		t.Fatalf("annotation = %q, want the existing evidence kept while both hosts claim the serial", got)
+	}
+}
+
+func TestResolveLinkPrefersLiveDiscoveryOverStaleEvidence(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.live = false
+	objs := fixtureObjects(fixture)
+	objs = append(objs, &bmov1alpha1.BareMetalHost{
+		ObjectMeta: metav1.ObjectMeta{Name: "other-bmh", Namespace: "clusters-tenant"},
+	})
+	r, c, _ := newReconciler(t, objs...)
+	setNodeAnnotation(t, c, BMHAnnotation, "clusters-tenant/other-bmh")
+
+	entries, err := r.resolveEntries(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := entries[0]
+	if entry.Status != StatusSynced || entry.Cluster != testClusterName {
+		t.Fatalf("entry = %#v, want Synced in the tenant from live discovery", entry)
+	}
+	if entry.BMH == nil || entry.BMH.Name != testBMHName {
+		t.Fatalf("bmh = %#v, want the discovered BareMetalHost, not the stale evidence", entry.BMH)
+	}
+}
+
+func TestResolveLinkManualAgentMustMatchTheDiscoveredHost(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.live = false
+	fixture.agentBMHLabel = "other-bmh"
+	r, c, _ := newReconciler(t, fixtureObjects(fixture)...)
+	setNodeAnnotation(t, c, AgentAnnotation, "clusters-tenant/agent-1")
+
+	entries, err := r.resolveEntries(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := entries[0]
+	if entry.Status != StatusAmbiguous || entry.Cluster != "" {
+		t.Fatalf("entry = %#v, want Ambiguous and no tenant when the manual Agent belongs to another host", entry)
+	}
+}
+
+func TestResolveLinkRejectsClusterBindingOutsideTheAgentNamespace(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.live = false
+	fixture.agentClusterNamespace = "another-namespace"
+	entry := resolveOne(t, fixture)
+	if entry.Status != StatusInvalid || entry.Cluster != "" {
+		t.Fatalf("entry = %#v, want Invalid and no tenant", entry)
 	}
 }

@@ -95,14 +95,14 @@ export const HostRebootsPage = () => {
     for (const row of mapRows) {
       if (isRebootRequired(row)) {
         keys.set(
-          hostKey(row.cluster, row.bmh, row.node, row.dpu.name),
+          hostKey(row.cluster, row.bmh, row.node, row.dpu?.name ?? ''),
           row.cluster,
         );
       }
     }
     for (const row of unattributedRows) {
       if (isRebootRequired(row)) {
-        keys.set(hostKey('', row.bmh, row.node, row.dpu.name), '');
+        keys.set(hostKey('', row.bmh, row.node, row.dpu?.name ?? ''), '');
       }
     }
     for (const row of rows) {

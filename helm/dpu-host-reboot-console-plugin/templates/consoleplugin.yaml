@@ -21,6 +21,6 @@ spec:
       endpoint:
         type: Service
         service:
-          name: {{ .Values.operator.hostAPI.serviceName }}
+          name: {{ include "dpu-host-reboot-console-plugin.hostAPIServiceName" . }}
           namespace: {{ .Values.operator.hostAPI.namespace }}
           port: {{ .Values.operator.hostAPI.port }}

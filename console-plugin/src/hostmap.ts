@@ -13,7 +13,8 @@ export const STATUS = {
 } as const;
 
 export type HostMapEntry = {
-  dpu: SourceRef;
+  // Absent for a live DPUNode that has no DPU object yet.
+  dpu?: SourceRef;
   dpuNode?: SourceRef;
   serial?: string;
   bmh?: SourceRef;
@@ -132,8 +133,8 @@ function parseEntry(value: unknown, cluster: string): HostMapEntry | null {
   if (!isObject(value)) {
     return null;
   }
-  const dpu = parseRef(value.dpu);
-  if (!dpu || typeof value.status !== 'string') {
+  const dpu = optionalRef(value.dpu);
+  if (dpu === null || typeof value.status !== 'string') {
     return null;
   }
   const dpuNode = optionalRef(value.dpuNode);
