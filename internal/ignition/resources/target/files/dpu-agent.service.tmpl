@@ -26,6 +26,7 @@ ExecStart=/usr/local/bin/dpu-agent \
   --skip-ovs-raw-script \{{if .SkipNodeLabeling }}
   --skip-node-labeling \{{end }}
   --kubeadm-secret-name=unused{{- if .ZeroTrust }} \
+  --skip-vf-mac \
   --zero-trust-mode{{- end }}{{- if .BootstrapKubeconfig }} \
   --bootstrap-kubeconfig=/var/lib/dpf/dpuagent/bootstrap-kubeconfig{{- end }}
 Restart=on-failure
