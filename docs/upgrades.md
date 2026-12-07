@@ -36,9 +36,9 @@ upgrade, hosted clusters will temporarily run a newer version than DPF
 expects — this is generally safe but you should not remain in this state
 indefinitely.
 
-- **DPF HCP Provisioner** is released per DPF version and supports the current
-and immediately previous DPF version. Always upgrade to the matching
-provisioner version before upgrading DPF.
+- **DPF HCP Provisioner** requires DPF 26.11 or newer. The operator refuses to
+reconcile provisioners while an older DPF is installed and reports it in the
+`DPFVersionSupported` condition.
 
 - **HyperShift / MCE** does not support a newer hosted cluster version until
 MCE itself is upgraded to the corresponding release. Upgrade MCE after

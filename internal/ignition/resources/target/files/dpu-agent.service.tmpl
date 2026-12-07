@@ -13,8 +13,7 @@ EnvironmentFile=/etc/dpf/environment
 ExecStart=/usr/local/bin/dpu-agent \
   --dpu-name $DPUName \
   --dpu-namespace $DPUNamespace \
-  --dpu-uid $DPUUID \{{if .DPUFlavorFlag }}
-  --dpuflavor /etc/dpf/dpuflavor.yaml \{{end }}
+  --dpu-uid $DPUUID \
   --control-plane-mtu $ControlPlaneMTU \
   --skip-containerd-config \
   --skip-dns-config \
@@ -23,11 +22,11 @@ ExecStart=/usr/local/bin/dpu-agent \
   --skip-remove-builtin-kubelet \
   --skip-configure-kubelet \
   --skip-start-kubelet \
-  --skip-ovs-raw-script \{{if .SkipNodeLabeling }}
-  --skip-node-labeling \{{end }}
+  --skip-ovs-raw-script \
+  --skip-node-labeling \
   --kubeadm-secret-name=unused{{- if .ZeroTrust }} \
-  --zero-trust-mode{{- end }}{{- if .BootstrapKubeconfig }} \
-  --bootstrap-kubeconfig=/var/lib/dpf/dpuagent/bootstrap-kubeconfig{{- end }}
+  --zero-trust-mode{{- end }} \
+  --bootstrap-kubeconfig=/var/lib/dpf/dpuagent/bootstrap-kubeconfig
 Restart=on-failure
 RestartSec=5
 

@@ -14,12 +14,11 @@ var systemdFS embed.FS
 
 const nl = "%0A" // URL-encoded newline for data URIs
 
-// NewProvider builds the live-ignition content provider. bootstrapKubeconfig
-// controls whether the dpu-agent bootstrap kubeconfig template is embedded;
-// bfbRegistryURLTemplate controls whether the BFBRegistryURL environment
-// template parameter is included; caTrustBundleTemplate independently controls
-// whether the CA template is included for supported DPF versions.
-func NewProvider(zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrustBundleTemplate bool) *content.EmbeddedProvider {
+// NewProvider builds the live-ignition content provider. bfbRegistryURLTemplate
+// controls whether the BFBRegistryURL environment template parameter is included
+// (Redfish installs only). The CA trust anchor and the dpu-agent bootstrap
+// kubeconfig template are always included.
+func NewProvider(zeroTrust, bfbRegistryURLTemplate bool) *content.EmbeddedProvider {
 	f := func(name string) []byte { return content.EmbedFile(filesFS, "files/"+name) }
 
 	dpuMode := "trusted"
@@ -65,23 +64,17 @@ func NewProvider(zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrust
 			Mode:          0755,
 			ContentSource: f("update_ignition.py"),
 		},
-	}
-
-	if caTrustBundleTemplate {
-		files = append(files, content.FileDefinition{
+		{
 			// DPF supplies raw PEM; encode it when the outer bf.cfg template is rendered.
 			Path:          "/etc/pki/ca-trust/source/anchors/dpf-ca.crt",
 			Mode:          0644,
 			ContentSource: "data:;base64,{{ .CATrustBundle | b64enc }}",
-		})
-	}
-
-	if bootstrapKubeconfig {
-		files = append(files, content.FileDefinition{
+		},
+		{
 			Path:          "/var/lib/dpf/dpuagent/bootstrap-kubeconfig",
 			Mode:          0600,
 			ContentSource: "data:;base64,{{ .BootstrapKubeconfig | b64enc }}",
-		})
+		},
 	}
 
 	return &content.EmbeddedProvider{

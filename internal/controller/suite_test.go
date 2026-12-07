@@ -74,7 +74,7 @@ func (f *fakeImageChecker) ListTags(_ context.Context, _ name.Repository, _ auth
 	return f.tags, nil
 }
 
-// dpfVersionClient reports a DPFOperatorConfig with DPF version v26.4.1, so the
+// dpfVersionClient reports a DPFOperatorConfig with DPF version v26.11.0, so the
 // image lookup can resolve the DOCA version without the DPFOperatorConfig CRD.
 type dpfVersionClient struct {
 	client.Client
@@ -82,7 +82,7 @@ type dpfVersionClient struct {
 
 func (c dpfVersionClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	if l, ok := list.(*operatorv1alpha1.DPFOperatorConfigList); ok {
-		version := "v26.4.1"
+		version := "v26.11.0"
 		l.Items = []operatorv1alpha1.DPFOperatorConfig{{Status: operatorv1alpha1.DPFOperatorConfigStatus{Version: &version}}}
 		return nil
 	}
@@ -188,6 +188,10 @@ var _ = BeforeSuite(func() {
 		Client:   k8sManager.GetClient(),
 		Scheme:   k8sManager.GetScheme(),
 		Recorder: k8sManager.GetEventRecorderFor(common.ProvisionerControllerName),
+		// envtest has no DPFOperatorConfig CRD; report a supported version.
+		DPFVersionReader: func(context.Context, client.Client) (string, error) {
+			return "v26.11.0", nil
+		},
 		ImageLookup: func() *bfocplookup.ImageLookup {
 			lookup := bfocplookup.NewImageLookup(dpfVersionClient{k8sManager.GetClient()},
 				k8sManager.GetEventRecorderFor("bluefield-ocp-layer-lookup"))
