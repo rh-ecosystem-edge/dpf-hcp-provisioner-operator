@@ -53,13 +53,13 @@ arches:
     name: libtasn1
     evr: 4.20.0-5.el10_2
     sourcerpm: libtasn1-4.20.0-5.el10_2.src.rpm
-  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi10/10/aarch64/baseos/os/Packages/l/libzstd-1.5.5-9.el10.aarch64.rpm
+  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi10/10/aarch64/baseos/os/Packages/l/libzstd-1.5.5-9.el10_3.1.aarch64.rpm
     repoid: ubi-10-for-aarch64-baseos-rpms
-    size: 293606
-    checksum: sha256:2262c11d26cf5c25c4973c5f439c2550e46fd5f4e764094d38dcdc9d07853077
+    size: 297207
+    checksum: sha256:01ff4d03d0171265945c58b71ee986f2182eb029f1bcd499e12f4128dcbdce93
     name: libzstd
-    evr: 1.5.5-9.el10
-    sourcerpm: zstd-1.5.5-9.el10.src.rpm
+    evr: 1.5.5-9.el10_3.1
+    sourcerpm: zstd-1.5.5-9.el10_3.1.src.rpm
   - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi10/10/aarch64/baseos/os/Packages/l/lz4-libs-1.9.4-8.el10.aarch64.rpm
     repoid: ubi-10-for-aarch64-baseos-rpms
     size: 71488
@@ -190,13 +190,13 @@ arches:
     name: libtasn1
     evr: 4.20.0-5.el10_2
     sourcerpm: libtasn1-4.20.0-5.el10_2.src.rpm
-  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi10/10/ppc64le/baseos/os/Packages/l/libzstd-1.5.5-9.el10.ppc64le.rpm
+  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi10/10/ppc64le/baseos/os/Packages/l/libzstd-1.5.5-9.el10_3.1.ppc64le.rpm
     repoid: ubi-10-for-ppc64le-baseos-rpms
-    size: 341684
-    checksum: sha256:5aeaea3f0b11ff11491b6b45ae45abcdc7667f0c8e31ff946555d69b44f2294b
+    size: 345345
+    checksum: sha256:a3ed3a8c62bb7833af15c069984d4ee807f5331e22084874aafccf9d8562fa7d
     name: libzstd
-    evr: 1.5.5-9.el10
-    sourcerpm: zstd-1.5.5-9.el10.src.rpm
+    evr: 1.5.5-9.el10_3.1
+    sourcerpm: zstd-1.5.5-9.el10_3.1.src.rpm
   - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi10/10/ppc64le/baseos/os/Packages/l/lz4-libs-1.9.4-8.el10.ppc64le.rpm
     repoid: ubi-10-for-ppc64le-baseos-rpms
     size: 90308
@@ -327,13 +327,13 @@ arches:
     name: libtasn1
     evr: 4.20.0-5.el10_2
     sourcerpm: libtasn1-4.20.0-5.el10_2.src.rpm
-  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi10/10/s390x/baseos/os/Packages/l/libzstd-1.5.5-9.el10.s390x.rpm
+  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi10/10/s390x/baseos/os/Packages/l/libzstd-1.5.5-9.el10_3.1.s390x.rpm
     repoid: ubi-10-for-s390x-baseos-rpms
-    size: 354259
-    checksum: sha256:84f71f9f9b3fe9ef82e80b985dcc9bf2c2895db12a3b986a19fcab1f1e156d6e
+    size: 358194
+    checksum: sha256:646c7d0063e1ce605798e893040b581c8f999ebebadd098c6f4d5418eb255386
     name: libzstd
-    evr: 1.5.5-9.el10
-    sourcerpm: zstd-1.5.5-9.el10.src.rpm
+    evr: 1.5.5-9.el10_3.1
+    sourcerpm: zstd-1.5.5-9.el10_3.1.src.rpm
   - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi10/10/s390x/baseos/os/Packages/l/lz4-libs-1.9.4-8.el10.s390x.rpm
     repoid: ubi-10-for-s390x-baseos-rpms
     size: 87048
@@ -464,13 +464,13 @@ arches:
     name: libtasn1
     evr: 4.20.0-5.el10_2
     sourcerpm: libtasn1-4.20.0-5.el10_2.src.rpm
-  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi10/10/x86_64/baseos/os/Packages/l/libzstd-1.5.5-9.el10.x86_64.rpm
+  - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi10/10/x86_64/baseos/os/Packages/l/libzstd-1.5.5-9.el10_3.1.x86_64.rpm
     repoid: ubi-10-for-x86_64-baseos-rpms
-    size: 300621
-    checksum: sha256:1ec63cdb7301033f1913018e9752d69befd7243854e851f15083e9ffc1d16ee6
+    size: 305209
+    checksum: sha256:23ecef2a0a2ab153251f5aa215de03f0cff3f0f497535ec520aabc4bd12167d7
     name: libzstd
-    evr: 1.5.5-9.el10
-    sourcerpm: zstd-1.5.5-9.el10.src.rpm
+    evr: 1.5.5-9.el10_3.1
+    sourcerpm: zstd-1.5.5-9.el10_3.1.src.rpm
   - url: https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi10/10/x86_64/baseos/os/Packages/l/lz4-libs-1.9.4-8.el10.x86_64.rpm
     repoid: ubi-10-for-x86_64-baseos-rpms
     size: 71637
