@@ -16,6 +16,9 @@ var filesFS embed.FS
 //go:embed systemd/*
 var systemdFS embed.FS
 
+//go:embed templates/*
+var templatesFS embed.FS
+
 func NewProvider(zeroTrust bool) *content.EmbeddedProvider {
 	f := func(name string) []byte { return content.EmbedFile(filesFS, "files/"+name) }
 
@@ -156,7 +159,7 @@ func NewProvider(zeroTrust bool) *content.EmbeddedProvider {
 // controls whether dpu-agent is started with --dpuflavor; skipNodeLabeling controls
 // whether dpu-agent is started with --skip-node-labeling.
 func RenderDPUAgentServiceUnit(zeroTrust, bootstrapKubeconfig, dpuFlavorFlag, skipNodeLabeling bool) (string, string, error) {
-	tmplBytes := content.EmbedFile(filesFS, "files/dpu-agent.service.tmpl")
+	tmplBytes := content.EmbedFile(templatesFS, "templates/dpu-agent.service.tmpl")
 	tmpl, err := template.New("dpu-agent.service").Parse(string(tmplBytes))
 	if err != nil {
 		return "", "", fmt.Errorf("failed to parse dpu-agent.service template: %w", err)
