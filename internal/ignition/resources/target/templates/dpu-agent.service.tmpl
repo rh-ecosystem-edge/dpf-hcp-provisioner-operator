@@ -22,8 +22,7 @@ ExecStart=/usr/local/bin/dpu-agent \
   --skip-network-config \
   --skip-remove-builtin-kubelet \
   --skip-configure-kubelet \
-  --skip-start-kubelet \
-  --skip-ovs-raw-script \{{if .SkipNodeLabeling }}
+  --skip-start-kubelet \{{if .SkipNodeLabeling }}
   --skip-node-labeling \{{end }}
   --kubeadm-secret-name=unused{{- if .ZeroTrust }} \
   --zero-trust-mode{{- end }}{{- if .BootstrapKubeconfig }} \
