@@ -264,8 +264,8 @@ var _ = Describe("generateIgnition integration", func() {
 		return cr, objects
 	}
 
-	DescribeTable("should gate the CA template on the running DPF version",
-		func(version *string, wantCA bool) {
+	DescribeTable("should gate CA templates and registry cleanup on the running DPF version",
+		func(version *string, wantCA, wantSkipRegistryCleanup bool) {
 			server, caCert := startIgnitionServer(buildRealisticHCPIgnition())
 			defer server.Close()
 			for _, mode := range []operatorv1alpha1.DeploymentMode{
@@ -306,6 +306,40 @@ var _ = Describe("generateIgnition integration", func() {
 					}, cm)).To(Succeed())
 					var liveIgn igntypes.Config
 					Expect(json.Unmarshal([]byte(cm.Data[configMapKeyName]), &liveIgn)).To(Succeed())
+					var targetFile *igntypes.File
+					for i := range liveIgn.Storage.Files {
+						if liveIgn.Storage.Files[i].Path == testTargetIgnitionPath {
+							targetFile = &liveIgn.Storage.Files[i]
+							break
+						}
+					}
+					Expect(targetFile).NotTo(BeNil())
+					Expect(targetFile.Contents.Source).NotTo(BeNil())
+					compressed, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(*targetFile.Contents.Source, "data:;base64,"))
+					Expect(err).NotTo(HaveOccurred())
+					zr, err := gzip.NewReader(bytes.NewReader(compressed))
+					Expect(err).NotTo(HaveOccurred())
+					targetJSON, err := io.ReadAll(zr)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(zr.Close()).To(Succeed())
+					var targetIgn igntypes.Config
+					Expect(json.Unmarshal(targetJSON, &targetIgn)).To(Succeed())
+					var agentUnit *igntypes.Unit
+					for i := range targetIgn.Systemd.Units {
+						if targetIgn.Systemd.Units[i].Name == testDPUAgentUnitName {
+							agentUnit = &targetIgn.Systemd.Units[i]
+							break
+						}
+					}
+					Expect(agentUnit).NotTo(BeNil())
+					Expect(agentUnit.Contents).NotTo(BeNil())
+					unit := *agentUnit.Contents
+					Expect(strings.Contains(unit, "--skip-clean-plugin-registry")).To(Equal(wantSkipRegistryCleanup))
+					Expect(unit).To(ContainSubstring("--skip-start-kubelet"))
+					Expect(unit).NotTo(ContainSubstring("{{"))
+					for _, line := range strings.Split(unit, "\n") {
+						Expect(strings.TrimSpace(line)).NotTo(Equal("\\"))
+					}
 					var anchors []igntypes.File
 					for _, file := range liveIgn.Storage.Files {
 						if file.Path == caTrustPath {
@@ -322,14 +356,16 @@ var _ = Describe("generateIgnition integration", func() {
 				}
 			}
 		},
-		Entry("missing version", (*string)(nil), false),
-		Entry("empty version", ptr.To(""), false),
-		Entry("malformed version", ptr.To("not-a-version"), false),
-		Entry("older minor", ptr.To("v26.3.9"), false),
-		Entry("26.4 patch release", ptr.To("v26.4.999"), false),
-		Entry("newer minor", ptr.To("v26.5.0"), true),
-		Entry("26.11 development build", ptr.To("v26.11.0-main.81164ef.hostname-jsonfix.2"), true),
-		Entry("newer major", ptr.To("v27.0.0"), true),
+		Entry("missing version", (*string)(nil), false, false),
+		Entry("empty version", ptr.To(""), false, false),
+		Entry("malformed version", ptr.To("not-a-version"), false, false),
+		Entry("older minor", ptr.To("v26.3.9"), false, false),
+		Entry("26.4 patch release", ptr.To("v26.4.999"), false, false),
+		Entry("newer minor", ptr.To("v26.5.0"), true, false),
+		Entry("26.11 development build", ptr.To("v26.11.0-main.81164ef.hostname-jsonfix.2"), true, true),
+		Entry("before registry cleanup", ptr.To("v26.7.99"), true, false),
+		Entry("26.8 release", ptr.To("v26.8.0"), true, true),
+		Entry("newer major", ptr.To("v27.0.0"), true, true),
 	)
 
 	It("should run the full ignition generation pipeline end-to-end", func() {

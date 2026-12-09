@@ -21,7 +21,8 @@ ExecStart=/usr/local/bin/dpu-agent \
   --skip-kernel-cmd-line \
   --skip-network-config \
   --skip-remove-builtin-kubelet \
-  --skip-configure-kubelet \
+  --skip-configure-kubelet \{{if .SkipCleanPluginRegistry }}
+  --skip-clean-plugin-registry \{{end }}
   --skip-start-kubelet \
   --skip-ovs-raw-script \{{if .SkipNodeLabeling }}
   --skip-node-labeling \{{end }}

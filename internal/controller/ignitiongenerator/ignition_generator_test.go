@@ -524,7 +524,7 @@ var _ = Describe("buildTargetIgnition", func() {
 			},
 		}
 
-		result, err := ig.buildTargetIgnition(hcpJSON, flavor, "https://new-image.example.com", 1500, false, false, false, false, "")
+		result, err := ig.buildTargetIgnition(hcpJSON, flavor, "https://new-image.example.com", 1500, false, false, false, false, false, "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result).NotTo(BeNil())
 
@@ -558,7 +558,7 @@ var _ = Describe("buildTargetIgnition", func() {
 
 	DescribeTable("should always configure dpu-agent with a bootstrap kubeconfig",
 		func(zeroTrust bool) {
-			result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), &dpuprovisioningv1alpha1.DPUFlavor{}, "https://new-image.example.com", 1500, zeroTrust, true, false, false, "")
+			result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), &dpuprovisioningv1alpha1.DPUFlavor{}, "https://new-image.example.com", 1500, zeroTrust, true, false, false, false, "")
 			Expect(err).NotTo(HaveOccurred())
 
 			var dpuAgentUnit *igntypes.Unit
@@ -581,7 +581,7 @@ var _ = Describe("buildTargetIgnition", func() {
 
 	DescribeTable("should gate the dpu-agent --dpuflavor flag",
 		func(dpuFlavorFlag bool) {
-			result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), &dpuprovisioningv1alpha1.DPUFlavor{}, "https://new-image.example.com", 1500, false, false, dpuFlavorFlag, false, "")
+			result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), &dpuprovisioningv1alpha1.DPUFlavor{}, "https://new-image.example.com", 1500, false, false, dpuFlavorFlag, false, false, "")
 			Expect(err).NotTo(HaveOccurred())
 
 			var dpuAgentUnit *igntypes.Unit
@@ -603,7 +603,7 @@ var _ = Describe("buildTargetIgnition", func() {
 
 	DescribeTable("should gate the dpu-agent --skip-node-labeling flag",
 		func(skipNodeLabeling bool) {
-			result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), &dpuprovisioningv1alpha1.DPUFlavor{}, "https://new-image.example.com", 1500, false, false, false, skipNodeLabeling, "")
+			result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), &dpuprovisioningv1alpha1.DPUFlavor{}, "https://new-image.example.com", 1500, false, false, false, skipNodeLabeling, false, "")
 			Expect(err).NotTo(HaveOccurred())
 
 			var dpuAgentUnit *igntypes.Unit
@@ -628,7 +628,7 @@ var _ = Describe("buildTargetIgnition", func() {
 	)
 
 	It("should embed the bfb-registry environment file when a URL is provided", func() {
-		result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), &dpuprovisioningv1alpha1.DPUFlavor{}, "https://new-image.example.com", 1500, true, true, false, false, "http://192.168.1.1:30080")
+		result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), &dpuprovisioningv1alpha1.DPUFlavor{}, "https://new-image.example.com", 1500, true, true, false, false, false, "http://192.168.1.1:30080")
 		Expect(err).NotTo(HaveOccurred())
 
 		var registryFile *igntypes.File
@@ -643,7 +643,7 @@ var _ = Describe("buildTargetIgnition", func() {
 	})
 
 	It("should not embed the bfb-registry environment file without a URL", func() {
-		result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), &dpuprovisioningv1alpha1.DPUFlavor{}, "https://new-image.example.com", 1500, true, true, false, false, "")
+		result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), &dpuprovisioningv1alpha1.DPUFlavor{}, "https://new-image.example.com", 1500, true, true, false, false, false, "")
 		Expect(err).NotTo(HaveOccurred())
 
 		for i := range result.Storage.Files {
@@ -678,14 +678,14 @@ var _ = Describe("buildTargetIgnition", func() {
 		data, _ := json.Marshal(ign)
 		flavor := &dpuprovisioningv1alpha1.DPUFlavor{}
 
-		result, err := ig.buildTargetIgnition(data, flavor, "https://new-image.example.com", 1500, false, false, false, false, "")
+		result, err := ig.buildTargetIgnition(data, flavor, "https://new-image.example.com", 1500, false, false, false, false, false, "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Ignition.Version).To(Equal("3.2.0"))
 	})
 
 	It("should return error for invalid JSON", func() {
 		flavor := &dpuprovisioningv1alpha1.DPUFlavor{}
-		_, err := ig.buildTargetIgnition([]byte("not-json"), flavor, "https://example.com", 1500, false, false, false, false, "")
+		_, err := ig.buildTargetIgnition([]byte("not-json"), flavor, "https://example.com", 1500, false, false, false, false, false, "")
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("failed to parse HCP ignition"))
 	})
@@ -694,7 +694,7 @@ var _ = Describe("buildTargetIgnition", func() {
 		hcpJSON := buildHCPIgnitionJSON()
 		flavor := &dpuprovisioningv1alpha1.DPUFlavor{}
 
-		result, err := ig.buildTargetIgnition(hcpJSON, flavor, "https://example.com", 1500, false, false, false, false, "")
+		result, err := ig.buildTargetIgnition(hcpJSON, flavor, "https://example.com", 1500, false, false, false, false, false, "")
 		Expect(err).NotTo(HaveOccurred())
 
 		// No p0/p1/pf0hpf/pf1hpf NM connections should be added
@@ -707,7 +707,7 @@ var _ = Describe("buildTargetIgnition", func() {
 		hcpJSON := buildHCPIgnitionJSON()
 		flavor := &dpuprovisioningv1alpha1.DPUFlavor{}
 
-		result, err := ig.buildTargetIgnition(hcpJSON, flavor, "https://example.com", 9000, false, false, false, false, "")
+		result, err := ig.buildTargetIgnition(hcpJSON, flavor, "https://example.com", 9000, false, false, false, false, false, "")
 		Expect(err).NotTo(HaveOccurred())
 
 		// Should have p0 NM connection with MTU
@@ -730,7 +730,7 @@ var _ = Describe("buildTargetIgnition", func() {
 			},
 		}
 
-		result, err := ig.buildTargetIgnition(hcpJSON, flavor, "https://new-image.example.com", 1500, true, true, false, false, "")
+		result, err := ig.buildTargetIgnition(hcpJSON, flavor, "https://new-image.example.com", 1500, true, true, false, false, false, "")
 		Expect(err).NotTo(HaveOccurred())
 
 		for _, u := range result.Systemd.Units {
@@ -748,7 +748,7 @@ var _ = Describe("buildTargetIgnition", func() {
 			},
 		}
 
-		result, err := ig.buildTargetIgnition(hcpJSON, flavor, "https://new-image.example.com", 1500, true, true, false, false, "")
+		result, err := ig.buildTargetIgnition(hcpJSON, flavor, "https://new-image.example.com", 1500, true, true, false, false, false, "")
 		Expect(err).NotTo(HaveOccurred())
 
 		for _, f := range result.Storage.Files {
@@ -765,7 +765,7 @@ var _ = Describe("buildTargetIgnition", func() {
 			},
 		}
 
-		result, err := ig.buildTargetIgnition(hcpJSON, flavor, "https://new-image.example.com", 1500, false, false, false, false, "")
+		result, err := ig.buildTargetIgnition(hcpJSON, flavor, "https://new-image.example.com", 1500, false, false, false, false, false, "")
 		Expect(err).NotTo(HaveOccurred())
 
 		var hasPfMonitorUnit, hasPfMonitorFile bool
@@ -801,7 +801,7 @@ var _ = Describe("buildTargetIgnition", func() {
 			},
 		}
 
-		result, err := ig.buildTargetIgnition(hcpJSON, flavor, "https://new-image.example.com", 1500, true, true, false, false, "")
+		result, err := ig.buildTargetIgnition(hcpJSON, flavor, "https://new-image.example.com", 1500, true, true, false, false, false, "")
 		Expect(err).NotTo(HaveOccurred())
 
 		unitNames := make(map[string]bool)
