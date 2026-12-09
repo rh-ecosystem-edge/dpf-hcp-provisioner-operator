@@ -1,6 +1,6 @@
 # Build the manager binary
 # Use Red Hat UBI instead of Docker Hub to avoid rate limits
-FROM registry.access.redhat.com/ubi10/go-toolset:10.3-1796645263 AS builder
+FROM registry.access.redhat.com/ubi10/go-toolset:10.3-1796758112 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 
