@@ -21,7 +21,6 @@ import (
 
 	operatorv1alpha1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	dpuprovisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestIsRedfishInstall(t *testing.T) {
@@ -77,80 +76,6 @@ func TestIsRedfishInstall(t *testing.T) {
 	}
 }
 
-func TestDPUModeFromFlavor(t *testing.T) {
-	tests := []struct {
-		name          string
-		dpuFlavor     *dpuprovisioningv1alpha1.DPUFlavor
-		expectedMode  dpuprovisioningv1alpha1.DpuModeType
-		expectedError bool
-	}{
-		{
-			name: "zero-trust mode",
-			dpuFlavor: &dpuprovisioningv1alpha1.DPUFlavor{
-				Spec: dpuprovisioningv1alpha1.DPUFlavorSpec{
-					DpuMode: dpuprovisioningv1alpha1.ZeroTrustMode,
-				},
-			},
-			expectedMode: dpuprovisioningv1alpha1.ZeroTrustMode,
-		},
-		{
-			name: "dpu mode",
-			dpuFlavor: &dpuprovisioningv1alpha1.DPUFlavor{
-				Spec: dpuprovisioningv1alpha1.DPUFlavorSpec{
-					DpuMode: dpuprovisioningv1alpha1.DpuMode,
-				},
-			},
-			expectedMode: dpuprovisioningv1alpha1.DpuMode,
-		},
-		{
-			name: "empty mode returns error",
-			dpuFlavor: &dpuprovisioningv1alpha1.DPUFlavor{
-				Spec: dpuprovisioningv1alpha1.DPUFlavorSpec{DpuMode: ""},
-			},
-			expectedError: true,
-		},
-		{
-			name: "nic mode returns error",
-			dpuFlavor: &dpuprovisioningv1alpha1.DPUFlavor{
-				Spec: dpuprovisioningv1alpha1.DPUFlavorSpec{
-					DpuMode: dpuprovisioningv1alpha1.NicMode,
-				},
-			},
-			expectedError: true,
-		},
-		{
-			name: "invalid mode returns error",
-			dpuFlavor: &dpuprovisioningv1alpha1.DPUFlavor{
-				Spec: dpuprovisioningv1alpha1.DPUFlavorSpec{DpuMode: "invalid-mode"},
-			},
-			expectedError: true,
-		},
-		{
-			name:          "nil DPUFlavor returns error",
-			dpuFlavor:     nil,
-			expectedError: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			mode, err := dpuModeFromFlavor(tt.dpuFlavor)
-			if tt.expectedError {
-				if err == nil {
-					t.Fatal("expected error")
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if mode != tt.expectedMode {
-				t.Fatalf("expected mode %s, got %s", tt.expectedMode, mode)
-			}
-		})
-	}
-}
-
 func TestIsZeroTrustModeResolution(t *testing.T) {
 	hostTrustedOperator := &operatorv1alpha1.DPFOperatorConfig{
 		Spec: operatorv1alpha1.DPFOperatorConfigSpec{
@@ -180,66 +105,45 @@ func TestIsZeroTrustModeResolution(t *testing.T) {
 			},
 		},
 	}
-	ztFlavor := &dpuprovisioningv1alpha1.DPUFlavor{
-		ObjectMeta: metav1.ObjectMeta{Name: "zt"},
-		Spec:       dpuprovisioningv1alpha1.DPUFlavorSpec{DpuMode: dpuprovisioningv1alpha1.ZeroTrustMode},
-	}
-	dpuFlavor := &dpuprovisioningv1alpha1.DPUFlavor{
-		ObjectMeta: metav1.ObjectMeta{Name: "dpu"},
-		Spec:       dpuprovisioningv1alpha1.DPUFlavorSpec{DpuMode: dpuprovisioningv1alpha1.DpuMode},
-	}
-	emptyFlavor := &dpuprovisioningv1alpha1.DPUFlavor{
-		ObjectMeta: metav1.ObjectMeta{Name: "empty"},
-	}
-
 	tests := []struct {
 		name        string
 		cfg         *operatorv1alpha1.DPFOperatorConfig
-		flavor      *dpuprovisioningv1alpha1.DPUFlavor
 		wantZT      bool
 		wantMode    dpuprovisioningv1alpha1.DpuModeType
 		expectError bool
 	}{
 		{
-			name:     "flavor dpuMode wins over host-trusted deploymentMode",
-			cfg:      hostTrustedOperator,
-			flavor:   ztFlavor,
-			wantZT:   true,
-			wantMode: dpuprovisioningv1alpha1.ZeroTrustMode,
-		},
-		{
-			name:     "26.8 deploymentMode when flavor dpuMode unset",
+			name:     "zero-trust deploymentMode",
 			cfg:      ztOperator,
-			flavor:   emptyFlavor,
 			wantZT:   true,
 			wantMode: dpuprovisioningv1alpha1.ZeroTrustMode,
 		},
 		{
-			name:     "legacy redfish when flavor dpuMode unset",
-			cfg:      legacyRedfish,
-			flavor:   emptyFlavor,
-			wantZT:   true,
-			wantMode: dpuprovisioningv1alpha1.ZeroTrustMode,
-		},
-		{
-			name:     "26.4 flavor zero-trust when deploymentMode unset",
-			cfg:      legacyHostAgent,
-			flavor:   ztFlavor,
-			wantZT:   true,
-			wantMode: dpuprovisioningv1alpha1.ZeroTrustMode,
-		},
-		{
-			name:     "26.4 flavor dpu when deploymentMode unset",
-			cfg:      legacyHostAgent,
-			flavor:   dpuFlavor,
+			name:     "host-trusted deploymentMode",
+			cfg:      hostTrustedOperator,
 			wantZT:   false,
 			wantMode: dpuprovisioningv1alpha1.DpuMode,
+		},
+		{
+			name:     "legacy redfish when deploymentMode unset",
+			cfg:      legacyRedfish,
+			wantZT:   true,
+			wantMode: dpuprovisioningv1alpha1.ZeroTrustMode,
+		},
+		{
+			name:        "hostagent without deploymentMode errors",
+			cfg:         legacyHostAgent,
+			expectError: true,
+		},
+		{
+			name:        "nil config errors",
+			expectError: true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			gotZT, gotMode, err := isZeroTrustMode(tt.cfg, tt.flavor)
+			gotZT, gotMode, err := isZeroTrustMode(tt.cfg)
 			if tt.expectError {
 				if err == nil {
 					t.Fatal("expected error")

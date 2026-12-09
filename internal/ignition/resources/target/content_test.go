@@ -31,14 +31,14 @@ func TestTarget(t *testing.T) {
 
 var _ = Describe("RenderDPUAgentServiceUnit", func() {
 	It("should return the dpu-agent.service unit name", func() {
-		name, contents, err := RenderDPUAgentServiceUnit(false, false, false, false)
+		name, contents, err := RenderDPUAgentServiceUnit(false, false, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(name).To(Equal("dpu-agent.service"))
 		Expect(contents).NotTo(BeEmpty())
 	})
 
 	It("should keep the static unit sections", func() {
-		_, contents, err := RenderDPUAgentServiceUnit(false, false, false, false)
+		_, contents, err := RenderDPUAgentServiceUnit(false, false, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(contents).To(ContainSubstring("[Unit]"))
 		Expect(contents).To(ContainSubstring("[Service]"))
@@ -49,21 +49,20 @@ var _ = Describe("RenderDPUAgentServiceUnit", func() {
 	})
 
 	DescribeTable("should render each flag only when set",
-		func(zeroTrust, bootstrap, dpuFlavor, skipNodeLabeling, wantZeroTrust, wantBootstrap, wantDPUFlavor, wantSkipNodeLabeling bool) {
-			_, contents, err := RenderDPUAgentServiceUnit(zeroTrust, bootstrap, dpuFlavor, skipNodeLabeling)
+		func(zeroTrust, bootstrap, skipNodeLabeling, wantZeroTrust, wantBootstrap, wantSkipNodeLabeling bool) {
+			_, contents, err := RenderDPUAgentServiceUnit(zeroTrust, bootstrap, skipNodeLabeling)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(contents).ToNot(ContainSubstring("{{"))
 			Expect(contents).ToNot(ContainSubstring("}}"))
+			Expect(contents).ToNot(ContainSubstring("--dpuflavor"))
 			Expect(strings.Contains(contents, "--zero-trust-mode")).To(Equal(wantZeroTrust))
 			Expect(strings.Contains(contents, "--bootstrap-kubeconfig=/var/lib/dpf/dpuagent/bootstrap-kubeconfig")).To(Equal(wantBootstrap))
-			Expect(strings.Contains(contents, "--dpuflavor /etc/dpf/dpuflavor.yaml")).To(Equal(wantDPUFlavor))
 			Expect(strings.Contains(contents, "--skip-node-labeling")).To(Equal(wantSkipNodeLabeling))
 		},
-		Entry("none", false, false, false, false, false, false, false, false),
-		Entry("zero-trust only", true, false, false, false, true, false, false, false),
-		Entry("bootstrap only", false, true, false, false, false, true, false, false),
-		Entry("dpuflavor only", false, false, true, false, false, false, true, false),
-		Entry("skip-node-labeling only", false, false, false, true, false, false, false, true),
-		Entry("all", true, true, true, true, true, true, true, true),
+		Entry("none", false, false, false, false, false, false),
+		Entry("zero-trust only", true, false, false, true, false, false),
+		Entry("bootstrap only", false, true, false, false, true, false),
+		Entry("skip-node-labeling only", false, false, true, false, false, true),
+		Entry("all", true, true, true, true, true, true),
 	)
 })

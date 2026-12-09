@@ -5,12 +5,17 @@ import json
 import os
 import sys
 
+import yaml
+
 IGNITION_FILE = sys.argv[1]
 ENV_FILE = '/etc/dpf/environment'
 BOOTSTRAP_KUBECONFIG = '/var/lib/dpf/dpuagent/bootstrap-kubeconfig'
 CA_TRUST_BUNDLE = '/etc/pki/ca-trust/source/anchors/dpf-ca.crt'
+DPU_FLAVOR = '/etc/dpf/dpuflavor.yaml'
+OVS_SCRIPT = '/usr/local/bin/dpf-ovs-script.sh'
 
 ignition = json.load(open(IGNITION_FILE))
+flavor_spec = (yaml.safe_load(open(DPU_FLAVOR)) or {}).get('spec') or {}
 
 
 def add_file(path, mode, source):
@@ -27,18 +32,48 @@ def add_file(path, mode, source):
     })
 
 
+def b64_source(data):
+    if isinstance(data, str):
+        data = data.encode()
+    return 'data:;base64,' + base64.b64encode(data).decode()
+
+
+# Flavor configFiles go first so they win on path collisions, matching
+# Ignition merge semantics: override replaces contents, append adds to them.
+# agent-applied files are written later by dpu-agent.
+def apply_config_files(config_files):
+    files = ignition.setdefault('storage', {}).setdefault('files', [])
+    for cf in config_files:
+        if cf.get('type', 'cloud-init') != 'cloud-init' or not cf.get('path'):
+            continue
+        if cf.get('raw') is None:
+            raise ValueError('config file %s has no raw content' % cf['path'])
+        mode = int(cf.get('permissions') or '0644', 8)
+        source = b64_source(cf['raw'])
+        entry = next((f for f in files if f.get('path') == cf['path']), None)
+        if entry is None:
+            entry = {'path': cf['path']}
+            files.append(entry)
+        entry['mode'] = mode
+        if cf.get('operation') == 'append':
+            entry.setdefault('append', []).append({'source': source})
+        else:
+            entry['overwrite'] = True
+            entry['contents'] = {'source': source}
+
+
+apply_config_files(flavor_spec.get('configFiles') or [])
+
 hostname: str = open('/etc/hostname').read().strip()
 add_file('/etc/hostname', 420, 'data:,' + hostname)
 
 identity = open(ENV_FILE).read()
-identity_b64 = base64.b64encode(identity.encode()).decode()
-add_file(ENV_FILE, 420, 'data:;base64,' + identity_b64)
+add_file(ENV_FILE, 420, b64_source(identity))
 
 if os.path.exists(BOOTSTRAP_KUBECONFIG):
     kubeconfig = open(BOOTSTRAP_KUBECONFIG).read().strip()
     if kubeconfig:
-        kc_b64 = base64.b64encode(kubeconfig.encode()).decode()
-        add_file(BOOTSTRAP_KUBECONFIG, 384, 'data:;base64,' + kc_b64)
+        add_file(BOOTSTRAP_KUBECONFIG, 384, b64_source(kubeconfig))
 
 # Keep the PEM bytes intact, including certificate separators and final newlines.
 # Older DPF versions may not supply a bundle; other read failures are fatal.
@@ -56,9 +91,12 @@ if ca_bundle.strip():
         'overwrite': True,
         'mode': 420,
         'contents': {
-            'source': 'data:;base64,' + base64.b64encode(ca_bundle).decode()
+            'source': b64_source(ca_bundle)
         }
     })
+
+ovs_script = (flavor_spec.get('ovs') or {}).get('rawConfigScript') or ''
+add_file(OVS_SCRIPT, 493, b64_source(ovs_script))
 
 with open(IGNITION_FILE, 'w') as f:
     json.dump(ignition, f, indent=4)

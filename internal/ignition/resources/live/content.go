@@ -65,6 +65,12 @@ func NewProvider(zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrust
 			Mode:          0755,
 			ContentSource: f("update_ignition.py"),
 		},
+		{
+			// DPF renders the per-DPU flavor into the bf.cfg template.
+			Path:          "/etc/dpf/dpuflavor.yaml",
+			Mode:          0644,
+			ContentSource: "data:;base64,{{ .DPUFlavorYAML | b64enc }}",
+		},
 	}
 
 	if caTrustBundleTemplate {

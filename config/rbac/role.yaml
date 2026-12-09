@@ -159,7 +159,6 @@ rules:
 - apiGroups:
   - provisioning.dpu.nvidia.com
   resources:
-  - dpuflavors
   - dpus
   verbs:
   - get

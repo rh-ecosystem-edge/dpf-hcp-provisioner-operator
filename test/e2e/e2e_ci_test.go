@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"strings"
 	"time"
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
@@ -182,56 +181,43 @@ var _ = Describe("DPFHCPProvisioner E2E", Ordered, Label("ocp-required"), func()
 				"Ignition data should contain 'ignition' key")
 		})
 
-		It("should include DPUFlavor config files in target ignition with correct merge behavior", func() {
+		It("should leave DPUFlavor content to DPF and the DPU", func() {
 			By("fetching the ignition ConfigMap")
 			cm := getIgnitionConfigMap()
 			Expect(cm).NotTo(BeNil(), "Ignition ConfigMap not found")
 
+			By("verifying live ignition takes the flavor from the DPUFlavorYAML template")
+			var liveIgn map[string]interface{}
+			Expect(json.Unmarshal([]byte(cm.Data["BF_CFG_TEMPLATE"]), &liveIgn)).To(Succeed())
+			var flavorSource string
+			for _, f := range getTargetIgnitionFiles(liveIgn) {
+				if f["path"] == "/etc/dpf/dpuflavor.yaml" {
+					flavorSource, _ = f["contents"].(map[string]interface{})["source"].(string)
+				}
+			}
+			Expect(flavorSource).To(Equal("data:;base64,{{ .DPUFlavorYAML | b64enc }}"))
+
 			By("decoding the target ignition from live ignition")
 			targetIgn, err := decodeTargetIgnition(cm.Data["BF_CFG_TEMPLATE"])
 			Expect(err).NotTo(HaveOccurred(), "Failed to decode target ignition")
-
-			files := getTargetIgnitionFiles(targetIgn)
-			Expect(files).NotTo(BeEmpty(), "Target ignition should have files")
-
-			By("collecting file paths from target ignition")
 			pathSet := make(map[string]map[string]interface{})
-			for _, f := range files {
+			for _, f := range getTargetIgnitionFiles(targetIgn) {
 				pathSet[f["path"].(string)] = f
 			}
 
-			By("verifying /etc/mellanox/mlnx-bf.conf was overridden by DPUFlavor (not duplicated)")
+			By("verifying flavor configFiles and OVS script are applied on the DPU, not by the operator")
+			Expect(pathSet).NotTo(HaveKey("/etc/dpf/e2e-custom.conf"))
+			Expect(pathSet).NotTo(HaveKey("/usr/local/bin/dpf-ovs-script.sh"))
+			Expect(pathSet).NotTo(HaveKey("/etc/dpf/dpuflavor.yaml"))
 			mlnxBf, exists := pathSet["/etc/mellanox/mlnx-bf.conf"]
-			Expect(exists).To(BeTrue(), "/etc/mellanox/mlnx-bf.conf should exist in target ignition")
-
+			Expect(exists).To(BeTrue(), "Default mlnx-bf.conf should be present")
 			content, err := decodeIgnitionFileContent(mlnxBf)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(content).To(ContainSubstring("E2E_CUSTOM=\"true\""),
-				"mlnx-bf.conf should contain the DPUFlavor override content")
-			Expect(content).To(ContainSubstring("ALLOW_SHARED_RQ=\"yes\""),
-				"mlnx-bf.conf should have the flavor's value, not the default")
+			Expect(content).NotTo(ContainSubstring("E2E_CUSTOM"))
 
-			count := 0
-			for _, f := range files {
-				if f["path"] == "/etc/mellanox/mlnx-bf.conf" {
-					count++
-				}
-			}
-			Expect(count).To(Equal(1),
-				"mlnx-bf.conf should appear exactly once (merged, not duplicated)")
-
-			By("verifying new file /etc/dpf/e2e-custom.conf was added")
-			customFile, exists := pathSet["/etc/dpf/e2e-custom.conf"]
-			Expect(exists).To(BeTrue(), "/etc/dpf/e2e-custom.conf should exist")
-			customContent, err := decodeIgnitionFileContent(customFile)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(strings.TrimSpace(customContent)).To(Equal("E2E_NEW_FILE=yes"))
-
-			By("verifying default files not in DPUFlavor are still present")
-			_, hasOVS := pathSet["/etc/mellanox/mlnx-ovs.conf"]
-			Expect(hasOVS).To(BeTrue(), "Default mlnx-ovs.conf should still be present")
-			_, hasAgent := pathSet["/usr/local/bin/install-dpu-agent.sh"]
-			Expect(hasAgent).To(BeTrue(), "Default install-dpu-agent.sh should still be present")
+			By("verifying default files are still present")
+			Expect(pathSet).To(HaveKey("/etc/mellanox/mlnx-ovs.conf"))
+			Expect(pathSet).To(HaveKey("/usr/local/bin/install-dpu-agent.sh"))
 		})
 
 		It("should self-heal when ignition ConfigMap is deleted", func() {
