@@ -840,12 +840,17 @@ func (r *DPFHCPProvisionerReconciler) invalidateIgnitionForDependencyDeletion(ct
 // deleteStaleIgnitionConfigMap deletes the ignition ConfigMap when it was generated for an older
 // spec version (e.g., after a release image upgrade). This prevents DPUs from being provisioned
 // with stale ignition during an upgrade. The deletion is idempotent -- it runs on every reconcile
-// getIgnitionConfigMap returns the ignition ConfigMap for a DPUCluster by name.
+// getIgnitionConfigMap returns the ignition ConfigMap for a DPUCluster by name,
+// from the DPFOperatorConfig namespace.
 // Returns (nil, nil) if not found, or (nil, err) for other errors.
 func (r *DPFHCPProvisionerReconciler) getIgnitionConfigMap(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner) (*corev1.ConfigMap, error) {
+	dpfOperatorConfig, err := common.GetSingletonDPFOperatorConfig(ctx, r.Client)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get DPFOperatorConfig: %w", err)
+	}
 	cmName := ignitiongenerator.ConfigMapName(cr.Spec.DPUClusterRef.Name)
 	cm := &corev1.ConfigMap{}
-	err := r.Get(ctx, types.NamespacedName{Name: cmName, Namespace: cr.Spec.DPUClusterRef.Namespace}, cm)
+	err = r.Get(ctx, types.NamespacedName{Name: cmName, Namespace: dpfOperatorConfig.Namespace}, cm)
 	if apierrors.IsNotFound(err) {
 		return nil, nil
 	}

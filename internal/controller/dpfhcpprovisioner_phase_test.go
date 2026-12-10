@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"time"
 
+	operatorv1alpha1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	configv1 "github.com/openshift/api/config/v1"
@@ -1034,6 +1036,7 @@ var _ = Describe("handleUpgrade", func() {
 		Expect(provisioningv1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(hyperv1.AddToScheme(scheme)).To(Succeed())
 		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		Expect(operatorv1alpha1.AddToScheme(scheme)).To(Succeed())
 	})
 
 	newCR := func(image string, phase provisioningv1alpha1.DPFHCPProvisionerPhase) *provisioningv1alpha1.DPFHCPProvisioner {
@@ -1098,7 +1101,7 @@ var _ = Describe("handleUpgrade", func() {
 		return &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      ignitiongenerator.ConfigMapName(dpuClusterName),
-				Namespace: dpuClusterNS,
+				Namespace: dpfOperatorNamespace,
 			},
 			Data: map[string]string{"BF_CFG_TEMPLATE": "some-ignition-data"},
 		}
@@ -1108,6 +1111,7 @@ var _ = Describe("handleUpgrade", func() {
 		allObjs := append([]client.Object{cr}, objs...)
 		fakeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
+			WithObjects(testDPFOperatorConfig()).
 			WithObjects(allObjs...).
 			WithStatusSubresource(cr).
 			Build()
@@ -1223,7 +1227,7 @@ var _ = Describe("handleUpgrade", func() {
 		deletedCM := &corev1.ConfigMap{}
 		err = r.Get(ctx, types.NamespacedName{
 			Name:      ignitiongenerator.ConfigMapName(dpuClusterName),
-			Namespace: dpuClusterNS,
+			Namespace: dpfOperatorNamespace,
 		}, deletedCM)
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(),
 			"stale ignition ConfigMap should be deleted during recovery")

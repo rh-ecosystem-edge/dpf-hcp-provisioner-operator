@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	dpuservicev1alpha1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
+	operatorv1alpha1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	dpuprovisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	provisioningv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/ignitiongenerator"
@@ -42,6 +43,7 @@ var _ = Describe("Dependency changes", func() {
 		scheme = runtime.NewScheme()
 		Expect(provisioningv1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		Expect(operatorv1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(dpuservicev1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(dpuprovisioningv1alpha1.AddToScheme(scheme)).To(Succeed())
 	})
@@ -60,7 +62,7 @@ var _ = Describe("Dependency changes", func() {
 					},
 					DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
 						Name:      "deleted-deployment",
-						Namespace: "dpf-operator-system",
+						Namespace: dpfOperatorNamespace,
 					},
 				},
 				Status: provisioningv1alpha1.DPFHCPProvisionerStatus{
@@ -78,13 +80,14 @@ var _ = Describe("Dependency changes", func() {
 			cm := &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      ignitiongenerator.ConfigMapName("cluster"),
-					Namespace: "dpu-system",
+					Namespace: dpfOperatorNamespace,
 					Labels:    map[string]string{ignitiongenerator.BfcfgTemplateLabel: "true"},
 				},
 			}
 
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
+				WithObjects(testDPFOperatorConfig()).
 				WithObjects(provisioner, cm).
 				WithStatusSubresource(provisioner).
 				Build()
@@ -103,7 +106,7 @@ var _ = Describe("Dependency changes", func() {
 			deletedCM := &corev1.ConfigMap{}
 			err = fakeClient.Get(context.TODO(), types.NamespacedName{
 				Name:      ignitiongenerator.ConfigMapName("cluster"),
-				Namespace: "dpu-system",
+				Namespace: dpfOperatorNamespace,
 			}, deletedCM)
 			Expect(err).To(HaveOccurred())
 		})

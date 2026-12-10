@@ -19,6 +19,8 @@ package controller
 import (
 	"context"
 
+	operatorv1alpha1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -51,6 +53,7 @@ var _ = Describe("Ignition ConfigMap Watch", func() {
 		scheme = runtime.NewScheme()
 		Expect(provisioningv1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		Expect(operatorv1alpha1.AddToScheme(scheme)).To(Succeed())
 	})
 
 	Describe("ignitionConfigMapPredicate", func() {
@@ -170,6 +173,7 @@ var _ = Describe("Ignition ConfigMap Watch", func() {
 
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
+				WithObjects(testDPFOperatorConfig()).
 				WithObjects(provisioner).
 				Build()
 
@@ -197,6 +201,7 @@ var _ = Describe("Ignition ConfigMap Watch", func() {
 
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
+				WithObjects(testDPFOperatorConfig()).
 				Build()
 
 			r := &DPFHCPProvisionerReconciler{Client: fakeClient}
@@ -215,6 +220,7 @@ var _ = Describe("Ignition ConfigMap Watch", func() {
 
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
+				WithObjects(testDPFOperatorConfig()).
 				Build()
 
 			r := &DPFHCPProvisionerReconciler{Client: fakeClient}
@@ -234,7 +240,7 @@ var _ = Describe("Ignition ConfigMap Watch", func() {
 				},
 			}
 
-			fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(testDPFOperatorConfig()).Build()
 			r := &DPFHCPProvisionerReconciler{Client: fakeClient}
 			requests := r.ignitionConfigMapToRequests(context.TODO(), cm)
 
@@ -280,6 +286,7 @@ var _ = Describe("Ignition ConfigMap Watch", func() {
 
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
+				WithObjects(testDPFOperatorConfig()).
 				WithObjects(matching, other).
 				Build()
 
@@ -318,6 +325,7 @@ var _ = Describe("Ignition ConfigMap Watch", func() {
 
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
+				WithObjects(testDPFOperatorConfig()).
 				WithObjects(provisioner).
 				Build()
 
@@ -343,7 +351,7 @@ var _ = Describe("Ignition ConfigMap Watch", func() {
 				},
 			}
 
-			fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(testDPFOperatorConfig()).Build()
 			r := &DPFHCPProvisionerReconciler{
 				Client:   fakeClient,
 				Recorder: record.NewFakeRecorder(10),
@@ -379,7 +387,7 @@ var _ = Describe("Ignition ConfigMap Watch", func() {
 				},
 			}
 
-			fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(testDPFOperatorConfig()).Build()
 			r := &DPFHCPProvisionerReconciler{
 				Client:   fakeClient,
 				Recorder: record.NewFakeRecorder(10),
@@ -420,7 +428,7 @@ var _ = Describe("Ignition ConfigMap Watch", func() {
 			cm := &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      ignitiongenerator.ConfigMapName("cluster"),
-					Namespace: "dpu-system",
+					Namespace: dpfOperatorNamespace,
 					Labels:    map[string]string{ignitiongenerator.BfcfgTemplateLabel: "true"},
 					Annotations: map[string]string{
 						ignitiongenerator.BfcfgTemplateClusterNameAnnotation: "cluster",
@@ -430,6 +438,7 @@ var _ = Describe("Ignition ConfigMap Watch", func() {
 
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
+				WithObjects(testDPFOperatorConfig()).
 				WithObjects(cm).
 				Build()
 			r := &DPFHCPProvisionerReconciler{
@@ -473,6 +482,7 @@ var _ = Describe("Ignition ConfigMap Watch", func() {
 
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
+				WithObjects(testDPFOperatorConfig()).
 				Build()
 			recorder := record.NewFakeRecorder(10)
 			r := &DPFHCPProvisionerReconciler{
@@ -521,7 +531,7 @@ var _ = Describe("Ignition ConfigMap Watch", func() {
 				},
 			}
 
-			fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(testDPFOperatorConfig()).Build()
 			r := &DPFHCPProvisionerReconciler{
 				Client:   fakeClient,
 				Recorder: record.NewFakeRecorder(10),
