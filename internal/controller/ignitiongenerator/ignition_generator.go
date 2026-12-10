@@ -47,7 +47,6 @@ import (
 	igntypes "github.com/coreos/ignition/v2/config/v3_4/types"
 	dpuservicev1alpha1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	operatorv1alpha1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
-	dpuprovisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	hyperv1 "github.com/openshift/hypershift/api/hypershift/v1beta1"
 	provisioningv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
 	operatorcommon "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/common"
@@ -217,17 +216,7 @@ func (ig *IgnitionGenerator) generateIgnition(ctx context.Context, cr *provision
 		return fmt.Errorf("failed to get DPFOperatorConfig: %w", err)
 	}
 
-	// Retrieve DPU Flavor configuration (needed for flavor content and 26.4 dpuMode fallback)
-	log.V(1).Info("Retrieving DPU Flavor configuration")
-	dpuFlavor, err := ig.retrieveDPUFlavor(ctx, cr)
-	if err != nil {
-		return fmt.Errorf("failed to retrieve DPU Flavor: %w", err)
-	}
-	if dpuFlavor == nil {
-		return fmt.Errorf("retrieved DPU Flavor is nil")
-	}
-
-	zeroTrust, dpuMode, err := isZeroTrustMode(dpfOperatorConfig, dpuFlavor)
+	zeroTrust, dpuMode, err := isZeroTrustMode(dpfOperatorConfig)
 	if err != nil {
 		log.Error(err, "Failed to detect DPU mode for ignition")
 		return fmt.Errorf("failed to detect DPU mode: %w", err)
@@ -235,18 +224,14 @@ func (ig *IgnitionGenerator) generateIgnition(ctx context.Context, cr *provision
 	log.Info("DPU mode detected for ignition",
 		"mode", dpuMode,
 		"deploymentMode", dpfOperatorConfig.Spec.DeploymentMode,
-		"dpuFlavorDpuMode", dpuFlavor.Spec.DpuMode,
 		"description", dpuModeDescription(dpuMode),
 		"zeroTrust", zeroTrust)
 
-	// Temporary gates: DPF newer than 26.4 changed the dpu-agent interface —
-	// it loads the DPUFlavor from the Kubernetes API (deprecating --dpuflavor)
-	// and supports --bootstrap-kubeconfig in every mode; 26.4 and older keep
-	// the legacy flags.
+	// Temporary gates: DPF newer than 26.4 supports --bootstrap-kubeconfig in
+	// every mode; 26.4 and older keep the legacy flags.
 	dpfVersion := ptr.Deref(dpfOperatorConfig.Status.Version, "")
 	dpfNewerThan26x4 := operatorcommon.DPFVersionGreaterThan(dpfVersion, "26.4")
 	bootstrapKubeconfig := zeroTrust || dpfNewerThan26x4
-	dpuFlavorFlag := !dpfNewerThan26x4
 	skipNodeLabeling := dpfNewerThan26x4
 
 	// Build target ignition (HCP + DPF modifications)
@@ -283,7 +268,7 @@ func (ig *IgnitionGenerator) generateIgnition(ctx context.Context, cr *provision
 		log.Info("Resolved bfb-registry URL for zero-trust mode", "url", bfbRegistryURL)
 	}
 
-	targetIgnition, err := ig.buildTargetIgnition(hcpIgnitionBytes, dpuFlavor, machineOSURL, mtu, zeroTrust, bootstrapKubeconfig, dpuFlavorFlag, skipNodeLabeling, bfbRegistryURL)
+	targetIgnition, err := ig.buildTargetIgnition(hcpIgnitionBytes, machineOSURL, mtu, zeroTrust, bootstrapKubeconfig, skipNodeLabeling, bfbRegistryURL)
 	if err != nil {
 		return fmt.Errorf("failed to build target ignition: %w", err)
 	}
@@ -301,15 +286,13 @@ func (ig *IgnitionGenerator) generateIgnition(ctx context.Context, cr *provision
 
 	// Build live ignition (embed target)
 	log.V(1).Info("Building live ignition")
-	// We are adding DPU Flavor in JSON format for early setup tasks, such as nvconfig parameters setup.
-	// JSON is easier to parse with the tooling we have in Live RHCOS install media.
 	// Temporary gate: include the BFBRegistryURL template parameter only when
 	// DPF populates it — Redfish installs on DPF newer than 26.4. Older
 	// versions leave the parameter unresolved.
 	bfbRegistryURLTemplate := isRedfishInstall(dpfOperatorConfig) && dpfNewerThan26x4
 	// CATrustBundle is unavailable on DPF 26.4 and older, regardless of transport.
 	caTrustBundleTemplate := dpfNewerThan26x4
-	liveIgnition, err := ig.buildLiveIgnition(targetIgnition, hcpIgnitionBytes, dpuFlavor, zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrustBundleTemplate)
+	liveIgnition, err := ig.buildLiveIgnition(targetIgnition, hcpIgnitionBytes, zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrustBundleTemplate)
 	if err != nil {
 		return fmt.Errorf("failed to build live ignition: %w", err)
 	}
@@ -640,33 +623,8 @@ func (ig *IgnitionGenerator) getDPUDeployment(ctx context.Context, cr *provision
 	return dpuDeployment, nil
 }
 
-// retrieveDPUFlavor retrieves the DPU Flavor configuration from DPUDeployment
-func (ig *IgnitionGenerator) retrieveDPUFlavor(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner) (*dpuprovisioningv1alpha1.DPUFlavor, error) {
-	dpuDeployment, err := ig.getDPUDeployment(ctx, cr)
-	if err != nil {
-		return nil, err
-	}
-
-	flavorName := ptr.Deref(dpuDeployment.Spec.DPUs.Flavor, "")
-	if flavorName == "" {
-		return nil, fmt.Errorf("DPUDeployment.Spec.DPUs.Flavor is empty")
-	}
-
-	// Get DPUFlavor from DPUDeployment's namespace
-	dpuFlavor := &dpuprovisioningv1alpha1.DPUFlavor{}
-	flavorKey := types.NamespacedName{
-		Name:      flavorName,
-		Namespace: cr.Spec.DPUDeploymentRef.Namespace,
-	}
-	if err := ig.Client.Get(ctx, flavorKey, dpuFlavor); err != nil {
-		return nil, fmt.Errorf("failed to get DPUFlavor %s: %w", flavorName, err)
-	}
-
-	return dpuFlavor, nil
-}
-
 // buildTargetIgnition builds the target ignition with HCP ignition + DPF modifications
-func (ig *IgnitionGenerator) buildTargetIgnition(hcpIgnitionBytes []byte, dpuFlavor *dpuprovisioningv1alpha1.DPUFlavor, machineOSURL string, mtu uint16, zeroTrust, bootstrapKubeconfig, dpuFlavorFlag, skipNodeLabeling bool, bfbRegistryURL string) (*igntypes.Config, error) {
+func (ig *IgnitionGenerator) buildTargetIgnition(hcpIgnitionBytes []byte, machineOSURL string, mtu uint16, zeroTrust, bootstrapKubeconfig, skipNodeLabeling bool, bfbRegistryURL string) (*igntypes.Config, error) {
 	// Parse HCP ignition
 	targetIgnition := &igntypes.Config{}
 	if err := json.Unmarshal(hcpIgnitionBytes, targetIgnition); err != nil {
@@ -685,7 +643,7 @@ func (ig *IgnitionGenerator) buildTargetIgnition(hcpIgnitionBytes []byte, dpuFla
 	}
 
 	// Add templated dpu-agent.service unit (ZT mode adds --zero-trust-mode)
-	unitName, unitContents, err := target.RenderDPUAgentServiceUnit(zeroTrust, bootstrapKubeconfig, dpuFlavorFlag, skipNodeLabeling)
+	unitName, unitContents, err := target.RenderDPUAgentServiceUnit(zeroTrust, bootstrapKubeconfig, skipNodeLabeling)
 	if err != nil {
 		return nil, fmt.Errorf("failed to render dpu-agent.service: %w", err)
 	}
@@ -699,19 +657,6 @@ func (ig *IgnitionGenerator) buildTargetIgnition(hcpIgnitionBytes []byte, dpuFla
 	commonProvider := common.NewProvider(zeroTrust)
 	if err := igncontent.AddContent(targetIgnition, commonProvider); err != nil {
 		return nil, fmt.Errorf("failed to add common content: %w", err)
-	}
-
-	// Add flavor OVS script
-	ignition.AddFlavorOVSScript(targetIgnition, &dpuFlavor.Spec)
-
-	// Merge DPUFlavor config files into the target ignition.
-	if err := ignition.MergeFlavorConfigFiles(targetIgnition, &dpuFlavor.Spec); err != nil {
-		return nil, fmt.Errorf("failed to merge flavor config files: %w", err)
-	}
-
-	// Add DPU flavor YAML
-	if err := ignition.AddDPUFlavorYAML(targetIgnition, dpuFlavor); err != nil {
-		return nil, fmt.Errorf("failed to add DPU flavor YAML: %w", err)
 	}
 
 	if mtu != 1500 {
@@ -740,7 +685,7 @@ func (ig *IgnitionGenerator) buildTargetIgnition(hcpIgnitionBytes []byte, dpuFla
 }
 
 // buildLiveIgnition builds the live ignition with embedded target ignition
-func (ig *IgnitionGenerator) buildLiveIgnition(targetIgnition *igntypes.Config, hcpIgnitionBytes []byte, dpuFlavor *dpuprovisioningv1alpha1.DPUFlavor, zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrustBundleTemplate bool) (*igntypes.Config, error) {
+func (ig *IgnitionGenerator) buildLiveIgnition(targetIgnition *igntypes.Config, hcpIgnitionBytes []byte, zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrustBundleTemplate bool) (*igntypes.Config, error) {
 	// Parse HCP to extract passwd
 	hcpIgnition := &igntypes.Config{}
 	if err := json.Unmarshal(hcpIgnitionBytes, hcpIgnition); err != nil {
@@ -765,11 +710,6 @@ func (ig *IgnitionGenerator) buildLiveIgnition(targetIgnition *igntypes.Config, 
 	commonProvider := common.NewProvider(zeroTrust)
 	if err := igncontent.AddContent(liveIgnition, commonProvider); err != nil {
 		return nil, fmt.Errorf("failed to add common content: %w", err)
-	}
-
-	// Add DPU flavor JSON
-	if err := ignition.AddDPUFlavorJSON(liveIgnition, dpuFlavor); err != nil {
-		return nil, fmt.Errorf("failed to add DPU flavor JSON: %w", err)
 	}
 
 	// Encode target ignition (gzip + base64)

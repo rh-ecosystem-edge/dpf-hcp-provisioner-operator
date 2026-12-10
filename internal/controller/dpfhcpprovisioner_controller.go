@@ -104,7 +104,6 @@ const (
 // +kubebuilder:rbac:groups=metallb.io,resources=ipaddresspools,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=metallb.io,resources=l2advertisements,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=svc.dpu.nvidia.com,resources=dpudeployments,verbs=get;list;watch
-// +kubebuilder:rbac:groups=provisioning.dpu.nvidia.com,resources=dpuflavors,verbs=get;list;watch
 // +kubebuilder:rbac:groups=operator.dpu.nvidia.com,resources=dpfoperatorconfigs,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=provisioning.dpu.hcp.io,resources=dpfhcpprovisionerconfigs,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
@@ -263,7 +262,7 @@ func (r *DPFHCPProvisionerReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		log.V(1).Info("Skipping kubeconfig injection - HostedCluster not created yet")
 	}
 
-	// Detect DPUDeployment/DPUFlavor changes or deletions and invalidate ignition if needed.
+	// Detect DPUDeployment changes or deletion and invalidate ignition if needed.
 	if changed, result, err := r.handleDependencyChanges(ctx, &cr); changed || err != nil {
 		return result, err
 	}
@@ -377,11 +376,6 @@ func (r *DPFHCPProvisionerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(
 			&dpuservicev1alpha1.DPUDeployment{},
 			handler.EnqueueRequestsFromMapFunc(r.dpuDeploymentToRequests),
-			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
-		).
-		Watches(
-			&dpuprovisioningv1alpha1.DPUFlavor{},
-			handler.EnqueueRequestsFromMapFunc(r.dpuFlavorToRequests),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
 		).
 		Named("dpfhcpprovisioner").
@@ -707,56 +701,9 @@ func (r *DPFHCPProvisionerReconciler) dpuDeploymentToRequests(ctx context.Contex
 	return requests
 }
 
-// dpuFlavorToRequests maps DPUFlavor events to reconcile requests for DPFHCPProvisioner CRs
-// that use the affected DPUFlavor via their DPUDeployment reference.
-func (r *DPFHCPProvisionerReconciler) dpuFlavorToRequests(ctx context.Context, obj client.Object) []reconcile.Request {
-	log := logf.FromContext(ctx)
-
-	var provisionerList provisioningv1alpha1.DPFHCPProvisionerList
-	if err := r.List(ctx, &provisionerList); err != nil {
-		log.Error(err, "Failed to list DPFHCPProvisioner CRs for DPUFlavor watch")
-		return nil
-	}
-
-	var requests []reconcile.Request
-	for _, provisioner := range provisionerList.Items {
-		if provisioner.Spec.DPUDeploymentRef == nil ||
-			provisioner.Spec.DPUDeploymentRef.Namespace != obj.GetNamespace() {
-			continue
-		}
-
-		dd := &dpuservicev1alpha1.DPUDeployment{}
-		key := types.NamespacedName{
-			Name:      provisioner.Spec.DPUDeploymentRef.Name,
-			Namespace: provisioner.Spec.DPUDeploymentRef.Namespace,
-		}
-		if err := r.Get(ctx, key, dd); err != nil {
-			continue
-		}
-		if ptr.Deref(dd.Spec.DPUs.Flavor, "") == obj.GetName() {
-			requests = append(requests, reconcile.Request{
-				NamespacedName: types.NamespacedName{
-					Name:      provisioner.Name,
-					Namespace: provisioner.Namespace,
-				},
-			})
-		}
-	}
-
-	if len(requests) > 0 {
-		log.Info("DPUFlavor changed, reconciling DPFHCPProvisioner CRs",
-			"dpuFlavor", obj.GetName(),
-			"dpuFlavorNamespace", obj.GetNamespace(),
-			"affectedCRs", len(requests))
-	}
-
-	return requests
-}
-
-// handleDependencyChanges ensures ignition dependencies exist and detects DPUDeployment or
-// DPUFlavor changes/deletions. A missing dependency invalidates ignition and stops
-// reconciliation until DPUDeployment/DPUFlavor watches requeue. Returns (true, result, err)
-// if reconciliation should stop early.
+// handleDependencyChanges ensures the DPUDeployment exists and detects its changes or
+// deletion. A missing dependency invalidates ignition and stops reconciliation until the
+// DPUDeployment watch requeues. Returns (true, result, err) if reconciliation should stop early.
 func (r *DPFHCPProvisionerReconciler) handleDependencyChanges(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner) (bool, ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
@@ -785,28 +732,9 @@ func (r *DPFHCPProvisionerReconciler) handleDependencyChanges(ctx context.Contex
 		return false, ctrl.Result{}, nil
 	}
 
-	flavorName := ptr.Deref(dpuDeployment.Spec.DPUs.Flavor, "")
-	if flavorName == "" {
+	if ptr.Deref(dpuDeployment.Spec.DPUs.Flavor, "") == "" {
 		return r.invalidateIgnitionForDependencyDeletion(ctx, cr,
 			fmt.Sprintf("DPUDeployment %s has no flavor configured, removing ignition ConfigMap", key.String()))
-	}
-
-	dpuFlavor := &dpuprovisioningv1alpha1.DPUFlavor{}
-	flavorKey := types.NamespacedName{
-		Name:      flavorName,
-		Namespace: cr.Spec.DPUDeploymentRef.Namespace,
-	}
-	if err := r.Get(ctx, flavorKey, dpuFlavor); err != nil {
-		if apierrors.IsNotFound(err) {
-			log.Info("DPUFlavor not found, invalidating ignition", "dpuFlavor", flavorName)
-			return r.invalidateIgnitionForDependencyDeletion(ctx, cr,
-				fmt.Sprintf("DPUFlavor %s not found, removing ignition ConfigMap", flavorKey.String()))
-		}
-		if ignitionWasConfigured {
-			log.V(1).Info("Cannot fetch DPUFlavor for change detection, skipping", "error", err)
-		} else {
-			return false, ctrl.Result{}, err
-		}
 	}
 
 	if ignConfigured == nil || ignConfigured.Status != metav1.ConditionTrue {
@@ -831,7 +759,7 @@ func (r *DPFHCPProvisionerReconciler) handleDependencyChanges(ctx context.Contex
 	currentBFB := ptr.Deref(dpuDeployment.Spec.DPUs.BFB, "")
 	storedBFB := annotations[ignitiongenerator.BfcfgTemplateBFBNameAnnotation]
 
-	// Flavor changed → delete CM and regenerate ignition (content depends on flavor)
+	// Flavor changed → delete CM and regenerate so the bfcfg template annotations follow
 	if currentFlavor != storedFlavor {
 		log.Info("DPUDeployment Flavor changed, deleting stale ignition ConfigMap and regenerating",
 			"currentFlavor", currentFlavor, "storedFlavor", storedFlavor)
@@ -877,7 +805,7 @@ func (r *DPFHCPProvisionerReconciler) handleDependencyChanges(ctx context.Contex
 }
 
 // invalidateIgnitionForDependencyDeletion deletes the ignition ConfigMap and sets
-// IgnitionConfigured=False when a required dependency (DPUDeployment or DPUFlavor) is missing.
+// IgnitionConfigured=False when the DPUDeployment is missing or has no flavor.
 // Returns changed=true with no requeue so generateIgnition does not run; watches requeue
 // the provisioner when the dependency is recreated.
 func (r *DPFHCPProvisionerReconciler) invalidateIgnitionForDependencyDeletion(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner, message string) (bool, ctrl.Result, error) {
