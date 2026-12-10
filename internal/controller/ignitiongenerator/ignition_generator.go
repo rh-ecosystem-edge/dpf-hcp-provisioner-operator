@@ -306,7 +306,7 @@ func (ig *IgnitionGenerator) generateIgnition(ctx context.Context, cr *provision
 
 	// Create/Update ConfigMap
 	log.V(1).Info("Creating/Updating ConfigMap")
-	if err := ig.createOrUpdateConfigMap(ctx, cr, liveIgnition, machineOSURL); err != nil {
+	if err := ig.createOrUpdateConfigMap(ctx, cr, liveIgnition, machineOSURL, dpfOperatorConfig.Namespace); err != nil {
 		return fmt.Errorf("failed to create/update ConfigMap: %w", err)
 	}
 
@@ -739,8 +739,9 @@ func (ig *IgnitionGenerator) buildLiveIgnition(targetIgnition *igntypes.Config, 
 	return liveIgnition, nil
 }
 
-// createOrUpdateConfigMap creates or updates the ignition ConfigMap in DPUCluster namespace
-func (ig *IgnitionGenerator) createOrUpdateConfigMap(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner, liveIgnition *igntypes.Config, machineOSURL string) error {
+// createOrUpdateConfigMap creates or updates the ignition ConfigMap. DPF only
+// looks for bf.cfg templates in the DPFOperatorConfig namespace.
+func (ig *IgnitionGenerator) createOrUpdateConfigMap(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner, liveIgnition *igntypes.Config, machineOSURL, cmNamespace string) error {
 	log := logf.FromContext(ctx)
 
 	// Marshal live ignition to JSON
@@ -750,31 +751,31 @@ func (ig *IgnitionGenerator) createOrUpdateConfigMap(ctx context.Context, cr *pr
 	}
 
 	cmName := ConfigMapName(cr.Spec.DPUClusterRef.Name)
-	cmNamespace := cr.Spec.DPUClusterRef.Namespace
 
 	// Build labels and annotations required by the DPF provisioning controller
 	labels := map[string]string{
 		BfcfgTemplateLabel: "true",
 	}
-	annotations := map[string]string{
-		BfcfgTemplateClusterNameAnnotation:      cr.Spec.DPUClusterRef.Name,
-		BfcfgTemplateClusterNamespaceAnnotation: cr.Spec.DPUClusterRef.Namespace,
-		bfcfgTemplateMachineOSURLAnnotation:     machineOSURL,
-		BfcfgTemplateOCPReleaseImageAnnotation:  cr.Spec.OCPReleaseImage,
-	}
+	var bfbName, flavorName, deploymentNamespace string
 	if cr.Spec.DPUDeploymentRef != nil {
 		dpuDeployment, err := ig.getDPUDeployment(ctx, cr)
 		if err != nil {
 			return fmt.Errorf("failed to get DPUDeployment for BFB name: %w", err)
 		}
-		if bfbName := ptr.Deref(dpuDeployment.Spec.DPUs.BFB, ""); bfbName != "" {
-			annotations[BfcfgTemplateBFBNameAnnotation] = bfbName
-		}
-		annotations[BfcfgTemplateBFBNamespaceAnnotation] = cr.Spec.DPUDeploymentRef.Namespace
-		if flavorName := ptr.Deref(dpuDeployment.Spec.DPUs.Flavor, ""); flavorName != "" {
-			annotations[BfcfgTemplateDPUFlavorNameAnnotation] = flavorName
-		}
-		annotations[BfcfgTemplateDPUFlavorNamespaceAnnotation] = cr.Spec.DPUDeploymentRef.Namespace
+		bfbName = ptr.Deref(dpuDeployment.Spec.DPUs.BFB, "")
+		flavorName = ptr.Deref(dpuDeployment.Spec.DPUs.Flavor, "")
+		deploymentNamespace = cr.Spec.DPUDeploymentRef.Namespace
+	}
+	// Always set all six; DPF reads a missing one as "".
+	annotations := map[string]string{
+		BfcfgTemplateClusterNameAnnotation:        cr.Spec.DPUClusterRef.Name,
+		BfcfgTemplateClusterNamespaceAnnotation:   cr.Spec.DPUClusterRef.Namespace,
+		BfcfgTemplateBFBNameAnnotation:            bfbName,
+		BfcfgTemplateBFBNamespaceAnnotation:       deploymentNamespace,
+		BfcfgTemplateDPUFlavorNameAnnotation:      flavorName,
+		BfcfgTemplateDPUFlavorNamespaceAnnotation: deploymentNamespace,
+		bfcfgTemplateMachineOSURLAnnotation:       machineOSURL,
+		BfcfgTemplateOCPReleaseImageAnnotation:    cr.Spec.OCPReleaseImage,
 	}
 
 	cm := &corev1.ConfigMap{

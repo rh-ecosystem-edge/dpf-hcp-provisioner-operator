@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	dpuservicev1alpha1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
+	operatorv1alpha1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	dpuprovisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	provisioningv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/ignitiongenerator"
@@ -43,6 +44,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 		scheme = runtime.NewScheme()
 		Expect(provisioningv1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		Expect(operatorv1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(dpuservicev1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(dpuprovisioningv1alpha1.AddToScheme(scheme)).To(Succeed())
 	})
@@ -61,7 +63,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 					},
 					DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
 						Name:      "my-deployment",
-						Namespace: "dpf-operator-system",
+						Namespace: dpfOperatorNamespace,
 					},
 				},
 			}
@@ -69,12 +71,13 @@ var _ = Describe("DPUDeployment Watch", func() {
 			dd := &dpuservicev1alpha1.DPUDeployment{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "my-deployment",
-					Namespace: "dpf-operator-system",
+					Namespace: dpfOperatorNamespace,
 				},
 			}
 
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
+				WithObjects(testDPFOperatorConfig()).
 				WithObjects(provisioner).
 				Build()
 
@@ -101,7 +104,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 					},
 					DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
 						Name:      "other-deployment",
-						Namespace: "dpf-operator-system",
+						Namespace: dpfOperatorNamespace,
 					},
 				},
 			}
@@ -109,12 +112,13 @@ var _ = Describe("DPUDeployment Watch", func() {
 			dd := &dpuservicev1alpha1.DPUDeployment{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "my-deployment",
-					Namespace: "dpf-operator-system",
+					Namespace: dpfOperatorNamespace,
 				},
 			}
 
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
+				WithObjects(testDPFOperatorConfig()).
 				WithObjects(provisioner).
 				Build()
 
@@ -141,12 +145,13 @@ var _ = Describe("DPUDeployment Watch", func() {
 			dd := &dpuservicev1alpha1.DPUDeployment{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "my-deployment",
-					Namespace: "dpf-operator-system",
+					Namespace: dpfOperatorNamespace,
 				},
 			}
 
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
+				WithObjects(testDPFOperatorConfig()).
 				WithObjects(provisioner).
 				Build()
 
@@ -183,6 +188,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
+				WithObjects(testDPFOperatorConfig()).
 				WithObjects(provisioner).
 				Build()
 
@@ -207,12 +213,12 @@ var _ = Describe("DPUDeployment Watch", func() {
 					},
 					DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
 						Name:      "my-deployment",
-						Namespace: "dpf-operator-system",
+						Namespace: dpfOperatorNamespace,
 					},
 				},
 			}
 
-			fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(testDPFOperatorConfig()).Build()
 			r := &DPFHCPProvisionerReconciler{Client: fakeClient, Recorder: record.NewFakeRecorder(10)}
 			Expect(func() bool {
 				changed, _, err := r.handleDependencyChanges(context.TODO(), provisioner)
@@ -245,7 +251,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 				},
 			}
 
-			fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(testDPFOperatorConfig()).Build()
 			r := &DPFHCPProvisionerReconciler{Client: fakeClient, Recorder: record.NewFakeRecorder(10)}
 			Expect(func() bool {
 				changed, _, err := r.handleDependencyChanges(context.TODO(), provisioner)
@@ -267,7 +273,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 					},
 					DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
 						Name:      "my-deployment",
-						Namespace: "dpf-operator-system",
+						Namespace: dpfOperatorNamespace,
 					},
 				},
 				Status: provisioningv1alpha1.DPFHCPProvisionerStatus{
@@ -285,7 +291,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 			dd := &dpuservicev1alpha1.DPUDeployment{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "my-deployment",
-					Namespace: "dpf-operator-system",
+					Namespace: dpfOperatorNamespace,
 				},
 				Spec: dpuservicev1alpha1.DPUDeploymentSpec{
 					DPUs: dpuservicev1alpha1.DPUs{
@@ -297,14 +303,14 @@ var _ = Describe("DPUDeployment Watch", func() {
 			flavor := &dpuprovisioningv1alpha1.DPUFlavor{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "my-flavor",
-					Namespace: "dpf-operator-system",
+					Namespace: dpfOperatorNamespace,
 				},
 			}
 
 			cm := &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      ignitiongenerator.ConfigMapName("cluster"),
-					Namespace: "dpu-system",
+					Namespace: dpfOperatorNamespace,
 					Labels:    map[string]string{ignitiongenerator.BfcfgTemplateLabel: "true"},
 					Annotations: map[string]string{
 						ignitiongenerator.BfcfgTemplateClusterNameAnnotation:   "cluster",
@@ -316,6 +322,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
+				WithObjects(testDPFOperatorConfig()).
 				WithObjects(dd, flavor, cm).
 				Build()
 			r := &DPFHCPProvisionerReconciler{Client: fakeClient, Recorder: record.NewFakeRecorder(10)}
@@ -339,7 +346,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 					},
 					DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
 						Name:      "my-deployment",
-						Namespace: "dpf-operator-system",
+						Namespace: dpfOperatorNamespace,
 					},
 				},
 				Status: provisioningv1alpha1.DPFHCPProvisionerStatus{
@@ -357,7 +364,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 			dd := &dpuservicev1alpha1.DPUDeployment{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "my-deployment",
-					Namespace: "dpf-operator-system",
+					Namespace: dpfOperatorNamespace,
 				},
 				Spec: dpuservicev1alpha1.DPUDeploymentSpec{
 					DPUs: dpuservicev1alpha1.DPUs{
@@ -369,14 +376,14 @@ var _ = Describe("DPUDeployment Watch", func() {
 			flavor := &dpuprovisioningv1alpha1.DPUFlavor{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "new-flavor",
-					Namespace: "dpf-operator-system",
+					Namespace: dpfOperatorNamespace,
 				},
 			}
 
 			cm := &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      ignitiongenerator.ConfigMapName("cluster"),
-					Namespace: "dpu-system",
+					Namespace: dpfOperatorNamespace,
 					Labels:    map[string]string{ignitiongenerator.BfcfgTemplateLabel: "true"},
 					Annotations: map[string]string{
 						ignitiongenerator.BfcfgTemplateClusterNameAnnotation:   "cluster",
@@ -388,6 +395,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
+				WithObjects(testDPFOperatorConfig()).
 				WithObjects(provisioner, dd, flavor, cm).
 				WithStatusSubresource(provisioner).
 				Build()
@@ -412,7 +420,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 					},
 					DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
 						Name:      "my-deployment",
-						Namespace: "dpf-operator-system",
+						Namespace: dpfOperatorNamespace,
 					},
 				},
 				Status: provisioningv1alpha1.DPFHCPProvisionerStatus{
@@ -430,7 +438,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 			dd := &dpuservicev1alpha1.DPUDeployment{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "my-deployment",
-					Namespace: "dpf-operator-system",
+					Namespace: dpfOperatorNamespace,
 				},
 				Spec: dpuservicev1alpha1.DPUDeploymentSpec{
 					DPUs: dpuservicev1alpha1.DPUs{
@@ -442,14 +450,14 @@ var _ = Describe("DPUDeployment Watch", func() {
 			flavor := &dpuprovisioningv1alpha1.DPUFlavor{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "my-flavor",
-					Namespace: "dpf-operator-system",
+					Namespace: dpfOperatorNamespace,
 				},
 			}
 
 			cm := &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      ignitiongenerator.ConfigMapName("cluster"),
-					Namespace: "dpu-system",
+					Namespace: dpfOperatorNamespace,
 					Labels:    map[string]string{ignitiongenerator.BfcfgTemplateLabel: "true"},
 					Annotations: map[string]string{
 						ignitiongenerator.BfcfgTemplateClusterNameAnnotation: "cluster",
@@ -459,6 +467,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
+				WithObjects(testDPFOperatorConfig()).
 				WithObjects(provisioner, dd, flavor, cm).
 				WithStatusSubresource(provisioner).
 				Build()
@@ -483,7 +492,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 					},
 					DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
 						Name:      "missing-deployment",
-						Namespace: "dpf-operator-system",
+						Namespace: dpfOperatorNamespace,
 					},
 				},
 				Status: provisioningv1alpha1.DPFHCPProvisionerStatus{
@@ -500,6 +509,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
+				WithObjects(testDPFOperatorConfig()).
 				WithObjects(provisioner).
 				WithStatusSubresource(provisioner).
 				Build()
@@ -528,7 +538,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 					},
 					DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
 						Name:      "my-deployment",
-						Namespace: "dpf-operator-system",
+						Namespace: dpfOperatorNamespace,
 					},
 				},
 				Status: provisioningv1alpha1.DPFHCPProvisionerStatus{
@@ -546,7 +556,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 			dd := &dpuservicev1alpha1.DPUDeployment{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "my-deployment",
-					Namespace: "dpf-operator-system",
+					Namespace: dpfOperatorNamespace,
 				},
 				Spec: dpuservicev1alpha1.DPUDeploymentSpec{
 					DPUs: dpuservicev1alpha1.DPUs{
@@ -558,12 +568,13 @@ var _ = Describe("DPUDeployment Watch", func() {
 			flavor := &dpuprovisioningv1alpha1.DPUFlavor{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "my-flavor",
-					Namespace: "dpf-operator-system",
+					Namespace: dpfOperatorNamespace,
 				},
 			}
 
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
+				WithObjects(testDPFOperatorConfig()).
 				WithObjects(dd, flavor).
 				Build()
 			r := &DPFHCPProvisionerReconciler{Client: fakeClient, Recorder: record.NewFakeRecorder(10)}
@@ -684,6 +695,7 @@ var _ = Describe("handleDependencyChanges dependency readiness", func() {
 		scheme = runtime.NewScheme()
 		Expect(provisioningv1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		Expect(operatorv1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(dpuservicev1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(dpuprovisioningv1alpha1.AddToScheme(scheme)).To(Succeed())
 	})
@@ -702,7 +714,7 @@ var _ = Describe("handleDependencyChanges dependency readiness", func() {
 				},
 				DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
 					Name:      "dpudeployment",
-					Namespace: "dpf-operator-system",
+					Namespace: dpfOperatorNamespace,
 				},
 			},
 			Status: provisioningv1alpha1.DPFHCPProvisionerStatus{
@@ -730,6 +742,7 @@ var _ = Describe("handleDependencyChanges dependency readiness", func() {
 
 		fakeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
+			WithObjects(testDPFOperatorConfig()).
 			WithObjects(provisioner).
 			WithStatusSubresource(provisioner).
 			Build()
@@ -765,7 +778,7 @@ var _ = Describe("handleDependencyChanges dependency readiness", func() {
 				},
 				DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
 					Name:      "dpudeployment",
-					Namespace: "dpf-operator-system",
+					Namespace: dpfOperatorNamespace,
 				},
 			},
 			Status: provisioningv1alpha1.DPFHCPProvisionerStatus{
@@ -800,6 +813,7 @@ var _ = Describe("handleDependencyChanges dependency readiness", func() {
 
 		fakeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
+			WithObjects(testDPFOperatorConfig()).
 			WithObjects(provisioner).
 			WithStatusSubresource(provisioner).
 			Build()
@@ -833,7 +847,7 @@ var _ = Describe("handleDependencyChanges dependency readiness", func() {
 				},
 				DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
 					Name:      "dpudeployment",
-					Namespace: "dpf-operator-system",
+					Namespace: dpfOperatorNamespace,
 				},
 			},
 			Status: provisioningv1alpha1.DPFHCPProvisionerStatus{
@@ -843,6 +857,7 @@ var _ = Describe("handleDependencyChanges dependency readiness", func() {
 
 		fakeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
+			WithObjects(testDPFOperatorConfig()).
 			WithObjects(provisioner).
 			WithStatusSubresource(provisioner).
 			Build()
@@ -970,7 +985,7 @@ var _ = Describe("DPUDeployment flavor change integration (envtest)", func() {
 		cm := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      cmName,
-				Namespace: dpuClusterNS,
+				Namespace: dpfOperatorNamespace,
 				Labels: map[string]string{
 					ignitiongenerator.BfcfgTemplateLabel: "true",
 				},

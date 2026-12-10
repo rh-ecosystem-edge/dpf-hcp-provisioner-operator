@@ -161,7 +161,7 @@ var _ = Describe("DPFHCPProvisioner E2E", Ordered, Label("ocp-required"), func()
 		})
 
 		It("should have generated valid ignition", func() {
-			By("checking ignition ConfigMap exists in DPUCluster namespace")
+			By("checking ignition ConfigMap exists in DPFOperatorConfig namespace")
 			var cm *corev1.ConfigMap
 			Eventually(func(g Gomega) {
 				cm = getIgnitionConfigMap()

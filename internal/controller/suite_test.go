@@ -55,6 +55,9 @@ import (
 // These tests use Ginkgo (BDD-style Go testing framework). Refer to
 // http://onsi.github.io/ginkgo/ to learn more about Ginkgo.
 
+// dpfOperatorNamespace is where the test DPFOperatorConfig lives.
+const dpfOperatorNamespace = "dpf-operator-system"
+
 var (
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -89,6 +92,13 @@ func (c dpfVersionClient) List(ctx context.Context, list client.ObjectList, opts
 	return c.Client.List(ctx, list, opts...)
 }
 
+// testDPFOperatorConfig returns the DPFOperatorConfig for fake-client tests.
+func testDPFOperatorConfig() *operatorv1alpha1.DPFOperatorConfig {
+	return &operatorv1alpha1.DPFOperatorConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "dpfoperatorconfig", Namespace: dpfOperatorNamespace},
+	}
+}
+
 func TestControllers(t *testing.T) {
 	RegisterFailHandler(Fail)
 
@@ -111,6 +121,9 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 
 	err = hyperv1.AddToScheme(scheme.Scheme)
+	Expect(err).NotTo(HaveOccurred())
+
+	err = operatorv1alpha1.AddToScheme(scheme.Scheme)
 	Expect(err).NotTo(HaveOccurred())
 
 	err = dpuservicev1alpha1.AddToScheme(scheme.Scheme)
@@ -159,10 +172,21 @@ var _ = BeforeSuite(func() {
 	By("creating dpf-operator-system namespace")
 	dpfNs := &corev1.Namespace{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: "dpf-operator-system",
+			Name: dpfOperatorNamespace,
 		},
 	}
 	err = k8sClient.Create(ctx, dpfNs)
+	Expect(err).NotTo(HaveOccurred())
+
+	By("creating DPFOperatorConfig")
+	dpfOperatorConfig := &operatorv1alpha1.DPFOperatorConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "dpfoperatorconfig", Namespace: dpfOperatorNamespace},
+		Spec: operatorv1alpha1.DPFOperatorConfigSpec{
+			DeploymentMode:         operatorv1alpha1.DeploymentModeHostTrusted,
+			ProvisioningController: &operatorv1alpha1.ProvisioningControllerConfiguration{},
+		},
+	}
+	err = k8sClient.Create(ctx, dpfOperatorConfig)
 	Expect(err).NotTo(HaveOccurred())
 
 	By("creating DPFHCPProvisionerConfig CR")

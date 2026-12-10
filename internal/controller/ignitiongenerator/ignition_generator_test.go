@@ -29,6 +29,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -802,6 +803,9 @@ var _ = Describe("buildLiveIgnition", func() {
 })
 
 var _ = Describe("createOrUpdateConfigMap", func() {
+	// DPF namespace differs from the DPUCluster namespace on purpose.
+	const dpfNamespace = "dpf-system"
+
 	var (
 		ctx    context.Context
 		scheme *runtime.Scheme
@@ -814,74 +818,63 @@ var _ = Describe("createOrUpdateConfigMap", func() {
 		cr = newTestProvisioner()
 	})
 
-	It("should create a new ConfigMap when it does not exist", func() {
+	cmKey := func() types.NamespacedName {
+		return types.NamespacedName{Name: ConfigMapName(cr.Spec.DPUClusterRef.Name), Namespace: dpfNamespace}
+	}
+
+	expectAnnotations := func(cm *corev1.ConfigMap, bfb, flavor, deploymentNamespace string) {
+		Expect(cm.Annotations).To(Equal(map[string]string{
+			BfcfgTemplateClusterNameAnnotation:        cr.Spec.DPUClusterRef.Name,
+			BfcfgTemplateClusterNamespaceAnnotation:   cr.Spec.DPUClusterRef.Namespace,
+			BfcfgTemplateBFBNameAnnotation:            bfb,
+			BfcfgTemplateBFBNamespaceAnnotation:       deploymentNamespace,
+			BfcfgTemplateDPUFlavorNameAnnotation:      flavor,
+			BfcfgTemplateDPUFlavorNamespaceAnnotation: deploymentNamespace,
+			bfcfgTemplateMachineOSURLAnnotation:       cr.Spec.MachineOSURL,
+			BfcfgTemplateOCPReleaseImageAnnotation:    cr.Spec.OCPReleaseImage,
+		}))
+	}
+
+	It("should create the ConfigMap in the DPFOperatorConfig namespace", func() {
 		deployment := newTestDPUDeployment(cr)
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(deployment).Build()
 		ig := NewIgnitionGenerator(fakeClient, scheme, record.NewFakeRecorder(10))
 
 		liveIgnition := ignition.NewEmptyIgnition(testIgnitionVersion)
-		Expect(ig.createOrUpdateConfigMap(ctx, cr, liveIgnition, cr.Spec.MachineOSURL)).To(Succeed())
+		Expect(ig.createOrUpdateConfigMap(ctx, cr, liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)).To(Succeed())
 
-		// Verify ConfigMap was created
 		cm := &corev1.ConfigMap{}
-		cmKey := types.NamespacedName{
-			Name:      ConfigMapName(cr.Spec.DPUClusterRef.Name),
-			Namespace: cr.Spec.DPUClusterRef.Namespace,
-		}
-		Expect(fakeClient.Get(ctx, cmKey, cm)).To(Succeed())
+		Expect(fakeClient.Get(ctx, cmKey(), cm)).To(Succeed())
 		Expect(cm.Data).To(HaveKey(configMapKeyName))
-
-		// Verify labels
 		Expect(cm.Labels).To(HaveKeyWithValue(BfcfgTemplateLabel, "true"))
+		expectAnnotations(cm, *deployment.Spec.DPUs.BFB, *deployment.Spec.DPUs.Flavor, cr.Spec.DPUDeploymentRef.Namespace)
 
-		// Verify annotations
-		Expect(cm.Annotations).To(HaveKeyWithValue(BfcfgTemplateClusterNameAnnotation, cr.Spec.DPUClusterRef.Name))
-		Expect(cm.Annotations).To(HaveKeyWithValue(BfcfgTemplateClusterNamespaceAnnotation, cr.Spec.DPUClusterRef.Namespace))
-		Expect(cm.Annotations).To(HaveKeyWithValue(BfcfgTemplateBFBNameAnnotation, *deployment.Spec.DPUs.BFB))
-		Expect(cm.Annotations).To(HaveKeyWithValue(BfcfgTemplateBFBNamespaceAnnotation, cr.Spec.DPUDeploymentRef.Namespace))
-		Expect(cm.Annotations).To(HaveKeyWithValue(BfcfgTemplateDPUFlavorNameAnnotation, *deployment.Spec.DPUs.Flavor))
-		Expect(cm.Annotations).To(HaveKeyWithValue(BfcfgTemplateDPUFlavorNamespaceAnnotation, cr.Spec.DPUDeploymentRef.Namespace))
-		Expect(cm.Annotations).To(HaveKeyWithValue(bfcfgTemplateMachineOSURLAnnotation, cr.Spec.MachineOSURL))
+		// Nothing in the DPUCluster namespace
+		err := fakeClient.Get(ctx, types.NamespacedName{Name: cmKey().Name, Namespace: cr.Spec.DPUClusterRef.Namespace}, &corev1.ConfigMap{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
 	})
 
 	It("should update an existing ConfigMap", func() {
-		cmName := ConfigMapName(cr.Spec.DPUClusterRef.Name)
 		existingCM := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      cmName,
-				Namespace: cr.Spec.DPUClusterRef.Namespace,
-			},
-			Data: map[string]string{
-				configMapKeyName: "old-data",
-			},
+			ObjectMeta: metav1.ObjectMeta{Name: cmKey().Name, Namespace: dpfNamespace},
+			Data:       map[string]string{configMapKeyName: "old-data"},
 		}
 		deployment := newTestDPUDeployment(cr)
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existingCM, deployment).Build()
 		ig := NewIgnitionGenerator(fakeClient, scheme, record.NewFakeRecorder(10))
 
 		liveIgnition := ignition.NewEmptyIgnition(testIgnitionVersion)
-		Expect(ig.createOrUpdateConfigMap(ctx, cr, liveIgnition, cr.Spec.MachineOSURL)).To(Succeed())
+		Expect(ig.createOrUpdateConfigMap(ctx, cr, liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)).To(Succeed())
 
-		// Verify data was updated
 		cm := &corev1.ConfigMap{}
-		cmKey := types.NamespacedName{Name: cmName, Namespace: cr.Spec.DPUClusterRef.Namespace}
-		Expect(fakeClient.Get(ctx, cmKey, cm)).To(Succeed())
+		Expect(fakeClient.Get(ctx, cmKey(), cm)).To(Succeed())
 		Expect(cm.Data[configMapKeyName]).NotTo(Equal("old-data"))
-
-		// Verify labels and annotations are set on update
 		Expect(cm.Labels).To(HaveKeyWithValue(BfcfgTemplateLabel, "true"))
-		Expect(cm.Annotations).To(HaveKeyWithValue(BfcfgTemplateClusterNameAnnotation, cr.Spec.DPUClusterRef.Name))
-		Expect(cm.Annotations).To(HaveKeyWithValue(BfcfgTemplateClusterNamespaceAnnotation, cr.Spec.DPUClusterRef.Namespace))
-		Expect(cm.Annotations).To(HaveKeyWithValue(BfcfgTemplateBFBNameAnnotation, *deployment.Spec.DPUs.BFB))
-		Expect(cm.Annotations).To(HaveKeyWithValue(BfcfgTemplateBFBNamespaceAnnotation, cr.Spec.DPUDeploymentRef.Namespace))
-		Expect(cm.Annotations).To(HaveKeyWithValue(BfcfgTemplateDPUFlavorNameAnnotation, *deployment.Spec.DPUs.Flavor))
-		Expect(cm.Annotations).To(HaveKeyWithValue(BfcfgTemplateDPUFlavorNamespaceAnnotation, cr.Spec.DPUDeploymentRef.Namespace))
-		Expect(cm.Annotations).To(HaveKeyWithValue(bfcfgTemplateMachineOSURLAnnotation, cr.Spec.MachineOSURL))
+		expectAnnotations(cm, *deployment.Spec.DPUs.BFB, *deployment.Spec.DPUs.Flavor, cr.Spec.DPUDeploymentRef.Namespace)
 	})
 
 	It("should set owner reference when CR and ConfigMap are in the same namespace", func() {
-		// Set CR namespace to match DPUCluster namespace
-		cr.Namespace = cr.Spec.DPUClusterRef.Namespace
+		cr.Namespace = dpfNamespace
 		cr.UID = "test-uid-123"
 
 		deployment := newTestDPUDeployment(cr)
@@ -889,63 +882,52 @@ var _ = Describe("createOrUpdateConfigMap", func() {
 		ig := NewIgnitionGenerator(fakeClient, scheme, record.NewFakeRecorder(10))
 
 		liveIgnition := ignition.NewEmptyIgnition(testIgnitionVersion)
-		Expect(ig.createOrUpdateConfigMap(ctx, cr, liveIgnition, cr.Spec.MachineOSURL)).To(Succeed())
+		Expect(ig.createOrUpdateConfigMap(ctx, cr, liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)).To(Succeed())
 
 		cm := &corev1.ConfigMap{}
-		cmKey := types.NamespacedName{
-			Name:      ConfigMapName(cr.Spec.DPUClusterRef.Name),
-			Namespace: cr.Spec.DPUClusterRef.Namespace,
-		}
-		Expect(fakeClient.Get(ctx, cmKey, cm)).To(Succeed())
+		Expect(fakeClient.Get(ctx, cmKey(), cm)).To(Succeed())
 		Expect(cm.OwnerReferences).NotTo(BeEmpty())
 	})
 
 	It("should not set owner reference for cross-namespace ConfigMap", func() {
-		// CR namespace differs from DPUCluster namespace (default in test CR)
 		deployment := newTestDPUDeployment(cr)
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(deployment).Build()
 		ig := NewIgnitionGenerator(fakeClient, scheme, record.NewFakeRecorder(10))
 
 		liveIgnition := ignition.NewEmptyIgnition(testIgnitionVersion)
-		Expect(ig.createOrUpdateConfigMap(ctx, cr, liveIgnition, cr.Spec.MachineOSURL)).To(Succeed())
+		Expect(ig.createOrUpdateConfigMap(ctx, cr, liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)).To(Succeed())
 
 		cm := &corev1.ConfigMap{}
-		cmKey := types.NamespacedName{
-			Name:      ConfigMapName(cr.Spec.DPUClusterRef.Name),
-			Namespace: cr.Spec.DPUClusterRef.Namespace,
-		}
-		Expect(fakeClient.Get(ctx, cmKey, cm)).To(Succeed())
+		Expect(fakeClient.Get(ctx, cmKey(), cm)).To(Succeed())
 		Expect(cm.OwnerReferences).To(BeEmpty())
 	})
 
-	It("should not include bfb annotations when DPUDeploymentRef is nil", func() {
+	It("should set empty BFB annotation when the DPUDeployment has no BFB", func() {
+		deployment := newTestDPUDeployment(cr)
+		deployment.Spec.DPUs.BFB = nil
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(deployment).Build()
+		ig := NewIgnitionGenerator(fakeClient, scheme, record.NewFakeRecorder(10))
+
+		liveIgnition := ignition.NewEmptyIgnition(testIgnitionVersion)
+		Expect(ig.createOrUpdateConfigMap(ctx, cr, liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)).To(Succeed())
+
+		cm := &corev1.ConfigMap{}
+		Expect(fakeClient.Get(ctx, cmKey(), cm)).To(Succeed())
+		expectAnnotations(cm, "", *deployment.Spec.DPUs.Flavor, cr.Spec.DPUDeploymentRef.Namespace)
+	})
+
+	It("should set empty BFB and flavor annotations when DPUDeploymentRef is nil", func() {
 		cr.Spec.DPUDeploymentRef = nil
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 		ig := NewIgnitionGenerator(fakeClient, scheme, record.NewFakeRecorder(10))
 
 		liveIgnition := ignition.NewEmptyIgnition(testIgnitionVersion)
-		Expect(ig.createOrUpdateConfigMap(ctx, cr, liveIgnition, cr.Spec.MachineOSURL)).To(Succeed())
+		Expect(ig.createOrUpdateConfigMap(ctx, cr, liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)).To(Succeed())
 
 		cm := &corev1.ConfigMap{}
-		cmKey := types.NamespacedName{
-			Name:      ConfigMapName(cr.Spec.DPUClusterRef.Name),
-			Namespace: cr.Spec.DPUClusterRef.Namespace,
-		}
-		Expect(fakeClient.Get(ctx, cmKey, cm)).To(Succeed())
-
-		// Label should still be present
+		Expect(fakeClient.Get(ctx, cmKey(), cm)).To(Succeed())
 		Expect(cm.Labels).To(HaveKeyWithValue(BfcfgTemplateLabel, "true"))
-
-		// Cluster annotations should be present
-		Expect(cm.Annotations).To(HaveKeyWithValue(BfcfgTemplateClusterNameAnnotation, cr.Spec.DPUClusterRef.Name))
-		Expect(cm.Annotations).To(HaveKeyWithValue(BfcfgTemplateClusterNamespaceAnnotation, cr.Spec.DPUClusterRef.Namespace))
-		Expect(cm.Annotations).To(HaveKeyWithValue(bfcfgTemplateMachineOSURLAnnotation, cr.Spec.MachineOSURL))
-
-		// BFB and DPUFlavor annotations should NOT be present
-		Expect(cm.Annotations).NotTo(HaveKey(BfcfgTemplateBFBNameAnnotation))
-		Expect(cm.Annotations).NotTo(HaveKey(BfcfgTemplateBFBNamespaceAnnotation))
-		Expect(cm.Annotations).NotTo(HaveKey(BfcfgTemplateDPUFlavorNameAnnotation))
-		Expect(cm.Annotations).NotTo(HaveKey(BfcfgTemplateDPUFlavorNamespaceAnnotation))
+		expectAnnotations(cm, "", "", "")
 	})
 })
 
