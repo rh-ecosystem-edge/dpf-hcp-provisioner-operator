@@ -289,13 +289,15 @@ func main() {
 	finalizerManager := finalizer.NewManager(client, provisionerRecorder)
 
 	// Register cleanup handlers in order (dependent resources first, dependencies last)
-	// 1. Kubeconfig injection cleanup (removes kubeconfig from DPUCluster namespace)
+	// Ignition ConfigMaps cleanup (stops new DPUs from joining this HostedCluster)
+	finalizerManager.RegisterHandler(ignitiongenerator.NewCleanupHandler(client))
+	// Kubeconfig injection cleanup (removes kubeconfig from DPUCluster namespace)
 	finalizerManager.RegisterHandler(kubeconfiginjection.NewCleanupHandler(client, provisionerRecorder))
-	// 2. HostedCluster cleanup (removes HostedCluster, NodePool, services, and secrets)
-	//    Must run before MetalLB cleanup because LoadBalancer services depend on IPAddressPool
+	// HostedCluster cleanup (removes HostedCluster, NodePool, services, and secrets)
+	// Must run before MetalLB cleanup because LoadBalancer services depend on IPAddressPool
 	finalizerManager.RegisterHandler(hostedcluster.NewCleanupHandler(client, provisionerRecorder))
-	// 3. MetalLB cleanup (removes IPAddressPool and L2Advertisement)
-	//    Must run after HostedCluster cleanup to avoid deleting IPs while services still exist
+	// MetalLB cleanup (removes IPAddressPool and L2Advertisement)
+	// Must run after HostedCluster cleanup to avoid deleting IPs while services still exist
 	finalizerManager.RegisterHandler(metallb.NewCleanupHandler(client, provisionerRecorder))
 
 	// Initialize Status Syncer for HostedCluster status mirroring

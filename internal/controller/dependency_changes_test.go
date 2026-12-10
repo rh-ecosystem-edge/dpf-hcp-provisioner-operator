@@ -79,9 +79,9 @@ var _ = Describe("Dependency changes", func() {
 
 			cm := &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      ignitiongenerator.ConfigMapName("cluster"),
+					Name:      ignitiongenerator.ConfigMapName("cluster", "my-flavor", "my-bfb"),
 					Namespace: dpfOperatorNamespace,
-					Labels:    map[string]string{ignitiongenerator.BfcfgTemplateLabel: "true"},
+					Labels:    ignitiongenerator.OwnershipLabels(provisioner),
 				},
 			}
 
@@ -105,7 +105,7 @@ var _ = Describe("Dependency changes", func() {
 			// ConfigMap should be deleted
 			deletedCM := &corev1.ConfigMap{}
 			err = fakeClient.Get(context.TODO(), types.NamespacedName{
-				Name:      ignitiongenerator.ConfigMapName("cluster"),
+				Name:      ignitiongenerator.ConfigMapName("cluster", "my-flavor", "my-bfb"),
 				Namespace: dpfOperatorNamespace,
 			}, deletedCM)
 			Expect(err).To(HaveOccurred())

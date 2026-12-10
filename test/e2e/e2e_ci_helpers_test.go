@@ -1061,17 +1061,20 @@ func getNodePoolReleaseImage(ns, name string) string {
 	return np.Spec.Release.Image
 }
 
-// getIgnitionConfigMap returns the ignition ConfigMap for the test DPUCluster, or nil if not found.
+// getIgnitionConfigMap returns the test CR's ignition ConfigMap, found by its
+// ownership labels, or nil unless there is exactly one.
 func getIgnitionConfigMap() *corev1.ConfigMap {
-	ctx := context.Background()
-	cm := &corev1.ConfigMap{}
-	cmName := fmt.Sprintf("bfcfg-%s.cfg", dpuClusterName)
-	err := k8sClient.Get(ctx, types.NamespacedName{Name: cmName, Namespace: dpfOperatorConfigNamespace}, cm)
-	if apierrors.IsNotFound(err) {
+	list := &corev1.ConfigMapList{}
+	owner := client.MatchingLabels{
+		"dpfhcpprovisioner.dpu.hcp.io/name":      provisionerName,
+		"dpfhcpprovisioner.dpu.hcp.io/namespace": ciNamespace,
+	}
+	err := k8sClient.List(context.Background(), list, client.InNamespace(dpfOperatorConfigNamespace), owner)
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to list ignition ConfigMaps")
+	if len(list.Items) != 1 {
 		return nil
 	}
-	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to get ignition ConfigMap")
-	return cm
+	return &list.Items[0]
 }
 
 // decodeTargetIgnition extracts and decodes the target ignition from a live

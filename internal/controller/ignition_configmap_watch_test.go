@@ -31,20 +31,12 @@ import (
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	provisioningv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
+	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/common"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/ignitiongenerator"
 )
-
-var _ = Describe("ConfigMapName", func() {
-	It("should return the expected name format", func() {
-		Expect(ignitiongenerator.ConfigMapName("my-cluster")).To(Equal("bfcfg-my-cluster.cfg"))
-	})
-
-	It("should handle cluster names with special characters", func() {
-		Expect(ignitiongenerator.ConfigMapName("cluster-with-dashes")).To(Equal("bfcfg-cluster-with-dashes.cfg"))
-	})
-})
 
 var _ = Describe("Ignition ConfigMap Watch", func() {
 	var scheme *runtime.Scheme
@@ -143,196 +135,37 @@ var _ = Describe("Ignition ConfigMap Watch", func() {
 	})
 
 	Describe("ignitionConfigMapToRequests", func() {
-		It("should map to the DPFHCPProvisioner referencing the DPUCluster", func() {
+		r := &DPFHCPProvisionerReconciler{}
+
+		It("should map to the DPFHCPProvisioner in the ownership labels", func() {
 			provisioner := &provisioningv1alpha1.DPFHCPProvisioner{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-provisioner",
-					Namespace: "default",
-				},
-				Spec: provisioningv1alpha1.DPFHCPProvisionerSpec{
-					DPUClusterRef: provisioningv1alpha1.DPUClusterReference{
-						Name:      "my-dpu-cluster",
-						Namespace: "dpu-system",
-					},
-				},
+				ObjectMeta: metav1.ObjectMeta{Name: "test-provisioner", Namespace: "default"},
 			}
+			cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+				Name: "bfcfg.my-dpu-cluster.flavor.bfb", Namespace: dpfOperatorNamespace,
+				Labels: ignitiongenerator.OwnershipLabels(provisioner),
+			}}
 
-			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "bfcfg-my-dpu-cluster.cfg",
-					Namespace: "dpu-system",
-					Labels: map[string]string{
-						ignitiongenerator.BfcfgTemplateLabel: "true",
-					},
-					Annotations: map[string]string{
-						ignitiongenerator.BfcfgTemplateClusterNameAnnotation:      "my-dpu-cluster",
-						ignitiongenerator.BfcfgTemplateClusterNamespaceAnnotation: "dpu-system",
-					},
-				},
-			}
-
-			fakeClient := fake.NewClientBuilder().
-				WithScheme(scheme).
-				WithObjects(testDPFOperatorConfig()).
-				WithObjects(provisioner).
-				Build()
-
-			r := &DPFHCPProvisionerReconciler{Client: fakeClient}
 			requests := r.ignitionConfigMapToRequests(context.TODO(), cm)
-
-			Expect(requests).To(HaveLen(1))
-			Expect(requests[0].NamespacedName).To(Equal(types.NamespacedName{
-				Name:      "test-provisioner",
-				Namespace: "default",
-			}))
+			Expect(requests).To(Equal([]reconcile.Request{{
+				NamespacedName: types.NamespacedName{Name: "test-provisioner", Namespace: "default"},
+			}}))
 		})
 
-		It("should return empty when no matching provisioner exists", func() {
-			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "bfcfg-orphan-cluster.cfg",
-					Namespace: "dpu-system",
-					Annotations: map[string]string{
-						ignitiongenerator.BfcfgTemplateClusterNameAnnotation:      "orphan-cluster",
-						ignitiongenerator.BfcfgTemplateClusterNamespaceAnnotation: "dpu-system",
-					},
-				},
-			}
-
-			fakeClient := fake.NewClientBuilder().
-				WithScheme(scheme).
-				WithObjects(testDPFOperatorConfig()).
-				Build()
-
-			r := &DPFHCPProvisionerReconciler{Client: fakeClient}
-			requests := r.ignitionConfigMapToRequests(context.TODO(), cm)
-
-			Expect(requests).To(BeEmpty())
+		It("should return empty without ownership labels", func() {
+			cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+				Name: "bfcfg.other", Namespace: dpfOperatorNamespace,
+				Labels: map[string]string{ignitiongenerator.BfcfgTemplateLabel: "true"},
+			}}
+			Expect(r.ignitionConfigMapToRequests(context.TODO(), cm)).To(BeEmpty())
 		})
 
-		It("should return empty when annotations are missing", func() {
-			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "bfcfg-no-annotations.cfg",
-					Namespace: "dpu-system",
-				},
-			}
-
-			fakeClient := fake.NewClientBuilder().
-				WithScheme(scheme).
-				WithObjects(testDPFOperatorConfig()).
-				Build()
-
-			r := &DPFHCPProvisionerReconciler{Client: fakeClient}
-			requests := r.ignitionConfigMapToRequests(context.TODO(), cm)
-
-			Expect(requests).To(BeEmpty())
-		})
-
-		It("should return empty when only cluster name annotation is present", func() {
-			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "bfcfg-partial.cfg",
-					Namespace: "dpu-system",
-					Annotations: map[string]string{
-						ignitiongenerator.BfcfgTemplateClusterNameAnnotation: "my-cluster",
-					},
-				},
-			}
-
-			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(testDPFOperatorConfig()).Build()
-			r := &DPFHCPProvisionerReconciler{Client: fakeClient}
-			requests := r.ignitionConfigMapToRequests(context.TODO(), cm)
-
-			Expect(requests).To(BeEmpty())
-		})
-
-		It("should only match the provisioner with the correct DPUClusterRef", func() {
-			matching := &provisioningv1alpha1.DPFHCPProvisioner{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "matching",
-					Namespace: "ns-a",
-				},
-				Spec: provisioningv1alpha1.DPFHCPProvisionerSpec{
-					DPUClusterRef: provisioningv1alpha1.DPUClusterReference{
-						Name:      "target-cluster",
-						Namespace: "dpu-system",
-					},
-				},
-			}
-			other := &provisioningv1alpha1.DPFHCPProvisioner{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "other",
-					Namespace: "ns-b",
-				},
-				Spec: provisioningv1alpha1.DPFHCPProvisionerSpec{
-					DPUClusterRef: provisioningv1alpha1.DPUClusterReference{
-						Name:      "different-cluster",
-						Namespace: "dpu-system",
-					},
-				},
-			}
-
-			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "bfcfg-target-cluster.cfg",
-					Namespace: "dpu-system",
-					Annotations: map[string]string{
-						ignitiongenerator.BfcfgTemplateClusterNameAnnotation:      "target-cluster",
-						ignitiongenerator.BfcfgTemplateClusterNamespaceAnnotation: "dpu-system",
-					},
-				},
-			}
-
-			fakeClient := fake.NewClientBuilder().
-				WithScheme(scheme).
-				WithObjects(testDPFOperatorConfig()).
-				WithObjects(matching, other).
-				Build()
-
-			r := &DPFHCPProvisionerReconciler{Client: fakeClient}
-			requests := r.ignitionConfigMapToRequests(context.TODO(), cm)
-
-			Expect(requests).To(HaveLen(1))
-			Expect(requests[0].Name).To(Equal("matching"))
-			Expect(requests[0].Namespace).To(Equal("ns-a"))
-		})
-
-		It("should not match when cluster namespace differs", func() {
-			provisioner := &provisioningv1alpha1.DPFHCPProvisioner{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "provisioner",
-					Namespace: "default",
-				},
-				Spec: provisioningv1alpha1.DPFHCPProvisionerSpec{
-					DPUClusterRef: provisioningv1alpha1.DPUClusterReference{
-						Name:      "my-cluster",
-						Namespace: "dpu-system-a",
-					},
-				},
-			}
-
-			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "bfcfg-my-cluster.cfg",
-					Namespace: "dpu-system-b",
-					Annotations: map[string]string{
-						ignitiongenerator.BfcfgTemplateClusterNameAnnotation:      "my-cluster",
-						ignitiongenerator.BfcfgTemplateClusterNamespaceAnnotation: "dpu-system-b",
-					},
-				},
-			}
-
-			fakeClient := fake.NewClientBuilder().
-				WithScheme(scheme).
-				WithObjects(testDPFOperatorConfig()).
-				WithObjects(provisioner).
-				Build()
-
-			r := &DPFHCPProvisionerReconciler{Client: fakeClient}
-			requests := r.ignitionConfigMapToRequests(context.TODO(), cm)
-
-			Expect(requests).To(BeEmpty())
+		It("should return empty when only the name label is present", func() {
+			cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+				Name: "bfcfg.partial", Namespace: dpfOperatorNamespace,
+				Labels: map[string]string{common.LabelDPFHCPProvisionerName: "test-provisioner"},
+			}}
+			Expect(r.ignitionConfigMapToRequests(context.TODO(), cm)).To(BeEmpty())
 		})
 	})
 
@@ -422,14 +255,19 @@ var _ = Describe("Ignition ConfigMap Watch", func() {
 							LastTransitionTime: metav1.Now(),
 						},
 					},
+					Ignitions: []provisioningv1alpha1.IgnitionStatus{{
+						DPUDeploymentRef: provisioningv1alpha1.DPUDeploymentReference{Name: "d", Namespace: dpfOperatorNamespace},
+						ConfigMapName:    ignitiongenerator.ConfigMapName("cluster", "my-flavor", "my-bfb"),
+						Ready:            true,
+					}},
 				},
 			}
 
 			cm := &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      ignitiongenerator.ConfigMapName("cluster"),
+					Name:      ignitiongenerator.ConfigMapName("cluster", "my-flavor", "my-bfb"),
 					Namespace: dpfOperatorNamespace,
-					Labels:    map[string]string{ignitiongenerator.BfcfgTemplateLabel: "true"},
+					Labels:    ignitiongenerator.OwnershipLabels(provisioner),
 					Annotations: map[string]string{
 						ignitiongenerator.BfcfgTemplateClusterNameAnnotation: "cluster",
 					},
@@ -477,6 +315,11 @@ var _ = Describe("Ignition ConfigMap Watch", func() {
 							LastTransitionTime: metav1.Now(),
 						},
 					},
+					Ignitions: []provisioningv1alpha1.IgnitionStatus{{
+						DPUDeploymentRef: provisioningv1alpha1.DPUDeploymentReference{Name: "d", Namespace: dpfOperatorNamespace},
+						ConfigMapName:    ignitiongenerator.ConfigMapName("cluster", "my-flavor", "my-bfb"),
+						Ready:            true,
+					}},
 				},
 			}
 
@@ -502,7 +345,7 @@ var _ = Describe("Ignition ConfigMap Watch", func() {
 			Eventually(recorder.Events).Should(Receive(ContainSubstring("IgnitionConfigMapDeleted")))
 
 			// Verify condition message indicates ConfigMap was deleted
-			Expect(cond.Message).To(ContainSubstring("deleted"))
+			Expect(cond.Message).To(ContainSubstring("bfcfg.cluster.my-flavor.my-bfb was deleted"))
 		})
 
 		It("should preserve ObservedGeneration from the CR when clearing condition", func() {

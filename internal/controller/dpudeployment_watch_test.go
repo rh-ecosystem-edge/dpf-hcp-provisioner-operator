@@ -34,6 +34,7 @@ import (
 	operatorv1alpha1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	dpuprovisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	provisioningv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
+	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/common"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/ignitiongenerator"
 )
 
@@ -260,7 +261,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 			}()).To(BeFalse())
 		})
 
-		It("should return false when Flavor matches ConfigMap annotation", func() {
+		It("should return false when status has the ConfigMap for the current BFB and flavor", func() {
 			provisioner := &provisioningv1alpha1.DPFHCPProvisioner{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test",
@@ -285,6 +286,11 @@ var _ = Describe("DPUDeployment Watch", func() {
 							LastTransitionTime: metav1.Now(),
 						},
 					},
+					Ignitions: []provisioningv1alpha1.IgnitionStatus{{
+						DPUDeploymentRef: provisioningv1alpha1.DPUDeploymentReference{Name: "my-deployment", Namespace: dpfOperatorNamespace},
+						ConfigMapName:    ignitiongenerator.ConfigMapName("cluster", "my-flavor", "my-bfb"),
+						Ready:            true,
+					}},
 				},
 			}
 
@@ -309,7 +315,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 
 			cm := &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      ignitiongenerator.ConfigMapName("cluster"),
+					Name:      ignitiongenerator.ConfigMapName("cluster", "my-flavor", "my-bfb"),
 					Namespace: dpfOperatorNamespace,
 					Labels:    map[string]string{ignitiongenerator.BfcfgTemplateLabel: "true"},
 					Annotations: map[string]string{
@@ -358,6 +364,11 @@ var _ = Describe("DPUDeployment Watch", func() {
 							LastTransitionTime: metav1.Now(),
 						},
 					},
+					Ignitions: []provisioningv1alpha1.IgnitionStatus{{
+						DPUDeploymentRef: provisioningv1alpha1.DPUDeploymentReference{Name: "my-deployment", Namespace: dpfOperatorNamespace},
+						ConfigMapName:    ignitiongenerator.ConfigMapName("cluster", "old-flavor", "my-bfb"),
+						Ready:            true,
+					}},
 				},
 			}
 
@@ -382,7 +393,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 
 			cm := &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      ignitiongenerator.ConfigMapName("cluster"),
+					Name:      ignitiongenerator.ConfigMapName("cluster", "old-flavor", "my-bfb"),
 					Namespace: dpfOperatorNamespace,
 					Labels:    map[string]string{ignitiongenerator.BfcfgTemplateLabel: "true"},
 					Annotations: map[string]string{
@@ -407,7 +418,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 			}()).To(BeTrue())
 		})
 
-		It("should return true when ConfigMap has nil annotations", func() {
+		It("should return true when status has no ConfigMap for the DPUDeployment", func() {
 			provisioner := &provisioningv1alpha1.DPFHCPProvisioner{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test",
@@ -456,7 +467,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 
 			cm := &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      ignitiongenerator.ConfigMapName("cluster"),
+					Name:      ignitiongenerator.ConfigMapName("cluster", "my-flavor", "my-bfb"),
 					Namespace: dpfOperatorNamespace,
 					Labels:    map[string]string{ignitiongenerator.BfcfgTemplateLabel: "true"},
 					Annotations: map[string]string{
@@ -523,66 +534,6 @@ var _ = Describe("DPUDeployment Watch", func() {
 			Expect(cond).NotTo(BeNil())
 			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 			Expect(cond.Reason).To(Equal(provisioningv1alpha1.ReasonDependencyDeleted))
-		})
-
-		It("should return false when ConfigMap is not found", func() {
-			provisioner := &provisioningv1alpha1.DPFHCPProvisioner{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test",
-					Namespace: "default",
-				},
-				Spec: provisioningv1alpha1.DPFHCPProvisionerSpec{
-					DPUClusterRef: provisioningv1alpha1.DPUClusterReference{
-						Name:      "cluster",
-						Namespace: "dpu-system",
-					},
-					DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
-						Name:      "my-deployment",
-						Namespace: dpfOperatorNamespace,
-					},
-				},
-				Status: provisioningv1alpha1.DPFHCPProvisionerStatus{
-					Conditions: []metav1.Condition{
-						{
-							Type:               provisioningv1alpha1.IgnitionConfigured,
-							Status:             metav1.ConditionTrue,
-							Reason:             provisioningv1alpha1.ReasonIgnitionGenerated,
-							LastTransitionTime: metav1.Now(),
-						},
-					},
-				},
-			}
-
-			dd := &dpuservicev1alpha1.DPUDeployment{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "my-deployment",
-					Namespace: dpfOperatorNamespace,
-				},
-				Spec: dpuservicev1alpha1.DPUDeploymentSpec{
-					DPUs: dpuservicev1alpha1.DPUs{
-						BFB:    ptr.To("my-bfb"),
-						Flavor: ptr.To("my-flavor"),
-					},
-				},
-			}
-			flavor := &dpuprovisioningv1alpha1.DPUFlavor{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "my-flavor",
-					Namespace: dpfOperatorNamespace,
-				},
-			}
-
-			fakeClient := fake.NewClientBuilder().
-				WithScheme(scheme).
-				WithObjects(testDPFOperatorConfig()).
-				WithObjects(dd, flavor).
-				Build()
-			r := &DPFHCPProvisionerReconciler{Client: fakeClient, Recorder: record.NewFakeRecorder(10)}
-			Expect(func() bool {
-				changed, _, err := r.handleDependencyChanges(context.TODO(), provisioner)
-				Expect(err).NotTo(HaveOccurred())
-				return changed
-			}()).To(BeFalse())
 		})
 	})
 
@@ -981,13 +932,15 @@ var _ = Describe("DPUDeployment flavor change integration (envtest)", func() {
 		Expect(k8sClient.Create(ctx, dd)).To(Succeed())
 
 		By("creating ignition ConfigMap with old-flavor annotation")
-		cmName := ignitiongenerator.ConfigMapName(dpuClusterName)
+		cmName := ignitiongenerator.ConfigMapName(dpuClusterName, "old-flavor", "test-bfb")
 		cm := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      cmName,
 				Namespace: dpfOperatorNamespace,
 				Labels: map[string]string{
-					ignitiongenerator.BfcfgTemplateLabel: "true",
+					ignitiongenerator.BfcfgTemplateLabel:   "true",
+					common.LabelDPFHCPProvisionerName:      provisionerName,
+					common.LabelDPFHCPProvisionerNamespace: provisionerNS,
 				},
 				Annotations: map[string]string{
 					ignitiongenerator.BfcfgTemplateClusterNameAnnotation:      dpuClusterName,
@@ -1035,8 +988,20 @@ var _ = Describe("DPUDeployment flavor change integration (envtest)", func() {
 				Reason:             provisioningv1alpha1.ReasonIgnitionGenerated,
 				LastTransitionTime: metav1.Now(),
 			})
+			fresh.Status.Ignitions = []provisioningv1alpha1.IgnitionStatus{{
+				DPUDeploymentRef: provisioningv1alpha1.DPUDeploymentReference{Name: deploymentName, Namespace: dpuClusterNS},
+				ConfigMapName:    cmName,
+				Ready:            true,
+			}}
 			g.Expect(k8sClient.Status().Update(ctx, fresh)).To(Succeed())
 		}, "10s", "1s").Should(Succeed())
+
+		By("verifying ignition stays configured before the flavor change")
+		Consistently(func(g Gomega) {
+			fresh := &provisioningv1alpha1.DPFHCPProvisioner{}
+			g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: provisionerName, Namespace: provisionerNS}, fresh)).To(Succeed())
+			g.Expect(meta.IsStatusConditionTrue(fresh.Status.Conditions, provisioningv1alpha1.IgnitionConfigured)).To(BeTrue())
+		}, "3s", "500ms").Should(Succeed())
 
 		By("updating DPUDeployment flavor from old-flavor to new-flavor")
 		Eventually(func(g Gomega) {
