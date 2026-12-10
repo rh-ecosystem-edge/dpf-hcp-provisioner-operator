@@ -102,24 +102,6 @@ spec:
                 x-kubernetes-validations:
                 - message: dpuClusterRef is immutable
                   rule: self == oldSelf
-              dpuDeploymentRef:
-                description: |-
-                  DPUDeploymentRef is a cross-namespace reference to a DPUDeployment CR for ignition generation
-                  This field is used for ignition generation to retrieve DPU flavor information
-                properties:
-                  name:
-                    description: Name is the name of the DPUDeployment CR
-                    type: string
-                  namespace:
-                    description: Namespace is the namespace of the DPUDeployment CR
-                    type: string
-                required:
-                - name
-                - namespace
-                type: object
-                x-kubernetes-validations:
-                - message: dpuDeploymentRef is immutable
-                  rule: self == oldSelf
               etcdStorageClass:
                 description: |-
                   EtcdStorageClass is the storage class name for etcd persistent volumes in the hosted cluster control plane
@@ -305,7 +287,6 @@ spec:
             required:
             - baseDomain
             - dpuClusterRef
-            - dpuDeploymentRef
             - ocpReleaseImage
             - pullSecretRef
             - sshKeySecretRef

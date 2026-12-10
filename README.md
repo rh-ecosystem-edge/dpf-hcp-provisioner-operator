@@ -72,7 +72,6 @@ The following operators and components must be installed on the management clust
 | `virtualIP` | `string` | No | Yes | -- | Virtual IP for LoadBalancer (required when `HighlyAvailable`) |
 | `nodeSelector` | `map[string]string` | No | Yes | -- | Node selector for control plane pods (max 20 entries) |
 | `flannelEnabled` | `bool` | No | Yes | `true` | Enable Flannel as the CNI plugin |
-| `dpuDeploymentRef` | `{name, namespace}` | Yes | Yes | -- | Cross-namespace reference to DPUDeployment for ignition generation |
 | `machineOSURL` | `string` | No | No | -- | Custom OS image URL for ignition configuration |
 
 #### Status
@@ -82,6 +81,13 @@ The following operators and components must be installed on the management clust
 - **`hostedClusterRef`** -- reference to the created HostedCluster
 - **`kubeConfigSecretRef`** -- reference to the injected kubeconfig Secret
 - **`blueFieldOCPLayerImage`** -- matched BlueField OCP layer image URL
+- **`ignitions`** -- bf.cfg template ConfigMap of each DPUDeployment that targets the DPUCluster
+
+#### Ignition ConfigMaps
+
+The operator finds every DPUDeployment whose DPUs can join the DPUCluster: a `dpuSets[].dpuClusterSelector` matches the DPUCluster labels, or there's no selector (DPF treats that as any cluster). DPUDeployments that use `flavorTemplate` are skipped.
+
+It writes one bf.cfg template ConfigMap per BFB + DPUFlavor pair in the DPFOperatorConfig namespace, named `bfcfg.<dpuCluster>.<dpuFlavor>.<bfb>`. All of them carry the same ignition; only the DPF matching annotations differ. DPF needs `enableDynamicBFCFGTemplates: true` to pick them.
 
 #### Example
 
@@ -102,9 +108,6 @@ spec:
   pullSecretRef:
     name: prod-pull-secret
   etcdStorageClass: ceph-rbd-retain
-  dpuDeploymentRef:
-    name: dpu-deployment-sample
-    namespace: dpf-operator-system
   controlPlaneAvailabilityPolicy: HighlyAvailable
   virtualIP: 192.168.1.100
 ```

@@ -25,8 +25,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	dpuservicev1alpha1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
@@ -48,118 +49,126 @@ var _ = Describe("Dependency changes", func() {
 		Expect(dpuprovisioningv1alpha1.AddToScheme(scheme)).To(Succeed())
 	})
 
-	Describe("handleDependencyChanges with missing dependencies", func() {
-		It("should delete ConfigMap and set DependencyDeleted when DPUDeployment is deleted", func() {
-			provisioner := &provisioningv1alpha1.DPFHCPProvisioner{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test",
-					Namespace: "default",
+	Describe("handleDependencyChanges with discovered DPUDeployments", func() {
+		dpuCluster := func() *dpuprovisioningv1alpha1.DPUCluster {
+			return &dpuprovisioningv1alpha1.DPUCluster{ObjectMeta: metav1.ObjectMeta{
+				Name: "cluster", Namespace: "dpu-system", Labels: map[string]string{"env": "prod"},
+			}}
+		}
+
+		deployment := func(name, bfb string, selector map[string]string) *dpuservicev1alpha1.DPUDeployment {
+			d := &dpuservicev1alpha1.DPUDeployment{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: dpfOperatorNamespace},
+				Spec: dpuservicev1alpha1.DPUDeploymentSpec{
+					DPUs: dpuservicev1alpha1.DPUs{BFB: ptr.To(bfb), Flavor: ptr.To("my-flavor")},
 				},
+			}
+			if selector != nil {
+				d.Spec.DPUs.DPUSets = []dpuservicev1alpha1.DPUSet{{NameSuffix: "a", DPUClusterSelector: selector}}
+			}
+			return d
+		}
+
+		provisioner := func(entries ...provisioningv1alpha1.IgnitionStatus) *provisioningv1alpha1.DPFHCPProvisioner {
+			return &provisioningv1alpha1.DPFHCPProvisioner{
+				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
 				Spec: provisioningv1alpha1.DPFHCPProvisionerSpec{
-					DPUClusterRef: provisioningv1alpha1.DPUClusterReference{
-						Name:      "cluster",
-						Namespace: "dpu-system",
-					},
-					DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
-						Name:      "deleted-deployment",
-						Namespace: dpfOperatorNamespace,
-					},
+					DPUClusterRef: provisioningv1alpha1.DPUClusterReference{Name: "cluster", Namespace: "dpu-system"},
 				},
 				Status: provisioningv1alpha1.DPFHCPProvisionerStatus{
-					Conditions: []metav1.Condition{
-						{
-							Type:               provisioningv1alpha1.IgnitionConfigured,
-							Status:             metav1.ConditionTrue,
-							Reason:             provisioningv1alpha1.ReasonIgnitionGenerated,
-							LastTransitionTime: metav1.Now(),
-						},
-					},
+					Conditions: []metav1.Condition{{
+						Type:               provisioningv1alpha1.IgnitionConfigured,
+						Status:             metav1.ConditionTrue,
+						Reason:             provisioningv1alpha1.ReasonIgnitionGenerated,
+						LastTransitionTime: metav1.Now(),
+					}},
+					Ignitions: entries,
 				},
 			}
+		}
 
-			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      ignitiongenerator.ConfigMapName("cluster", "my-flavor", "my-bfb"),
-					Namespace: dpfOperatorNamespace,
-					Labels:    ignitiongenerator.OwnershipLabels(provisioner),
-				},
+		entry := func(name, bfb string) provisioningv1alpha1.IgnitionStatus {
+			return provisioningv1alpha1.IgnitionStatus{
+				DPUDeploymentRef: provisioningv1alpha1.DPUDeploymentReference{Name: name, Namespace: dpfOperatorNamespace},
+				ConfigMapName:    ignitiongenerator.ConfigMapName("cluster", "my-flavor", bfb),
+				Ready:            true,
 			}
+		}
 
+		run := func(cr *provisioningv1alpha1.DPFHCPProvisioner, objs ...client.Object) bool {
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
-				WithObjects(testDPFOperatorConfig()).
-				WithObjects(provisioner, cm).
-				WithStatusSubresource(provisioner).
+				WithObjects(testDPFOperatorConfig(), dpuCluster(), cr).
+				WithObjects(objs...).
+				WithStatusSubresource(cr).
 				Build()
 			r := &DPFHCPProvisionerReconciler{Client: fakeClient, Recorder: record.NewFakeRecorder(10)}
-
-			changed, _, err := r.handleDependencyChanges(context.TODO(), provisioner)
+			changed, _, err := r.handleDependencyChanges(context.TODO(), cr)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(changed).To(BeTrue())
+			return changed
+		}
 
-			cond := meta.FindStatusCondition(provisioner.Status.Conditions, provisioningv1alpha1.IgnitionConfigured)
-			Expect(cond).NotTo(BeNil())
+		expectChanged := func(cr *provisioningv1alpha1.DPFHCPProvisioner) {
+			cond := meta.FindStatusCondition(cr.Status.Conditions, provisioningv1alpha1.IgnitionConfigured)
 			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-			Expect(cond.Reason).To(Equal(provisioningv1alpha1.ReasonDependencyDeleted))
+			Expect(cond.Reason).To(Equal(provisioningv1alpha1.ReasonDPUDeploymentChanged))
+		}
 
-			// ConfigMap should be deleted
-			deletedCM := &corev1.ConfigMap{}
-			err = fakeClient.Get(context.TODO(), types.NamespacedName{
-				Name:      ignitiongenerator.ConfigMapName("cluster", "my-flavor", "my-bfb"),
-				Namespace: dpfOperatorNamespace,
-			}, deletedCM)
-			Expect(err).To(HaveOccurred())
+		It("should do nothing when status matches the discovered DPUDeployments", func() {
+			cr := provisioner(entry("a", "bfb"), entry("b", "bfb"))
+			Expect(run(cr, deployment("a", "bfb", nil), deployment("b", "bfb", map[string]string{"env": "prod"}))).To(BeFalse())
+		})
+
+		It("should regenerate when a new DPUDeployment targets the DPUCluster", func() {
+			cr := provisioner(entry("a", "bfb"))
+			Expect(run(cr, deployment("a", "bfb", nil), deployment("b", "bfb", nil))).To(BeTrue())
+			expectChanged(cr)
+		})
+
+		It("should regenerate when a DPUDeployment is gone", func() {
+			cr := provisioner(entry("a", "bfb"), entry("b", "bfb"))
+			Expect(run(cr, deployment("a", "bfb", nil))).To(BeTrue())
+			expectChanged(cr)
+		})
+
+		It("should regenerate when a DPUDeployment's BFB changes", func() {
+			cr := provisioner(entry("a", "old-bfb"))
+			Expect(run(cr, deployment("a", "new-bfb", nil))).To(BeTrue())
+			expectChanged(cr)
+		})
+
+		It("should ignore DPUDeployments whose selector doesn't match", func() {
+			cr := provisioner(entry("a", "bfb"))
+			Expect(run(cr, deployment("a", "bfb", nil), deployment("b", "bfb", map[string]string{"env": "dev"}))).To(BeFalse())
+		})
+
+		It("should do nothing when IgnitionConfigured is not True", func() {
+			cr := provisioner()
+			cr.Status.Conditions = nil
+			Expect(run(cr, deployment("a", "bfb", nil))).To(BeFalse())
 		})
 	})
 
-	Describe("Phase computation with DependencyDeleted", func() {
-		It("should transition to IgnitionGenerating (not Failed) when reason is DependencyDeleted", func() {
+	Describe("Phase computation with NoDPUDeployments", func() {
+		It("should transition to IgnitionGenerating (not Failed) when reason is NoDPUDeployments", func() {
 			provisioner := &provisioningv1alpha1.DPFHCPProvisioner{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:       "test",
-					Namespace:  "default",
-					Generation: 1,
-				},
+				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default", Generation: 1},
 				Spec: provisioningv1alpha1.DPFHCPProvisionerSpec{
-					DPUClusterRef: provisioningv1alpha1.DPUClusterReference{
-						Name:      "cluster",
-						Namespace: "dpu-system",
-					},
+					DPUClusterRef: provisioningv1alpha1.DPUClusterReference{Name: "cluster", Namespace: "dpu-system"},
 				},
 				Status: provisioningv1alpha1.DPFHCPProvisionerStatus{
-					HostedClusterRef: &corev1.ObjectReference{
-						Name:      "test",
-						Namespace: "default",
-					},
+					HostedClusterRef: &corev1.ObjectReference{Name: "test", Namespace: "default"},
 					Conditions: []metav1.Condition{
-						{
-							Type:               provisioningv1alpha1.HostedClusterAvailable,
-							Status:             metav1.ConditionTrue,
-							Reason:             "AsExpected",
-							LastTransitionTime: metav1.Now(),
-						},
-						{
-							Type:               provisioningv1alpha1.KubeConfigInjected,
-							Status:             metav1.ConditionTrue,
-							Reason:             provisioningv1alpha1.ReasonKubeConfigInjected,
-							LastTransitionTime: metav1.Now(),
-						},
-						{
-							Type:               provisioningv1alpha1.IgnitionConfigured,
-							Status:             metav1.ConditionFalse,
-							Reason:             provisioningv1alpha1.ReasonDependencyDeleted,
-							LastTransitionTime: metav1.Now(),
-						},
+						{Type: provisioningv1alpha1.HostedClusterAvailable, Status: metav1.ConditionTrue, Reason: "AsExpected", LastTransitionTime: metav1.Now()},
+						{Type: provisioningv1alpha1.KubeConfigInjected, Status: metav1.ConditionTrue, Reason: provisioningv1alpha1.ReasonKubeConfigInjected, LastTransitionTime: metav1.Now()},
+						{Type: provisioningv1alpha1.IgnitionConfigured, Status: metav1.ConditionFalse, Reason: provisioningv1alpha1.ReasonNoDPUDeployments, LastTransitionTime: metav1.Now()},
 					},
 				},
 			}
 
-			r := &DPFHCPProvisionerReconciler{
-				Recorder: record.NewFakeRecorder(10),
-			}
+			r := &DPFHCPProvisionerReconciler{Recorder: record.NewFakeRecorder(10)}
 			r.updatePhaseFromConditions(context.Background(), provisioner)
 
-			Expect(provisioner.Status.Phase).NotTo(Equal(provisioningv1alpha1.PhaseFailed))
 			Expect(provisioner.Status.Phase).To(Equal(provisioningv1alpha1.PhaseGeneratingIgnition))
 		})
 	})

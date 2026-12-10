@@ -213,11 +213,6 @@ func (in *DPFHCPProvisionerSpec) DeepCopyInto(out *DPFHCPProvisionerSpec) {
 		*out = new(bool)
 		**out = **in
 	}
-	if in.DPUDeploymentRef != nil {
-		in, out := &in.DPUDeploymentRef, &out.DPUDeploymentRef
-		*out = new(DPUDeploymentReference)
-		**out = **in
-	}
 	if in.Networking != nil {
 		in, out := &in.Networking, &out.Networking
 		*out = new(ClusterNetworkConfig)

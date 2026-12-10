@@ -352,7 +352,7 @@ var _ = Describe("DPFHCPProvisioner E2E", Ordered, Label("ocp-required"), func()
 			waitForCRPhase(provisionerName, "Ready", crReadyTimeout)
 		})
 
-		It("should not regenerate ignition while DPUDeployment is missing", func() {
+		It("should wait with NoDPUDeployments while no DPUDeployment targets the DPUCluster", func() {
 			ctx := context.Background()
 
 			By("verifying CR is Ready and ignition ConfigMap exists")
@@ -390,7 +390,7 @@ var _ = Describe("DPFHCPProvisioner E2E", Ordered, Label("ocp-required"), func()
 					"Ignition ConfigMap should be deleted when DPUDeployment is missing")
 			}, 2*time.Minute, pollingInterval).Should(Succeed())
 
-			By("waiting for IgnitionConfigured=False with DependencyDeleted")
+			By("waiting for IgnitionConfigured=False with NoDPUDeployments")
 			Eventually(func(g Gomega) {
 				conditions := getCRConditions(ciNamespace, provisionerName)
 				var ignCond *metav1.Condition
@@ -402,7 +402,7 @@ var _ = Describe("DPFHCPProvisioner E2E", Ordered, Label("ocp-required"), func()
 				}
 				g.Expect(ignCond).NotTo(BeNil(), "IgnitionConfigured condition should exist")
 				g.Expect(ignCond.Status).To(Equal(metav1.ConditionFalse))
-				g.Expect(ignCond.Reason).To(Equal(provisioningv1alpha1.ReasonDependencyDeleted),
+				g.Expect(ignCond.Reason).To(Equal(provisioningv1alpha1.ReasonNoDPUDeployments),
 					"should wait for DPUDeployment instead of failing ignition generation")
 			}, 2*time.Minute, pollingInterval).Should(Succeed())
 
@@ -413,8 +413,8 @@ var _ = Describe("DPFHCPProvisioner E2E", Ordered, Label("ocp-required"), func()
 				conditions := getCRConditions(ciNamespace, provisionerName)
 				for _, c := range conditions {
 					if c.Type == "IgnitionConfigured" {
-						g.Expect(c.Reason).To(Equal(provisioningv1alpha1.ReasonDependencyDeleted),
-							"IgnitionConfigured reason should stay DependencyDeleted, not IgnitionGenerationFailed")
+						g.Expect(c.Reason).To(Equal(provisioningv1alpha1.ReasonNoDPUDeployments),
+							"IgnitionConfigured reason should stay NoDPUDeployments, not IgnitionGenerationFailed")
 					}
 				}
 				g.Expect(getCRPhase(provisionerName)).NotTo(Equal("Failed"),
@@ -772,10 +772,6 @@ var _ = Describe("DPFHCPProvisioner E2E", Ordered, Label("ocp-required"), func()
 						Name: pullSecretName,
 					},
 					ControlPlaneAvailabilityPolicy: hyperv1.SingleReplica,
-					DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
-						Name:      "non-existent-deployment",
-						Namespace: "non-existent-ns",
-					},
 				},
 			}
 
@@ -816,10 +812,6 @@ var _ = Describe("DPFHCPProvisioner E2E", Ordered, Label("ocp-required"), func()
 						Name: "non-existent-pull-secret",
 					},
 					ControlPlaneAvailabilityPolicy: hyperv1.SingleReplica,
-					DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
-						Name:      dpuDeploymentName,
-						Namespace: dpuClusterNS,
-					},
 				},
 			}
 

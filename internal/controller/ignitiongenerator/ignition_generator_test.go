@@ -63,10 +63,6 @@ func newTestProvisioner() *provisioningv1alpha1.DPFHCPProvisioner {
 				Name:      "dpucluster-1",
 				Namespace: "dpf-operator-system",
 			},
-			DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
-				Name:      "my-deployment",
-				Namespace: "dpf-operator-system",
-			},
 			MachineOSURL: "https://example.com/rhcos-image",
 		},
 		Status: provisioningv1alpha1.DPFHCPProvisionerStatus{
@@ -78,7 +74,13 @@ func newTestProvisioner() *provisioningv1alpha1.DPFHCPProvisioner {
 	}
 }
 
-// Helper to build a DPUDeployment matching the test provisioner's DPUDeploymentRef
+// newTestDPUCluster returns the DPUCluster the test provisioner points at.
+func newTestDPUCluster() *dpuprovisioningv1alpha1.DPUCluster {
+	return &dpuprovisioningv1alpha1.DPUCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "dpucluster-1", Namespace: "dpf-operator-system"},
+	}
+}
+
 func newTestScheme() *runtime.Scheme {
 	scheme := runtime.NewScheme()
 	_ = provisioningv1alpha1.AddToScheme(scheme)
@@ -1127,6 +1129,39 @@ var _ = Describe("GenerateIgnition", func() {
 		Expect(recorder.Events).To(HaveLen(1))
 		event := <-recorder.Events
 		Expect(event).To(ContainSubstring("IgnitionGenerationFailed"))
+	})
+
+	It("should set NoDPUDeployments and delete owned ConfigMaps when nothing targets the DPUCluster", func() {
+		dpfConfig := &operatorv1alpha1.DPFOperatorConfig{ObjectMeta: metav1.ObjectMeta{Name: "cfg", Namespace: "dpf-operator-system"}}
+		stale := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			Name: "bfcfg.dpucluster-1.flavor.bfb", Namespace: "dpf-operator-system", Labels: OwnershipLabels(cr)}}
+		otherCluster := &dpuservicev1alpha1.DPUDeployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "dpf-operator-system"},
+			Spec: dpuservicev1alpha1.DPUDeploymentSpec{DPUs: dpuservicev1alpha1.DPUs{
+				Flavor:  ptr.To("flavor"),
+				DPUSets: []dpuservicev1alpha1.DPUSet{{NameSuffix: "a", DPUClusterSelector: map[string]string{"env": "dev"}}},
+			}},
+		}
+		cr.Status.Ignitions = []provisioningv1alpha1.IgnitionStatus{{ConfigMapName: stale.Name, Ready: true}}
+		fakeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(cr, newTestDPUCluster(), dpfConfig, stale, otherCluster).
+			WithStatusSubresource(cr).
+			Build()
+		ig := NewIgnitionGenerator(fakeClient, scheme, recorder)
+
+		result, err := ig.GenerateIgnition(ctx, cr)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(BeZero())
+
+		cond := meta.FindStatusCondition(cr.Status.Conditions, provisioningv1alpha1.IgnitionConfigured)
+		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		Expect(cond.Reason).To(Equal(provisioningv1alpha1.ReasonNoDPUDeployments))
+		Expect(cr.Status.Ignitions).To(BeEmpty())
+
+		owned, err := ListOwnedConfigMaps(ctx, fakeClient, cr, "dpf-operator-system")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(owned).To(BeEmpty())
 	})
 
 	It("should use status.blueFieldOCPLayerImage as fallback when spec.machineOSURL is empty", func() {

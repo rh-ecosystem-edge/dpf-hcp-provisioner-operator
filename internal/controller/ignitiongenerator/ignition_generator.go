@@ -95,6 +95,9 @@ const (
 
 var errIgnitionSyncPending = errors.New("HyperShift ignition credential sync is pending")
 
+// errNoDPUDeployments means no DPUDeployment targets the CR's DPUCluster.
+var errNoDPUDeployments = errors.New("no DPUDeployment targets the DPUCluster")
+
 // hashPullSecret matches HyperShift's support/util.HashSimple for []byte inputs.
 // HashSimple formats its input with %v before hashing, so preserve that exact
 // representation when comparing against the pull-secret hash in token secrets.
@@ -151,6 +154,22 @@ func (ig *IgnitionGenerator) GenerateIgnition(ctx context.Context, cr *provision
 			return ctrl.Result{RequeueAfter: ignitionSyncRequeueAfter}, nil
 		}
 
+		if errors.Is(err, errNoDPUDeployments) {
+			log.Info("No DPUDeployment targets the DPUCluster, no ignition ConfigMaps written")
+			meta.SetStatusCondition(&cr.Status.Conditions, metav1.Condition{
+				Type:               provisioningv1alpha1.IgnitionConfigured,
+				Status:             metav1.ConditionFalse,
+				Reason:             provisioningv1alpha1.ReasonNoDPUDeployments,
+				Message:            fmt.Sprintf("No DPUDeployment targets DPUCluster %s/%s", cr.Spec.DPUClusterRef.Namespace, cr.Spec.DPUClusterRef.Name),
+				ObservedGeneration: cr.Generation,
+			})
+			if updateErr := ig.Client.Status().Update(ctx, cr); updateErr != nil {
+				return ctrl.Result{}, fmt.Errorf("failed to update status with no DPUDeployments: %w", updateErr)
+			}
+			// The DPUDeployment watch requeues when one shows up.
+			return ctrl.Result{}, nil
+		}
+
 		log.Error(err, "Ignition generation failed")
 
 		// Set error condition and persist immediately — this is an early-return error path
@@ -171,10 +190,7 @@ func (ig *IgnitionGenerator) GenerateIgnition(ctx context.Context, cr *provision
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 
-	message := "No DPUDeployment, no ignition ConfigMaps written"
-	if names := configMapNames(cr.Status.Ignitions); len(names) > 0 {
-		message = fmt.Sprintf("Ignition ConfigMaps written: %s", strings.Join(names, ", "))
-	}
+	message := fmt.Sprintf("Ignition ConfigMaps written: %s", strings.Join(configMapNames(cr.Status.Ignitions), ", "))
 
 	meta.SetStatusCondition(&cr.Status.Conditions, metav1.Condition{
 		Type:               provisioningv1alpha1.IgnitionConfigured,
@@ -199,6 +215,18 @@ func (ig *IgnitionGenerator) GenerateIgnition(ctx context.Context, cr *provision
 // generateIgnition executes the complete ignition generation workflow
 func (ig *IgnitionGenerator) generateIgnition(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner) error {
 	log := logf.FromContext(ctx)
+
+	deployments, err := operatorcommon.DiscoverDPUDeployments(ctx, ig.Client, cr)
+	if err != nil {
+		return err
+	}
+	if len(deployments) == 0 {
+		cr.Status.Ignitions = nil
+		if _, err := DeleteOwnedConfigMaps(ctx, ig.Client, cr); err != nil {
+			return err
+		}
+		return errNoDPUDeployments
+	}
 
 	// Download HCP ignition
 	log.V(1).Info("Downloading HCP ignition")
@@ -299,11 +327,6 @@ func (ig *IgnitionGenerator) generateIgnition(ctx context.Context, cr *provision
 	// in RFC 2397 data URIs, so the ignition validator would reject them. The target
 	// ignition (validated above) is the structurally important config — it's what actually
 	// boots the DPU. The live ignition is just a delivery wrapper with templates.
-
-	deployments, err := ig.dpuDeployments(ctx, cr)
-	if err != nil {
-		return err
-	}
 
 	log.V(1).Info("Writing ignition ConfigMaps", "dpuDeployments", len(deployments))
 	entries, err := ig.writeConfigMaps(ctx, cr, deployments, liveIgnition, machineOSURL, dpfOperatorConfig.Namespace)
@@ -628,19 +651,6 @@ func (ig *IgnitionGenerator) downloadHCPIgnition(ctx context.Context, cr *provis
 	}
 
 	return nil, fmt.Errorf("all %d token candidate(s) rejected by ignition server at %s", len(tokens), ignitionURL)
-}
-
-// dpuDeployments returns the DPUDeployments to write ConfigMaps for.
-func (ig *IgnitionGenerator) dpuDeployments(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner) ([]dpuservicev1alpha1.DPUDeployment, error) {
-	if cr.Spec.DPUDeploymentRef == nil {
-		return nil, nil
-	}
-	dpuDeployment := &dpuservicev1alpha1.DPUDeployment{}
-	key := types.NamespacedName{Name: cr.Spec.DPUDeploymentRef.Name, Namespace: cr.Spec.DPUDeploymentRef.Namespace}
-	if err := ig.Client.Get(ctx, key, dpuDeployment); err != nil {
-		return nil, fmt.Errorf("failed to get DPUDeployment: %w", err)
-	}
-	return []dpuservicev1alpha1.DPUDeployment{*dpuDeployment}, nil
 }
 
 // buildTargetIgnition builds the target ignition with HCP ignition + DPF modifications

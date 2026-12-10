@@ -635,8 +635,9 @@ func (r *DPFHCPProvisionerReconciler) ignitionConfigMapToRequests(ctx context.Co
 	return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: name, Namespace: namespace}}}
 }
 
-// dpuDeploymentToRequests maps DPUDeployment events to reconcile requests for DPFHCPProvisioner CRs
-// that reference the affected DPUDeployment via spec.dpuDeploymentRef.
+// dpuDeploymentToRequests maps DPUDeployment events to the DPFHCPProvisioner CRs
+// whose DPUCluster the DPUDeployment targets, or that have a ConfigMap for it
+// (so retargeting and deletion clean up).
 func (r *DPFHCPProvisionerReconciler) dpuDeploymentToRequests(ctx context.Context, obj client.Object) []reconcile.Request {
 	log := logf.FromContext(ctx)
 
@@ -653,15 +654,20 @@ func (r *DPFHCPProvisionerReconciler) dpuDeploymentToRequests(ctx context.Contex
 	}
 
 	var requests []reconcile.Request
-	for _, provisioner := range provisionerList.Items {
-		if provisioner.Spec.DPUDeploymentRef != nil &&
-			provisioner.Spec.DPUDeploymentRef.Name == dpuDeployment.Name &&
-			provisioner.Spec.DPUDeploymentRef.Namespace == dpuDeployment.Namespace {
+	for i := range provisionerList.Items {
+		provisioner := &provisionerList.Items[i]
+		match := hasIgnitionFor(provisioner, dpuDeployment.Name, dpuDeployment.Namespace)
+		if !match {
+			targets, err := common.DPUDeploymentTargetsProvisioner(ctx, r.Client, dpuDeployment, provisioner)
+			if err != nil {
+				log.V(1).Info("Cannot check DPUDeployment targeting", "provisioner", provisioner.Name, "error", err)
+				continue
+			}
+			match = targets
+		}
+		if match {
 			requests = append(requests, reconcile.Request{
-				NamespacedName: types.NamespacedName{
-					Name:      provisioner.Name,
-					Namespace: provisioner.Namespace,
-				},
+				NamespacedName: types.NamespacedName{Name: provisioner.Name, Namespace: provisioner.Namespace},
 			})
 		}
 	}
@@ -676,108 +682,76 @@ func (r *DPFHCPProvisionerReconciler) dpuDeploymentToRequests(ctx context.Contex
 	return requests
 }
 
-// handleDependencyChanges ensures the DPUDeployment exists and detects its changes or
-// deletion. A missing dependency invalidates ignition and stops reconciliation until the
-// DPUDeployment watch requeues. Returns (true, result, err) if reconciliation should stop early.
+// hasIgnitionFor reports whether the CR's status has an entry for a DPUDeployment.
+func hasIgnitionFor(cr *provisioningv1alpha1.DPFHCPProvisioner, name, namespace string) bool {
+	for _, e := range cr.Status.Ignitions {
+		if e.DPUDeploymentRef.Name == name && e.DPUDeploymentRef.Namespace == namespace {
+			return true
+		}
+	}
+	return false
+}
+
+// handleDependencyChanges regenerates ignition when the DPUDeployments targeting
+// the DPUCluster, or their BFB or flavor, changed since the last generation.
+// New ConfigMaps are written first, then unused ones are deleted.
+// Returns (true, result, err) if reconciliation should stop early.
 func (r *DPFHCPProvisionerReconciler) handleDependencyChanges(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner) (bool, ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
-	if cr.Spec.DPUDeploymentRef == nil {
-		return false, ctrl.Result{}, nil
-	}
-
 	ignConfigured := meta.FindStatusCondition(cr.Status.Conditions, provisioningv1alpha1.IgnitionConfigured)
-	ignitionWasConfigured := ignConfigured != nil && ignConfigured.Status == metav1.ConditionTrue
-	if !ignitionWasConfigured && !r.ignitionPrerequisitesMet(cr) {
-		return false, ctrl.Result{}, nil
-	}
-
-	dpuDeployment := &dpuservicev1alpha1.DPUDeployment{}
-	key := types.NamespacedName{
-		Name:      cr.Spec.DPUDeploymentRef.Name,
-		Namespace: cr.Spec.DPUDeploymentRef.Namespace,
-	}
-	if err := r.Get(ctx, key, dpuDeployment); err != nil {
-		if apierrors.IsNotFound(err) {
-			log.Info("DPUDeployment not found, invalidating ignition")
-			return r.invalidateIgnitionForDependencyDeletion(ctx, cr,
-				fmt.Sprintf("DPUDeployment %s not found, removing ignition ConfigMap", key.String()))
-		}
-		log.V(1).Info("Cannot fetch DPUDeployment for change detection, skipping", "error", err)
-		return false, ctrl.Result{}, nil
-	}
-
-	if ptr.Deref(dpuDeployment.Spec.DPUs.Flavor, "") == "" {
-		return r.invalidateIgnitionForDependencyDeletion(ctx, cr,
-			fmt.Sprintf("DPUDeployment %s has no flavor configured, removing ignition ConfigMap", key.String()))
-	}
-
 	if ignConfigured == nil || ignConfigured.Status != metav1.ConditionTrue {
 		return false, ctrl.Result{}, nil
 	}
 
-	// A BFB or flavor change means a new pair and a new ConfigMap name.
-	// Regenerate: the new ConfigMap is written first, then the old one is deleted.
-	wantName := ignitiongenerator.ConfigMapName(cr.Spec.DPUClusterRef.Name,
-		ptr.Deref(dpuDeployment.Spec.DPUs.Flavor, ""), ptr.Deref(dpuDeployment.Spec.DPUs.BFB, ""))
-	for _, e := range cr.Status.Ignitions {
-		if e.DPUDeploymentRef.Name == key.Name && e.DPUDeploymentRef.Namespace == key.Namespace && e.ConfigMapName == wantName {
-			return false, ctrl.Result{}, nil
-		}
+	deployments, err := common.DiscoverDPUDeployments(ctx, r.Client, cr)
+	if err != nil {
+		log.V(1).Info("Cannot discover DPUDeployments for change detection, skipping", "error", err)
+		return false, ctrl.Result{}, nil
 	}
 
-	log.Info("DPUDeployment BFB or flavor changed, regenerating ignition", "configMap", wantName)
-	meta.SetStatusCondition(&cr.Status.Conditions, metav1.Condition{
-		Type:               provisioningv1alpha1.IgnitionConfigured,
-		Status:             metav1.ConditionFalse,
-		Reason:             provisioningv1alpha1.ReasonDPUDeploymentChanged,
-		Message:            "DPUDeployment BFB or flavor changed, regenerating ignition configuration",
-		ObservedGeneration: cr.Generation,
-	})
-	r.Recorder.Event(cr, corev1.EventTypeNormal, "DPUDeploymentChanged",
-		"DPUDeployment BFB or flavor changed, triggering ignition regeneration")
-	r.computeReadyCondition(ctx, cr)
-	r.updatePhaseFromConditions(ctx, cr)
-	if err := r.Status().Update(ctx, cr); err != nil {
-		log.Error(err, "Failed to update status after DPUDeployment change")
-		return true, ctrl.Result{}, err
-	}
-	return true, ctrl.Result{RequeueAfter: 1 * time.Second}, nil
-}
-
-// invalidateIgnitionForDependencyDeletion deletes the ignition ConfigMap and sets
-// IgnitionConfigured=False when the DPUDeployment is missing or has no flavor.
-// Returns changed=true with no requeue so generateIgnition does not run; watches requeue
-// the provisioner when the dependency is recreated.
-func (r *DPFHCPProvisionerReconciler) invalidateIgnitionForDependencyDeletion(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner, message string) (bool, ctrl.Result, error) {
-	log := logf.FromContext(ctx)
-
-	if _, err := r.deleteIgnitionConfigMaps(ctx, cr); err != nil {
-		return true, ctrl.Result{}, err
-	}
-	ignitionsCleared := len(cr.Status.Ignitions) > 0
-	cr.Status.Ignitions = nil
-
-	condChanged := meta.SetStatusCondition(&cr.Status.Conditions, metav1.Condition{
-		Type:               provisioningv1alpha1.IgnitionConfigured,
-		Status:             metav1.ConditionFalse,
-		Reason:             provisioningv1alpha1.ReasonDependencyDeleted,
-		Message:            message,
-		ObservedGeneration: cr.Generation,
-	})
-	if condChanged {
-		r.Recorder.Event(cr, corev1.EventTypeWarning, "DependencyDeleted", message)
-	}
-	r.computeReadyCondition(ctx, cr)
-	oldPhase := cr.Status.Phase
-	r.updatePhaseFromConditions(ctx, cr)
-	if condChanged || ignitionsCleared || cr.Status.Phase != oldPhase {
+	if !ignitionsMatch(cr, deployments) {
+		log.Info("DPUDeployments changed, regenerating ignition")
+		meta.SetStatusCondition(&cr.Status.Conditions, metav1.Condition{
+			Type:               provisioningv1alpha1.IgnitionConfigured,
+			Status:             metav1.ConditionFalse,
+			Reason:             provisioningv1alpha1.ReasonDPUDeploymentChanged,
+			Message:            "DPUDeployments targeting the DPUCluster changed, regenerating ignition configuration",
+			ObservedGeneration: cr.Generation,
+		})
+		r.Recorder.Event(cr, corev1.EventTypeNormal, "DPUDeploymentChanged",
+			"DPUDeployments targeting the DPUCluster changed, triggering ignition regeneration")
+		r.computeReadyCondition(ctx, cr)
+		r.updatePhaseFromConditions(ctx, cr)
 		if err := r.Status().Update(ctx, cr); err != nil {
-			log.Error(err, "Failed to update status after dependency deletion")
+			log.Error(err, "Failed to update status after DPUDeployment change")
 			return true, ctrl.Result{}, err
 		}
+		return true, ctrl.Result{RequeueAfter: 1 * time.Second}, nil
 	}
-	return true, ctrl.Result{}, nil
+
+	return false, ctrl.Result{}, nil
+}
+
+// ignitionsMatch reports whether status.ignitions has exactly the discovered
+// DPUDeployments, each with the ConfigMap name of its current BFB and flavor.
+func ignitionsMatch(cr *provisioningv1alpha1.DPFHCPProvisioner, deployments []dpuservicev1alpha1.DPUDeployment) bool {
+	if len(cr.Status.Ignitions) != len(deployments) {
+		return false
+	}
+	have := map[types.NamespacedName]string{}
+	for _, e := range cr.Status.Ignitions {
+		have[types.NamespacedName{Name: e.DPUDeploymentRef.Name, Namespace: e.DPUDeploymentRef.Namespace}] = e.ConfigMapName
+	}
+	for i := range deployments {
+		d := &deployments[i]
+		want := ignitiongenerator.ConfigMapName(cr.Spec.DPUClusterRef.Name,
+			ptr.Deref(d.Spec.DPUs.Flavor, ""), ptr.Deref(d.Spec.DPUs.BFB, ""))
+		if name, ok := have[types.NamespacedName{Name: d.Name, Namespace: d.Namespace}]; !ok || name != want {
+			return false
+		}
+	}
+	return true
 }
 
 // deleteIgnitionConfigMaps deletes every ignition ConfigMap this CR made.
@@ -1045,22 +1019,6 @@ func (r *DPFHCPProvisionerReconciler) generateIgnition(ctx context.Context, cr *
 	}
 
 	return result, err
-}
-
-// ignitionPrerequisitesMet reports whether HostedCluster and kubeconfig injection are ready
-// for ignition generation.
-func (r *DPFHCPProvisionerReconciler) ignitionPrerequisitesMet(cr *provisioningv1alpha1.DPFHCPProvisioner) bool {
-	if cr.Status.HostedClusterRef == nil {
-		return false
-	}
-
-	hcAvailable := meta.FindStatusCondition(cr.Status.Conditions, provisioningv1alpha1.HostedClusterAvailable)
-	if hcAvailable == nil || hcAvailable.Status != metav1.ConditionTrue {
-		return false
-	}
-
-	kubeconfigInjected := meta.FindStatusCondition(cr.Status.Conditions, provisioningv1alpha1.KubeConfigInjected)
-	return kubeconfigInjected != nil && kubeconfigInjected.Status == metav1.ConditionTrue
 }
 
 // computeReadyCondition determines if the DPFHCPProvisioner is fully operational and sets the Ready condition.

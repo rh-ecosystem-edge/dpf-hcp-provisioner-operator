@@ -60,7 +60,7 @@ type DPUClusterReference struct {
 	Namespace string `json:"namespace"`
 }
 
-// DPUDeploymentReference defines a cross-namespace reference to a DPUDeployment CR
+// DPUDeploymentReference identifies a DPUDeployment CR
 type DPUDeploymentReference struct {
 	// Name is the name of the DPUDeployment CR
 	// +kubebuilder:validation:Required
@@ -164,12 +164,6 @@ type DPFHCPProvisionerSpec struct {
 	// +immutable
 	// +optional
 	FlannelEnabled *bool `json:"flannelEnabled,omitempty"`
-
-	// DPUDeploymentRef is a cross-namespace reference to a DPUDeployment CR for ignition generation
-	// This field is used for ignition generation to retrieve DPU flavor information
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="dpuDeploymentRef is immutable"
-	// +required
-	DPUDeploymentRef *DPUDeploymentReference `json:"dpuDeploymentRef,omitempty"`
 
 	// MachineOSURL is the URL for the DPU machine OS image to be used in the ignition configuration
 	// This URL replaces the default OS image URL in the HyperShift-generated ignition
@@ -340,13 +334,13 @@ const (
 	// This triggers a Failed phase transition because ignition cannot be generated without it.
 	ReasonMachineOSURLMissing string = "MachineOSURLMissing"
 
-	// ReasonDPUDeploymentChanged indicates the DPUDeployment's BFB or flavor changed since last ignition generation.
+	// ReasonDPUDeploymentChanged indicates the DPUDeployments targeting the DPUCluster, or their BFB or flavor, changed since last ignition generation.
 	// This invalidates the current ignition ConfigMap and triggers regeneration.
 	ReasonDPUDeploymentChanged string = "DPUDeploymentChanged"
 
-	// ReasonDependencyDeleted indicates a required dependency (DPUDeployment or DPUFlavor) is missing.
-	// The ignition ConfigMap is removed and will be regenerated once the dependency is recreated.
-	ReasonDependencyDeleted string = "DependencyDeleted"
+	// ReasonNoDPUDeployments indicates no DPUDeployment targets the DPUCluster,
+	// so no ignition ConfigMap is written.
+	ReasonNoDPUDeployments string = "NoDPUDeployments"
 
 	// ReasonReleaseImageUpdated indicates ignition was invalidated because the OCP release image changed.
 	ReasonReleaseImageUpdated string = "ReleaseImageUpdated"

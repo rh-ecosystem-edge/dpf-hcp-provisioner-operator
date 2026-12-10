@@ -38,6 +38,7 @@ import (
 
 	dpuservicev1alpha1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	operatorv1alpha1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
+	dpuprovisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	provisioningv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/common"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/dpuservicetemplate"
@@ -128,6 +129,7 @@ func newTestScheme() *runtime.Scheme {
 	scheme := runtime.NewScheme()
 	Expect(provisioningv1alpha1.AddToScheme(scheme)).To(Succeed())
 	Expect(dpuservicev1alpha1.AddToScheme(scheme)).To(Succeed())
+	Expect(dpuprovisioningv1alpha1.AddToScheme(scheme)).To(Succeed())
 	Expect(operatorv1alpha1.AddToScheme(scheme)).To(Succeed())
 	Expect(configv1.Install(scheme)).To(Succeed())
 	Expect(appsv1.AddToScheme(scheme)).To(Succeed())
@@ -161,7 +163,7 @@ func newOperatorConfigCR() *provisioningv1alpha1.DPFHCPProvisionerConfig {
 	}
 }
 
-func newTestProvisioner(name, dpuClusterNS, dpuDeploymentName, dpuDeploymentNS string) *provisioningv1alpha1.DPFHCPProvisioner {
+func newTestProvisioner(name, dpuClusterNS string) *provisioningv1alpha1.DPFHCPProvisioner {
 	return &provisioningv1alpha1.DPFHCPProvisioner{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -172,11 +174,14 @@ func newTestProvisioner(name, dpuClusterNS, dpuDeploymentName, dpuDeploymentNS s
 				Name:      "cluster",
 				Namespace: dpuClusterNS,
 			},
-			DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
-				Name:      dpuDeploymentName,
-				Namespace: dpuDeploymentNS,
-			},
 		},
+	}
+}
+
+// newTestDPUCluster returns the DPUCluster test provisioners point at.
+func newTestDPUCluster(namespace string) *dpuprovisioningv1alpha1.DPUCluster {
+	return &dpuprovisioningv1alpha1.DPUCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: namespace, Labels: map[string]string{"env": "prod"}},
 	}
 }
 
@@ -884,10 +889,11 @@ var _ = Describe("DPUServiceTemplate Reconciler", func() {
 		}
 	}
 
-	It("should delete DPUServiceTemplates when the referenced DPUDeployment is being deleted", func() {
+	It("should delete DPUServiceTemplates when the targeting DPUDeployment is being deleted", func() {
 		setupReconciler(
 			newOperatorConfigCR(),
-			newTestProvisioner("test-provisioner", targetNamespace, deploymentName, targetNamespace),
+			newTestDPUCluster(targetNamespace),
+			newTestProvisioner("test-provisioner", targetNamespace),
 			newDeletingDPUDeployment(deploymentName, targetNamespace),
 			newManagedTemplate("ovn", targetNamespace),
 		)
@@ -905,11 +911,12 @@ var _ = Describe("DPUServiceTemplate Reconciler", func() {
 		Expect(apierrors.IsNotFound(err)).To(BeTrue())
 	})
 
-	It("should create DPUServiceTemplates when the referenced DPUDeployment is active", func() {
+	It("should create DPUServiceTemplates when the a DPUDeployment targets the DPUCluster", func() {
 		prereqs := allPrereqs(x86OVNImage)
 		objects := append(prereqs,
 			newOperatorConfigCR(),
-			newTestProvisioner("test-provisioner", targetNamespace, deploymentName, targetNamespace),
+			newTestDPUCluster(targetNamespace),
+			newTestProvisioner("test-provisioner", targetNamespace),
 			newTestDPUDeployment(deploymentName, targetNamespace),
 		)
 		fakeClient = fake.NewClientBuilder().
@@ -938,10 +945,11 @@ var _ = Describe("DPUServiceTemplate Reconciler", func() {
 		Expect(err).NotTo(HaveOccurred())
 	})
 
-	It("should delete DPUServiceTemplates when the referenced DPUDeployment is not found", func() {
+	It("should delete DPUServiceTemplates when the no DPUDeployment exists", func() {
 		setupReconciler(
 			newOperatorConfigCR(),
-			newTestProvisioner("test-provisioner", targetNamespace, deploymentName, targetNamespace),
+			newTestDPUCluster(targetNamespace),
+			newTestProvisioner("test-provisioner", targetNamespace),
 			newManagedTemplate("ovn", targetNamespace),
 		)
 
@@ -961,6 +969,7 @@ var _ = Describe("DPUServiceTemplate Reconciler", func() {
 	It("should delete DPUServiceTemplates when no provisioner remains", func() {
 		setupReconciler(
 			newOperatorConfigCR(),
+			newTestDPUCluster(targetNamespace),
 			newManagedTemplate("ovn", targetNamespace),
 		)
 
@@ -981,9 +990,10 @@ var _ = Describe("DPUServiceTemplate Reconciler", func() {
 		prereqs := allPrereqs(x86OVNImage)
 		objects := append(prereqs,
 			newOperatorConfigCR(),
-			newTestProvisioner("deleting-provisioner", targetNamespace, "deleting-dd", targetNamespace),
+			newTestDPUCluster(targetNamespace),
+			newTestProvisioner("deleting-provisioner", targetNamespace),
 			newDeletingDPUDeployment("deleting-dd", targetNamespace),
-			newTestProvisioner("active-provisioner", targetNamespace, "active-dd", targetNamespace),
+			newTestProvisioner("active-provisioner", targetNamespace),
 			newTestDPUDeployment("active-dd", targetNamespace),
 		)
 		fakeClient = fake.NewClientBuilder().
@@ -1010,5 +1020,25 @@ var _ = Describe("DPUServiceTemplate Reconciler", func() {
 			Namespace: targetNamespace,
 		}, ovnTemplate)
 		Expect(err).NotTo(HaveOccurred())
+	})
+
+	It("should delete DPUServiceTemplates when no DPUDeployment targets the DPUCluster", func() {
+		dd := newTestDPUDeployment(deploymentName, targetNamespace)
+		dd.Spec.DPUs.DPUSets = []dpuservicev1alpha1.DPUSet{{NameSuffix: "a", DPUClusterSelector: map[string]string{"env": "dev"}}}
+		setupReconciler(
+			newOperatorConfigCR(),
+			newTestDPUCluster(targetNamespace),
+			newTestProvisioner("test-provisioner", targetNamespace),
+			dd,
+			newManagedTemplate("ovn", targetNamespace),
+		)
+
+		_, err := reconciler.Reconcile(ctx, ctrl.Request{
+			NamespacedName: types.NamespacedName{Name: targetNamespace},
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		err = fakeClient.Get(ctx, types.NamespacedName{Name: "ovn", Namespace: targetNamespace}, &dpuservicev1alpha1.DPUServiceTemplate{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
 	})
 })
