@@ -340,7 +340,7 @@ const (
 	// This triggers a Failed phase transition because ignition cannot be generated without it.
 	ReasonMachineOSURLMissing string = "MachineOSURLMissing"
 
-	// ReasonDPUDeploymentChanged indicates the DPUDeployment's Flavor changed since last ignition generation.
+	// ReasonDPUDeploymentChanged indicates the DPUDeployment's BFB or flavor changed since last ignition generation.
 	// This invalidates the current ignition ConfigMap and triggers regeneration.
 	ReasonDPUDeploymentChanged string = "DPUDeploymentChanged"
 
@@ -376,6 +376,31 @@ type DPFHCPProvisionerStatus struct {
 	// BlueFieldOCPLayerImage is the BlueField OCP layer image URL found via registry lookup
 	// +optional
 	BlueFieldOCPLayerImage string `json:"blueFieldOCPLayerImage,omitempty"`
+
+	// Ignitions lists the bf.cfg template ConfigMap of each DPUDeployment.
+	// +optional
+	// +listType=atomic
+	Ignitions []IgnitionStatus `json:"ignitions,omitempty"`
+}
+
+// IgnitionStatus is the bf.cfg template ConfigMap state for one DPUDeployment.
+type IgnitionStatus struct {
+	// DPUDeploymentRef is the DPUDeployment this entry is for.
+	// +required
+	DPUDeploymentRef DPUDeploymentReference `json:"dpuDeploymentRef"`
+
+	// ConfigMapName is the ConfigMap in the DPFOperatorConfig namespace.
+	// DPUDeployments with the same BFB and DPUFlavor share one.
+	// +optional
+	ConfigMapName string `json:"configMapName,omitempty"`
+
+	// Ready is true when the ConfigMap is written.
+	// +required
+	Ready bool `json:"ready"`
+
+	// Message explains why the entry isn't ready.
+	// +optional
+	Message string `json:"message,omitempty"`
 }
 
 // +kubebuilder:object:root=true

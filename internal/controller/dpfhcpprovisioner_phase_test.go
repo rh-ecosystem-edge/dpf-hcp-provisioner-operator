@@ -1100,8 +1100,11 @@ var _ = Describe("handleUpgrade", func() {
 	newIgnitionCM := func() *corev1.ConfigMap {
 		return &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      ignitiongenerator.ConfigMapName(dpuClusterName),
+				Name:      ignitiongenerator.ConfigMapName(dpuClusterName, "flavor", "bfb"),
 				Namespace: dpfOperatorNamespace,
+				Labels: ignitiongenerator.OwnershipLabels(&provisioningv1alpha1.DPFHCPProvisioner{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-provisioner", Namespace: testNamespace},
+				}),
 			},
 			Data: map[string]string{"BF_CFG_TEMPLATE": "some-ignition-data"},
 		}
@@ -1226,7 +1229,7 @@ var _ = Describe("handleUpgrade", func() {
 		// Ignition ConfigMap should be deleted
 		deletedCM := &corev1.ConfigMap{}
 		err = r.Get(ctx, types.NamespacedName{
-			Name:      ignitiongenerator.ConfigMapName(dpuClusterName),
+			Name:      ignitiongenerator.ConfigMapName(dpuClusterName, "flavor", "bfb"),
 			Namespace: dpfOperatorNamespace,
 		}, deletedCM)
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(),

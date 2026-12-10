@@ -316,17 +316,17 @@ var _ = Describe("DPFHCPProvisioner E2E", Ordered, Label("ocp-required"), func()
 			}, 2*time.Minute, pollingInterval).Should(Succeed())
 		})
 
-		It("should update ConfigMap BFB annotation when DPUDeployment BFB changes", func() {
+		It("should move to a new ConfigMap when DPUDeployment BFB changes", func() {
 			ctx := context.Background()
 			newBFBName := "e2e-bfb-v2"
 
 			By("verifying CR is Ready")
 			Expect(getCRPhase(provisionerName)).To(Equal("Ready"))
 
-			By("recording the current ConfigMap BFB annotation")
+			By("recording the current ConfigMap name")
 			cm := getIgnitionConfigMap()
 			Expect(cm).NotTo(BeNil())
-			oldBFB := cm.Annotations["provisioning.dpu.nvidia.com/bfcfg-template-bfb-name"]
+			oldName := cm.Name
 
 			By("updating DPUDeployment BFB reference")
 			dpuDeployment := &dpuservicev1.DPUDeployment{}
@@ -339,21 +339,17 @@ var _ = Describe("DPFHCPProvisioner E2E", Ordered, Label("ocp-required"), func()
 			err = k8sClient.Update(ctx, dpuDeployment)
 			Expect(err).NotTo(HaveOccurred())
 
-			By("waiting for ConfigMap BFB annotation to be updated")
+			By("waiting for a ConfigMap for the new BFB to replace the old one")
 			Eventually(func(g Gomega) {
 				cm := getIgnitionConfigMap()
 				g.Expect(cm).NotTo(BeNil())
+				g.Expect(cm.Name).NotTo(Equal(oldName), "BFB is part of the ConfigMap name")
 				g.Expect(cm.Annotations["provisioning.dpu.nvidia.com/bfcfg-template-bfb-name"]).
-					To(Equal(newBFBName), "BFB annotation should be updated to new BFB")
-				g.Expect(cm.Annotations["provisioning.dpu.nvidia.com/bfcfg-template-bfb-name"]).
-					NotTo(Equal(oldBFB), "BFB annotation should differ from original")
-			}, 2*time.Minute, pollingInterval).Should(Succeed())
+					To(Equal(newBFBName), "BFB annotation should be the new BFB")
+			}, 5*time.Minute, pollingInterval).Should(Succeed())
 
-			By("verifying CR stays Ready (no ignition regeneration needed)")
-			Expect(getCRPhase(provisionerName)).To(Equal("Ready"))
-			Expect(getConditionStatus(ciNamespace, provisionerName, "IgnitionConfigured")).
-				To(Equal(string(metav1.ConditionTrue)),
-					"IgnitionConfigured should stay True - BFB change doesn't require regeneration")
+			By("waiting for CR to return to Ready state")
+			waitForCRPhase(provisionerName, "Ready", crReadyTimeout)
 		})
 
 		It("should not regenerate ignition while DPUDeployment is missing", func() {

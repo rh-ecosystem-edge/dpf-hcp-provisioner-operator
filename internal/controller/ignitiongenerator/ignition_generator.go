@@ -104,11 +104,6 @@ func hashPullSecret(data []byte) string {
 	return fmt.Sprintf("%08x", hash.Sum32())
 }
 
-// ConfigMapName returns the expected ignition ConfigMap name for a given DPUCluster.
-func ConfigMapName(dpuClusterName string) string {
-	return fmt.Sprintf("%s-%s.cfg", configMapNamePrefix, dpuClusterName)
-}
-
 // BfcfgTemplateOCPReleaseImageAnnotation is the annotation specifying the OCP release image used for this ignition.
 const BfcfgTemplateOCPReleaseImageAnnotation = operatorcommon.AnnotationPrefix + "bfcfg-template-ocp-release-image"
 
@@ -176,14 +171,16 @@ func (ig *IgnitionGenerator) GenerateIgnition(ctx context.Context, cr *provision
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 
-	// Success - extract version for status message
-	cmName := ConfigMapName(cr.Spec.DPUClusterRef.Name)
+	message := "No DPUDeployment, no ignition ConfigMaps written"
+	if names := configMapNames(cr.Status.Ignitions); len(names) > 0 {
+		message = fmt.Sprintf("Ignition ConfigMaps written: %s", strings.Join(names, ", "))
+	}
 
 	meta.SetStatusCondition(&cr.Status.Conditions, metav1.Condition{
 		Type:               provisioningv1alpha1.IgnitionConfigured,
 		Status:             metav1.ConditionTrue,
 		Reason:             provisioningv1alpha1.ReasonIgnitionGenerated,
-		Message:            fmt.Sprintf("Ignition ConfigMap %s created successfully", cmName),
+		Message:            message,
 		ObservedGeneration: cr.Generation,
 	})
 
@@ -193,8 +190,7 @@ func (ig *IgnitionGenerator) GenerateIgnition(ctx context.Context, cr *provision
 		return ctrl.Result{}, err
 	}
 
-	ig.Recorder.Event(cr, corev1.EventTypeNormal, "IgnitionConfigured",
-		fmt.Sprintf("Ignition ConfigMap %s configured successfully", cmName))
+	ig.Recorder.Event(cr, corev1.EventTypeNormal, "IgnitionConfigured", message)
 
 	log.Info("Ignition generation completed successfully")
 	return ctrl.Result{}, nil
@@ -304,13 +300,37 @@ func (ig *IgnitionGenerator) generateIgnition(ctx context.Context, cr *provision
 	// ignition (validated above) is the structurally important config — it's what actually
 	// boots the DPU. The live ignition is just a delivery wrapper with templates.
 
-	// Create/Update ConfigMap
-	log.V(1).Info("Creating/Updating ConfigMap")
-	if err := ig.createOrUpdateConfigMap(ctx, cr, liveIgnition, machineOSURL, dpfOperatorConfig.Namespace); err != nil {
-		return fmt.Errorf("failed to create/update ConfigMap: %w", err)
+	deployments, err := ig.dpuDeployments(ctx, cr)
+	if err != nil {
+		return err
 	}
 
-	return nil
+	log.V(1).Info("Writing ignition ConfigMaps", "dpuDeployments", len(deployments))
+	entries, err := ig.writeConfigMaps(ctx, cr, deployments, liveIgnition, machineOSURL, dpfOperatorConfig.Namespace)
+	cr.Status.Ignitions = entries
+	if err != nil {
+		return err
+	}
+	var notReady []error
+	for _, e := range entries {
+		if !e.Ready {
+			notReady = append(notReady, fmt.Errorf("DPUDeployment %s/%s: %s", e.DPUDeploymentRef.Namespace, e.DPUDeploymentRef.Name, e.Message))
+		}
+	}
+	return errors.Join(notReady...)
+}
+
+// configMapNames returns the unique ConfigMap names of ready entries.
+func configMapNames(entries []provisioningv1alpha1.IgnitionStatus) []string {
+	seen := map[string]bool{}
+	var names []string
+	for _, e := range entries {
+		if e.Ready && !seen[e.ConfigMapName] {
+			seen[e.ConfigMapName] = true
+			names = append(names, e.ConfigMapName)
+		}
+	}
+	return names
 }
 
 // controlPlaneNamespace returns the HyperShift control plane namespace for this CR.
@@ -610,17 +630,17 @@ func (ig *IgnitionGenerator) downloadHCPIgnition(ctx context.Context, cr *provis
 	return nil, fmt.Errorf("all %d token candidate(s) rejected by ignition server at %s", len(tokens), ignitionURL)
 }
 
-// getDPUDeployment fetches the DPUDeployment CR referenced by the provisioner
-func (ig *IgnitionGenerator) getDPUDeployment(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner) (*dpuservicev1alpha1.DPUDeployment, error) {
-	dpuDeployment := &dpuservicev1alpha1.DPUDeployment{}
-	deploymentKey := types.NamespacedName{
-		Name:      cr.Spec.DPUDeploymentRef.Name,
-		Namespace: cr.Spec.DPUDeploymentRef.Namespace,
+// dpuDeployments returns the DPUDeployments to write ConfigMaps for.
+func (ig *IgnitionGenerator) dpuDeployments(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner) ([]dpuservicev1alpha1.DPUDeployment, error) {
+	if cr.Spec.DPUDeploymentRef == nil {
+		return nil, nil
 	}
-	if err := ig.Client.Get(ctx, deploymentKey, dpuDeployment); err != nil {
+	dpuDeployment := &dpuservicev1alpha1.DPUDeployment{}
+	key := types.NamespacedName{Name: cr.Spec.DPUDeploymentRef.Name, Namespace: cr.Spec.DPUDeploymentRef.Namespace}
+	if err := ig.Client.Get(ctx, key, dpuDeployment); err != nil {
 		return nil, fmt.Errorf("failed to get DPUDeployment: %w", err)
 	}
-	return dpuDeployment, nil
+	return []dpuservicev1alpha1.DPUDeployment{*dpuDeployment}, nil
 }
 
 // buildTargetIgnition builds the target ignition with HCP ignition + DPF modifications
@@ -739,90 +759,141 @@ func (ig *IgnitionGenerator) buildLiveIgnition(targetIgnition *igntypes.Config, 
 	return liveIgnition, nil
 }
 
-// createOrUpdateConfigMap creates or updates the ignition ConfigMap. DPF only
-// looks for bf.cfg templates in the DPFOperatorConfig namespace.
-func (ig *IgnitionGenerator) createOrUpdateConfigMap(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner, liveIgnition *igntypes.Config, machineOSURL, cmNamespace string) error {
+// writeConfigMaps writes one ConfigMap per unique BFB + DPUFlavor pair, with the
+// same ignition data, and deletes owned ConfigMaps no pair uses anymore. It
+// returns one status entry per DPUDeployment. DPF only looks for bf.cfg
+// templates in the DPFOperatorConfig namespace.
+func (ig *IgnitionGenerator) writeConfigMaps(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner, deployments []dpuservicev1alpha1.DPUDeployment, liveIgnition *igntypes.Config, machineOSURL, cmNamespace string) ([]provisioningv1alpha1.IgnitionStatus, error) {
 	log := logf.FromContext(ctx)
 
-	// Marshal live ignition to JSON
 	ignitionJSON, err := ignition.MarshalJSON(liveIgnition)
 	if err != nil {
-		return fmt.Errorf("failed to marshal live ignition: %w", err)
+		return nil, fmt.Errorf("failed to marshal live ignition: %w", err)
 	}
 
-	cmName := ConfigMapName(cr.Spec.DPUClusterRef.Name)
-
-	// Build labels and annotations required by the DPF provisioning controller
-	labels := map[string]string{
-		BfcfgTemplateLabel: "true",
+	owned, err := ListOwnedConfigMaps(ctx, ig.Client, cr, cmNamespace)
+	if err != nil {
+		return nil, err
 	}
-	var bfbName, flavorName, deploymentNamespace string
-	if cr.Spec.DPUDeploymentRef != nil {
-		dpuDeployment, err := ig.getDPUDeployment(ctx, cr)
-		if err != nil {
-			return fmt.Errorf("failed to get DPUDeployment for BFB name: %w", err)
+
+	sort.Slice(deployments, func(i, j int) bool {
+		if deployments[i].Namespace != deployments[j].Namespace {
+			return deployments[i].Namespace < deployments[j].Namespace
 		}
-		bfbName = ptr.Deref(dpuDeployment.Spec.DPUs.BFB, "")
-		flavorName = ptr.Deref(dpuDeployment.Spec.DPUs.Flavor, "")
-		deploymentNamespace = cr.Spec.DPUDeploymentRef.Namespace
+		return deployments[i].Name < deployments[j].Name
+	})
+
+	entries := make([]provisioningv1alpha1.IgnitionStatus, 0, len(deployments))
+	pairs := map[string]bfcfgPair{}
+	for i := range deployments {
+		d := &deployments[i]
+		entry := provisioningv1alpha1.IgnitionStatus{
+			DPUDeploymentRef: provisioningv1alpha1.DPUDeploymentReference{Name: d.Name, Namespace: d.Namespace},
+		}
+		flavor := ptr.Deref(d.Spec.DPUs.Flavor, "")
+		if flavor == "" {
+			entry.Message = "DPUDeployment has no flavor"
+			entries = append(entries, entry)
+			continue
+		}
+		pair := bfcfgPair{BFB: ptr.Deref(d.Spec.DPUs.BFB, ""), Flavor: flavor, Namespace: d.Namespace}
+		entry.ConfigMapName = ConfigMapName(cr.Spec.DPUClusterRef.Name, pair.Flavor, pair.BFB)
+		if other, ok := pairs[entry.ConfigMapName]; ok && other != pair {
+			entry.Message = fmt.Sprintf("ConfigMap name %s is already used by BFB %s/%s and DPUFlavor %s/%s",
+				entry.ConfigMapName, other.Namespace, other.BFB, other.Namespace, other.Flavor)
+			entries = append(entries, entry)
+			continue
+		}
+		pairs[entry.ConfigMapName] = pair
+		entries = append(entries, entry)
 	}
-	// Always set all six; DPF reads a missing one as "".
-	annotations := map[string]string{
-		BfcfgTemplateClusterNameAnnotation:        cr.Spec.DPUClusterRef.Name,
-		BfcfgTemplateClusterNamespaceAnnotation:   cr.Spec.DPUClusterRef.Namespace,
-		BfcfgTemplateBFBNameAnnotation:            bfbName,
-		BfcfgTemplateBFBNamespaceAnnotation:       deploymentNamespace,
-		BfcfgTemplateDPUFlavorNameAnnotation:      flavorName,
-		BfcfgTemplateDPUFlavorNamespaceAnnotation: deploymentNamespace,
-		bfcfgTemplateMachineOSURLAnnotation:       machineOSURL,
-		BfcfgTemplateOCPReleaseImageAnnotation:    cr.Spec.OCPReleaseImage,
+
+	writeErrs := map[string]error{}
+	writeFailed := false
+	for name, pair := range pairs {
+		writeErrs[name] = ig.writeConfigMap(ctx, cr, name, cmNamespace, pair, string(ignitionJSON)+"\n", machineOSURL)
+		writeFailed = writeFailed || writeErrs[name] != nil
 	}
+	for i := range entries {
+		e := &entries[i]
+		if e.Message != "" {
+			continue
+		}
+		if err := writeErrs[e.ConfigMapName]; err != nil {
+			e.Message = err.Error()
+			continue
+		}
+		e.Ready = true
+	}
+
+	// Keep old ConfigMaps until every replacement is written.
+	if writeFailed {
+		return entries, nil
+	}
+	for i := range owned {
+		if _, ok := pairs[owned[i].Name]; ok {
+			continue
+		}
+		if err := ig.Client.Delete(ctx, &owned[i]); client.IgnoreNotFound(err) != nil {
+			return entries, fmt.Errorf("failed to delete unused ignition ConfigMap %s: %w", owned[i].Name, err)
+		}
+		log.Info("Deleted unused ignition ConfigMap", "name", owned[i].Name, "namespace", cmNamespace)
+	}
+
+	return entries, nil
+}
+
+// writeConfigMap creates or updates one ignition ConfigMap for a pair.
+func (ig *IgnitionGenerator) writeConfigMap(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner, name, namespace string, pair bfcfgPair, data, machineOSURL string) error {
+	log := logf.FromContext(ctx)
+
+	annotations := templateAnnotations(cr, pair)
+	annotations[bfcfgTemplateMachineOSURLAnnotation] = machineOSURL
+	annotations[BfcfgTemplateOCPReleaseImageAnnotation] = cr.Spec.OCPReleaseImage
 
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        cmName,
-			Namespace:   cmNamespace,
-			Labels:      labels,
+			Name:        name,
+			Namespace:   namespace,
+			Labels:      OwnershipLabels(cr),
 			Annotations: annotations,
 		},
-		Data: map[string]string{
-			configMapKeyName: string(ignitionJSON) + "\n",
-		},
+		Data: map[string]string{configMapKeyName: data},
 	}
 
-	// Set owner reference if same namespace (cross-namespace owner refs not supported)
-	if cr.Namespace == cmNamespace {
+	// Owner refs only work within one namespace
+	if cr.Namespace == namespace {
 		if err := controllerutil.SetControllerReference(cr, cm, ig.Scheme); err != nil {
 			log.V(1).Info("Cannot set owner reference", "error", err)
 		}
 	}
 
-	// Create or update
-	existingCM := &corev1.ConfigMap{}
-	cmKey := types.NamespacedName{Name: cmName, Namespace: cmNamespace}
-	err = ig.Client.Get(ctx, cmKey, existingCM)
-
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			// Create new ConfigMap
-			if err := ig.Client.Create(ctx, cm); err != nil {
-				return fmt.Errorf("failed to create ConfigMap: %w", err)
-			}
-			log.Info("Created ignition ConfigMap", "name", cmName, "namespace", cmNamespace)
-			return nil
+	existing := &corev1.ConfigMap{}
+	if err := ig.Client.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, existing); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return fmt.Errorf("failed to get ConfigMap %s: %w", name, err)
 		}
-		return fmt.Errorf("failed to get ConfigMap: %w", err)
+		if err := ig.Client.Create(ctx, cm); err != nil {
+			return fmt.Errorf("failed to create ConfigMap %s: %w", name, err)
+		}
+		log.Info("Created ignition ConfigMap", "name", name, "namespace", namespace)
+		return nil
 	}
 
-	// Update existing ConfigMap
-	existingCM.Labels = cm.Labels
-	existingCM.Annotations = cm.Annotations
-	existingCM.Data = cm.Data
-	if err := ig.Client.Update(ctx, existingCM); err != nil {
-		return fmt.Errorf("failed to update ConfigMap: %w", err)
+	if err := checkCollision(cr, existing, pair); err != nil {
+		return err
 	}
 
-	log.Info("Updated ignition ConfigMap", "name", cmName, "namespace", cmNamespace)
+	existing.Labels = cm.Labels
+	existing.Annotations = cm.Annotations
+	existing.Data = cm.Data
+	if len(cm.OwnerReferences) > 0 {
+		existing.OwnerReferences = cm.OwnerReferences
+	}
+	if err := ig.Client.Update(ctx, existing); err != nil {
+		return fmt.Errorf("failed to update ConfigMap %s: %w", name, err)
+	}
+	log.Info("Updated ignition ConfigMap", "name", name, "namespace", namespace)
 	return nil
 }
 

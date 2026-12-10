@@ -424,6 +424,45 @@ spec:
                     type: string
                 type: object
                 x-kubernetes-map-type: atomic
+              ignitions:
+                description: Ignitions lists the bf.cfg template ConfigMap of each
+                  DPUDeployment.
+                items:
+                  description: IgnitionStatus is the bf.cfg template ConfigMap state
+                    for one DPUDeployment.
+                  properties:
+                    configMapName:
+                      description: |-
+                        ConfigMapName is the ConfigMap in the DPFOperatorConfig namespace.
+                        DPUDeployments with the same BFB and DPUFlavor share one.
+                      type: string
+                    dpuDeploymentRef:
+                      description: DPUDeploymentRef is the DPUDeployment this entry
+                        is for.
+                      properties:
+                        name:
+                          description: Name is the name of the DPUDeployment CR
+                          type: string
+                        namespace:
+                          description: Namespace is the namespace of the DPUDeployment
+                            CR
+                          type: string
+                      required:
+                      - name
+                      - namespace
+                      type: object
+                    message:
+                      description: Message explains why the entry isn't ready.
+                      type: string
+                    ready:
+                      description: Ready is true when the ConfigMap is written.
+                      type: boolean
+                  required:
+                  - dpuDeploymentRef
+                  - ready
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
               kubeConfigSecretRef:
                 description: KubeConfigSecretRef is a reference to the created kubeconfig
                   Secret in the DPUCluster's namespace
