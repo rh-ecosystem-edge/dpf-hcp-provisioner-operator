@@ -3,7 +3,7 @@ FROM quay.io/hypershift/hypershift-operator:latest as hypershift-cli
 FROM quay.io/openshift/origin-cli:latest as oc-cli
 
 # Main test image
-FROM registry.access.redhat.com/ubi10/go-toolset:10.3-1796758112 AS tester
+FROM registry.access.redhat.com/ubi10/go-toolset:10.3-1796866567 AS tester
 
 USER root
 WORKDIR /workspace
