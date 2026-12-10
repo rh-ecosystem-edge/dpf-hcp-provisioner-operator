@@ -143,6 +143,14 @@ kubectl get dpfhcp <name> -n <namespace> -o jsonpath='{.status.conditions}' | jq
    kubectl logs -n dpf-hcp-provisioner-system deployment/dpf-hcp-provisioner-operator | grep -i csr
    ```
 
+### No DPUDeployments
+
+**Condition:** `IgnitionConfigured = False` with reason `NoDPUDeployments`
+
+**Symptoms:** CR stays in `GeneratingIgnition` and no ignition ConfigMap exists.
+
+**Resolution:** Make sure a DPUDeployment targets the DPUCluster: one of its `dpuSets` has a `dpuClusterSelector` that matches the DPUCluster labels, or no selector at all. The CR picks it up as soon as it shows up.
+
 ### Ignition Generation Failure
 
 **Condition:** `IgnitionConfigured = False` with reason `IgnitionGenerationFailed` or `MachineOSURLMissing`
@@ -150,14 +158,14 @@ kubectl get dpfhcp <name> -n <namespace> -o jsonpath='{.status.conditions}' | jq
 **Symptoms:** CR enters `Failed` phase. Note: transient invalidation reasons (e.g., `ReleaseImageUpdated`, `OperatorRestarted`, `ConfigMapDeleted`) do **not** cause the `Failed` phase — the CR stays in `GeneratingIgnition` and the controller retries automatically.
 
 **Resolution:**
-1. Verify the `dpuDeploymentRef` points to a valid DPUDeployment
-2. Check that the DPUDeployment has the required DPU flavor information
+1. Check `status.ignitions` for the DPUDeployment whose entry isn't ready and read its message (for example, a ConfigMap name that's taken by another pair or not owned by this CR)
+2. Check that the DPUDeployment has a `flavor` set
 3. If using a custom `machineOSURL`, verify the URL is accessible
 4. Check operator logs for ignition generation errors
 
 ## Deleting a DPFHCPProvisioner
 
-Deletion triggers finalizer cleanup that removes the HostedCluster, MetalLB resources, and injected kubeconfig in order. If the CR is stuck in `Deleting` phase:
+Deletion triggers finalizer cleanup that removes the ignition ConfigMaps, injected kubeconfig, HostedCluster and MetalLB resources in order. If the CR is stuck in `Deleting` phase:
 
 1. Check conditions for cleanup status:
    ```bash

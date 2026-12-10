@@ -161,10 +161,6 @@ var _ = Describe("generateIgnition integration", func() {
 					Name:      "dpucluster-1",
 					Namespace: "dpf-operator-system",
 				},
-				DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
-					Name:      "my-deployment",
-					Namespace: "dpf-operator-system",
-				},
 				OCPReleaseImage: "quay.io/openshift-release-dev/ocp-release:4.19.0-multi",
 				MachineOSURL:    "https://registry.example.com/rhcos-bf:4.17",
 			},
@@ -291,7 +287,7 @@ var _ = Describe("generateIgnition integration", func() {
 						LoadBalancerAddress: ptr.To("https://registry.example.com:30000"),
 					}
 					scheme := newTestScheme()
-					fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cr).WithObjects(
+					fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(newTestDPUCluster()).WithStatusSubresource(cr).WithObjects(
 						cr, objects[0].(*corev1.Secret), objects[1].(*corev1.Secret),
 						objects[2].(*hyperv1.HostedCluster), objects[3].(*dpuservicev1alpha1.DPUDeployment),
 						objects[4].(*dpuprovisioningv1alpha1.DPUFlavor), cfg,
@@ -302,7 +298,7 @@ var _ = Describe("generateIgnition integration", func() {
 					Expect(result.RequeueAfter).To(BeZero())
 					cm := &corev1.ConfigMap{}
 					Expect(fakeClient.Get(ctx, types.NamespacedName{
-						Name: ConfigMapName("dpucluster-1"), Namespace: "dpf-operator-system",
+						Name: ConfigMapName("dpucluster-1", "test-flavor", "test-bfb"), Namespace: "dpf-operator-system",
 					}, cm)).To(Succeed())
 					var liveIgn igntypes.Config
 					Expect(json.Unmarshal([]byte(cm.Data[configMapKeyName]), &liveIgn)).To(Succeed())
@@ -342,6 +338,7 @@ var _ = Describe("generateIgnition integration", func() {
 
 		fakeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
+			WithObjects(newTestDPUCluster()).
 			WithStatusSubresource(cr).
 			WithObjects(
 				cr,
@@ -369,7 +366,7 @@ var _ = Describe("generateIgnition integration", func() {
 		// Verify ConfigMap was created with correct name and labels
 		cm := &corev1.ConfigMap{}
 		cmKey := types.NamespacedName{
-			Name:      ConfigMapName("dpucluster-1"),
+			Name:      ConfigMapName("dpucluster-1", "test-flavor", "test-bfb"),
 			Namespace: "dpf-operator-system",
 		}
 		Expect(fakeClient.Get(ctx, cmKey, cm)).To(Succeed())
@@ -435,6 +432,7 @@ var _ = Describe("generateIgnition integration", func() {
 				scheme := newTestScheme()
 				fakeClient := fake.NewClientBuilder().
 					WithScheme(scheme).
+					WithObjects(newTestDPUCluster()).
 					WithStatusSubresource(cr).
 					WithObjects(
 						cr,
@@ -453,7 +451,7 @@ var _ = Describe("generateIgnition integration", func() {
 
 				cm := &corev1.ConfigMap{}
 				Expect(fakeClient.Get(ctx, types.NamespacedName{
-					Name: ConfigMapName("dpucluster-1"), Namespace: "dpf-operator-system",
+					Name: ConfigMapName("dpucluster-1", "test-flavor", "test-bfb"), Namespace: "dpf-operator-system",
 				}, cm)).To(Succeed())
 				liveIgn := &igntypes.Config{}
 				Expect(json.Unmarshal([]byte(cm.Data[configMapKeyName]), liveIgn)).To(Succeed())
@@ -553,6 +551,7 @@ var _ = Describe("generateIgnition integration", func() {
 
 		fakeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
+			WithObjects(newTestDPUCluster()).
 			WithStatusSubresource(cr).
 			WithObjects(
 				cr,
@@ -573,7 +572,7 @@ var _ = Describe("generateIgnition integration", func() {
 		// Verify ConfigMap was created
 		cm := &corev1.ConfigMap{}
 		cmKey := types.NamespacedName{
-			Name:      ConfigMapName("dpucluster-1"),
+			Name:      ConfigMapName("dpucluster-1", "test-flavor", "test-bfb"),
 			Namespace: "dpf-operator-system",
 		}
 		Expect(fakeClient.Get(ctx, cmKey, cm)).To(Succeed())
@@ -598,6 +597,7 @@ var _ = Describe("generateIgnition integration", func() {
 
 		fakeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
+			WithObjects(newTestDPUCluster()).
 			WithStatusSubresource(cr).
 			WithObjects(
 				cr,
@@ -630,6 +630,7 @@ var _ = Describe("generateIgnition integration", func() {
 
 		fakeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
+			WithObjects(newTestDPUCluster()).
 			WithStatusSubresource(cr).
 			WithObjects(
 				cr,
@@ -650,7 +651,7 @@ var _ = Describe("generateIgnition integration", func() {
 
 		cm1 := &corev1.ConfigMap{}
 		cmKey := types.NamespacedName{
-			Name:      ConfigMapName("dpucluster-1"),
+			Name:      ConfigMapName("dpucluster-1", "test-flavor", "test-bfb"),
 			Namespace: "dpf-operator-system",
 		}
 		Expect(fakeClient.Get(ctx, cmKey, cm1)).To(Succeed())
@@ -691,9 +692,17 @@ var _ = Describe("generateIgnition integration", func() {
 			},
 		}
 
+		deployment := &dpuservicev1alpha1.DPUDeployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "my-deployment", Namespace: "dpf-operator-system"},
+			Spec: dpuservicev1alpha1.DPUDeploymentSpec{
+				DPUs: dpuservicev1alpha1.DPUs{BFB: ptr.To("test-bfb"), Flavor: ptr.To("test-flavor")},
+			},
+		}
+
 		scheme := newTestScheme()
 		fakeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
+			WithObjects(newTestDPUCluster(), deployment).
 			WithStatusSubresource(cr).
 			WithObjects(cr).
 			Build()
@@ -721,6 +730,7 @@ var _ = Describe("generateIgnition integration", func() {
 
 		fakeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
+			WithObjects(newTestDPUCluster()).
 			WithStatusSubresource(cr).
 			WithObjects(
 				cr,
@@ -740,7 +750,7 @@ var _ = Describe("generateIgnition integration", func() {
 
 		cm := &corev1.ConfigMap{}
 		cmKey := types.NamespacedName{
-			Name:      ConfigMapName("dpucluster-1"),
+			Name:      ConfigMapName("dpucluster-1", "test-flavor", "test-bfb"),
 			Namespace: "dpf-operator-system",
 		}
 		Expect(fakeClient.Get(ctx, cmKey, cm)).To(Succeed())
@@ -792,6 +802,7 @@ var _ = Describe("generateIgnition integration", func() {
 
 		fakeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
+			WithObjects(newTestDPUCluster()).
 			WithStatusSubresource(cr).
 			WithObjects(
 				cr,
@@ -817,7 +828,7 @@ var _ = Describe("generateIgnition integration", func() {
 		// Verify no ConfigMap was created
 		cm := &corev1.ConfigMap{}
 		cmKey := types.NamespacedName{
-			Name:      ConfigMapName("dpucluster-1"),
+			Name:      ConfigMapName("dpucluster-1", "test-flavor", "test-bfb"),
 			Namespace: "dpf-operator-system",
 		}
 		err = fakeClient.Get(ctx, cmKey, cm)
@@ -834,6 +845,7 @@ var _ = Describe("generateIgnition integration", func() {
 
 		fakeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
+			WithObjects(newTestDPUCluster()).
 			WithStatusSubresource(cr).
 			WithObjects(
 				cr,
@@ -854,7 +866,7 @@ var _ = Describe("generateIgnition integration", func() {
 		// Get live ignition from ConfigMap
 		cm := &corev1.ConfigMap{}
 		cmKey := types.NamespacedName{
-			Name:      ConfigMapName("dpucluster-1"),
+			Name:      ConfigMapName("dpucluster-1", "test-flavor", "test-bfb"),
 			Namespace: "dpf-operator-system",
 		}
 		Expect(fakeClient.Get(ctx, cmKey, cm)).To(Succeed())

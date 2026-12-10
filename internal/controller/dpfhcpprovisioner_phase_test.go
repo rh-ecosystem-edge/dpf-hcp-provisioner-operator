@@ -193,10 +193,6 @@ var _ = Describe("DPFHCPProvisioner Phase Transitions", func() {
 						Name:      dpuClusterName,
 						Namespace: testNamespace,
 					},
-					DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
-						Name:      "test-dpu-deployment",
-						Namespace: testNamespace,
-					},
 					BaseDomain:                     "test-cluster.example.com",
 					OCPReleaseImage:                ocpReleaseImage,
 					SSHKeySecretRef:                corev1.LocalObjectReference{Name: sshKeySecretName},
@@ -272,10 +268,6 @@ var _ = Describe("DPFHCPProvisioner Phase Transitions", func() {
 						Name:      "non-existent-dpu",
 						Namespace: testNamespace,
 					},
-					DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
-						Name:      "test-dpu-deployment",
-						Namespace: testNamespace,
-					},
 					BaseDomain:                     "test-cluster.example.com",
 					OCPReleaseImage:                ocpReleaseImage,
 					SSHKeySecretRef:                corev1.LocalObjectReference{Name: sshKeySecretName},
@@ -317,10 +309,6 @@ var _ = Describe("DPFHCPProvisioner Phase Transitions", func() {
 				Spec: provisioningv1alpha1.DPFHCPProvisionerSpec{
 					DPUClusterRef: provisioningv1alpha1.DPUClusterReference{
 						Name:      dpuClusterName,
-						Namespace: testNamespace,
-					},
-					DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
-						Name:      "test-dpu-deployment",
 						Namespace: testNamespace,
 					},
 					BaseDomain:                     "test-cluster.example.com",
@@ -370,10 +358,6 @@ var _ = Describe("DPFHCPProvisioner Phase Transitions", func() {
 				Spec: provisioningv1alpha1.DPFHCPProvisionerSpec{
 					DPUClusterRef: provisioningv1alpha1.DPUClusterReference{
 						Name:      dpuClusterName,
-						Namespace: testNamespace,
-					},
-					DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
-						Name:      "test-dpu-deployment",
 						Namespace: testNamespace,
 					},
 					BaseDomain:                     "test-cluster.example.com",
@@ -428,10 +412,6 @@ var _ = Describe("DPFHCPProvisioner Phase Transitions", func() {
 				Spec: provisioningv1alpha1.DPFHCPProvisionerSpec{
 					DPUClusterRef: provisioningv1alpha1.DPUClusterReference{
 						Name:      dpuClusterName,
-						Namespace: testNamespace,
-					},
-					DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
-						Name:      "test-dpu-deployment",
 						Namespace: testNamespace,
 					},
 					BaseDomain:                     "test-cluster.example.com",
@@ -833,10 +813,6 @@ var _ = Describe("DPFHCPProvisioner Phase Transitions", func() {
 						Name:      dpuClusterName,
 						Namespace: testNamespace,
 					},
-					DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
-						Name:      "test-dpu-deployment",
-						Namespace: testNamespace,
-					},
 					BaseDomain:                     "test-cluster.example.com",
 					OCPReleaseImage:                ocpReleaseImage,
 					SSHKeySecretRef:                corev1.LocalObjectReference{Name: sshKeySecretName},
@@ -1100,8 +1076,11 @@ var _ = Describe("handleUpgrade", func() {
 	newIgnitionCM := func() *corev1.ConfigMap {
 		return &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      ignitiongenerator.ConfigMapName(dpuClusterName),
+				Name:      ignitiongenerator.ConfigMapName(dpuClusterName, "flavor", "bfb"),
 				Namespace: dpfOperatorNamespace,
+				Labels: ignitiongenerator.OwnershipLabels(&provisioningv1alpha1.DPFHCPProvisioner{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-provisioner", Namespace: testNamespace},
+				}),
 			},
 			Data: map[string]string{"BF_CFG_TEMPLATE": "some-ignition-data"},
 		}
@@ -1226,7 +1205,7 @@ var _ = Describe("handleUpgrade", func() {
 		// Ignition ConfigMap should be deleted
 		deletedCM := &corev1.ConfigMap{}
 		err = r.Get(ctx, types.NamespacedName{
-			Name:      ignitiongenerator.ConfigMapName(dpuClusterName),
+			Name:      ignitiongenerator.ConfigMapName(dpuClusterName, "flavor", "bfb"),
 			Namespace: dpfOperatorNamespace,
 		}, deletedCM)
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(),

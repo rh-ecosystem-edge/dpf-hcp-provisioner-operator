@@ -29,13 +29,13 @@ import (
 	. "github.com/onsi/gomega"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	igntypes "github.com/coreos/ignition/v2/config/v3_4/types"
@@ -63,10 +63,6 @@ func newTestProvisioner() *provisioningv1alpha1.DPFHCPProvisioner {
 				Name:      "dpucluster-1",
 				Namespace: "dpf-operator-system",
 			},
-			DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
-				Name:      "my-deployment",
-				Namespace: "dpf-operator-system",
-			},
 			MachineOSURL: "https://example.com/rhcos-image",
 		},
 		Status: provisioningv1alpha1.DPFHCPProvisionerStatus{
@@ -78,19 +74,10 @@ func newTestProvisioner() *provisioningv1alpha1.DPFHCPProvisioner {
 	}
 }
 
-// Helper to build a DPUDeployment matching the test provisioner's DPUDeploymentRef
-func newTestDPUDeployment(cr *provisioningv1alpha1.DPFHCPProvisioner) *dpuservicev1alpha1.DPUDeployment {
-	return &dpuservicev1alpha1.DPUDeployment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      cr.Spec.DPUDeploymentRef.Name,
-			Namespace: cr.Spec.DPUDeploymentRef.Namespace,
-		},
-		Spec: dpuservicev1alpha1.DPUDeploymentSpec{
-			DPUs: dpuservicev1alpha1.DPUs{
-				BFB:    ptr.To("test-bfb"),
-				Flavor: ptr.To("test-flavor"),
-			},
-		},
+// newTestDPUCluster returns the DPUCluster the test provisioner points at.
+func newTestDPUCluster() *dpuprovisioningv1alpha1.DPUCluster {
+	return &dpuprovisioningv1alpha1.DPUCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "dpucluster-1", Namespace: "dpf-operator-system"},
 	}
 }
 
@@ -802,24 +789,71 @@ var _ = Describe("buildLiveIgnition", func() {
 	)
 })
 
-var _ = Describe("createOrUpdateConfigMap", func() {
+var _ = Describe("ConfigMapName", func() {
+	It("should join the parts with dots and keep dashes", func() {
+		Expect(ConfigMapName("doca", "hbn-ovnk", "bf-bundle")).To(Equal("bfcfg.doca.hbn-ovnk.bf-bundle"))
+	})
+
+	It("should keep short names as they are", func() {
+		name := ConfigMapName(strings.Repeat("c", 100), strings.Repeat("f", 100), strings.Repeat("b", 45))
+		Expect(name).To(HaveLen(253))
+		Expect(name).To(Equal("bfcfg." + strings.Repeat("c", 100) + "." + strings.Repeat("f", 100) + "." + strings.Repeat("b", 45)))
+	})
+
+	It("should trim long names to 253 chars with max-min fair share", func() {
+		name := ConfigMapName("doca", strings.Repeat("f", 300), strings.Repeat("b", 200))
+		Expect(name).To(HaveLen(253))
+		parts := strings.Split(name, ".")
+		Expect(parts).To(HaveLen(4))
+		Expect(parts[1]).To(Equal("doca"))
+		// 245 - 4 = 241 left, split between the two long parts
+		Expect(parts[2]).To(HaveLen(121))
+		Expect(parts[3]).To(HaveLen(120))
+	})
+
+	It("should drop an empty BFB", func() {
+		Expect(ConfigMapName("doca", "flavor", "")).To(Equal("bfcfg.doca.flavor"))
+	})
+
+	It("should strip trailing dashes after a cut", func() {
+		flavor := strings.Repeat("f", 120) + "-" + strings.Repeat("x", 200)
+		name := ConfigMapName("doca", flavor, strings.Repeat("b", 200))
+		Expect(name).To(ContainSubstring("." + strings.Repeat("f", 120) + "."))
+		Expect(len(name)).To(BeNumerically("<=", 253))
+	})
+})
+
+var _ = Describe("writeConfigMaps", func() {
 	// DPF namespace differs from the DPUCluster namespace on purpose.
 	const dpfNamespace = "dpf-system"
 
 	var (
-		ctx    context.Context
-		scheme *runtime.Scheme
-		cr     *provisioningv1alpha1.DPFHCPProvisioner
+		ctx          context.Context
+		scheme       *runtime.Scheme
+		cr           *provisioningv1alpha1.DPFHCPProvisioner
+		liveIgnition *igntypes.Config
 	)
 
 	BeforeEach(func() {
 		ctx = context.TODO()
 		scheme = newTestScheme()
 		cr = newTestProvisioner()
+		liveIgnition = ignition.NewEmptyIgnition(testIgnitionVersion)
 	})
 
-	cmKey := func() types.NamespacedName {
-		return types.NamespacedName{Name: ConfigMapName(cr.Spec.DPUClusterRef.Name), Namespace: dpfNamespace}
+	deployment := func(name, namespace, bfb, flavor string) dpuservicev1alpha1.DPUDeployment {
+		return dpuservicev1alpha1.DPUDeployment{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+			Spec: dpuservicev1alpha1.DPUDeploymentSpec{
+				DPUs: dpuservicev1alpha1.DPUs{BFB: ptr.To(bfb), Flavor: ptr.To(flavor)},
+			},
+		}
+	}
+
+	getCM := func(c client.Client, name string) *corev1.ConfigMap {
+		cm := &corev1.ConfigMap{}
+		Expect(c.Get(ctx, types.NamespacedName{Name: name, Namespace: dpfNamespace}, cm)).To(Succeed())
+		return cm
 	}
 
 	expectAnnotations := func(cm *corev1.ConfigMap, bfb, flavor, deploymentNamespace string) {
@@ -835,99 +869,225 @@ var _ = Describe("createOrUpdateConfigMap", func() {
 		}))
 	}
 
-	It("should create the ConfigMap in the DPFOperatorConfig namespace", func() {
-		deployment := newTestDPUDeployment(cr)
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(deployment).Build()
-		ig := NewIgnitionGenerator(fakeClient, scheme, record.NewFakeRecorder(10))
-
-		liveIgnition := ignition.NewEmptyIgnition(testIgnitionVersion)
-		Expect(ig.createOrUpdateConfigMap(ctx, cr, liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)).To(Succeed())
-
-		cm := &corev1.ConfigMap{}
-		Expect(fakeClient.Get(ctx, cmKey(), cm)).To(Succeed())
-		Expect(cm.Data).To(HaveKey(configMapKeyName))
-		Expect(cm.Labels).To(HaveKeyWithValue(BfcfgTemplateLabel, "true"))
-		expectAnnotations(cm, *deployment.Spec.DPUs.BFB, *deployment.Spec.DPUs.Flavor, cr.Spec.DPUDeploymentRef.Namespace)
-
-		// Nothing in the DPUCluster namespace
-		err := fakeClient.Get(ctx, types.NamespacedName{Name: cmKey().Name, Namespace: cr.Spec.DPUClusterRef.Namespace}, &corev1.ConfigMap{})
-		Expect(apierrors.IsNotFound(err)).To(BeTrue())
-	})
-
-	It("should update an existing ConfigMap", func() {
-		existingCM := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: cmKey().Name, Namespace: dpfNamespace},
-			Data:       map[string]string{configMapKeyName: "old-data"},
-		}
-		deployment := newTestDPUDeployment(cr)
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existingCM, deployment).Build()
-		ig := NewIgnitionGenerator(fakeClient, scheme, record.NewFakeRecorder(10))
-
-		liveIgnition := ignition.NewEmptyIgnition(testIgnitionVersion)
-		Expect(ig.createOrUpdateConfigMap(ctx, cr, liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)).To(Succeed())
-
-		cm := &corev1.ConfigMap{}
-		Expect(fakeClient.Get(ctx, cmKey(), cm)).To(Succeed())
-		Expect(cm.Data[configMapKeyName]).NotTo(Equal("old-data"))
-		Expect(cm.Labels).To(HaveKeyWithValue(BfcfgTemplateLabel, "true"))
-		expectAnnotations(cm, *deployment.Spec.DPUs.BFB, *deployment.Spec.DPUs.Flavor, cr.Spec.DPUDeploymentRef.Namespace)
-	})
-
-	It("should set owner reference when CR and ConfigMap are in the same namespace", func() {
-		cr.Namespace = dpfNamespace
-		cr.UID = "test-uid-123"
-
-		deployment := newTestDPUDeployment(cr)
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(deployment).Build()
-		ig := NewIgnitionGenerator(fakeClient, scheme, record.NewFakeRecorder(10))
-
-		liveIgnition := ignition.NewEmptyIgnition(testIgnitionVersion)
-		Expect(ig.createOrUpdateConfigMap(ctx, cr, liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)).To(Succeed())
-
-		cm := &corev1.ConfigMap{}
-		Expect(fakeClient.Get(ctx, cmKey(), cm)).To(Succeed())
-		Expect(cm.OwnerReferences).NotTo(BeEmpty())
-	})
-
-	It("should not set owner reference for cross-namespace ConfigMap", func() {
-		deployment := newTestDPUDeployment(cr)
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(deployment).Build()
-		ig := NewIgnitionGenerator(fakeClient, scheme, record.NewFakeRecorder(10))
-
-		liveIgnition := ignition.NewEmptyIgnition(testIgnitionVersion)
-		Expect(ig.createOrUpdateConfigMap(ctx, cr, liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)).To(Succeed())
-
-		cm := &corev1.ConfigMap{}
-		Expect(fakeClient.Get(ctx, cmKey(), cm)).To(Succeed())
-		Expect(cm.OwnerReferences).To(BeEmpty())
-	})
-
-	It("should set empty BFB annotation when the DPUDeployment has no BFB", func() {
-		deployment := newTestDPUDeployment(cr)
-		deployment.Spec.DPUs.BFB = nil
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(deployment).Build()
-		ig := NewIgnitionGenerator(fakeClient, scheme, record.NewFakeRecorder(10))
-
-		liveIgnition := ignition.NewEmptyIgnition(testIgnitionVersion)
-		Expect(ig.createOrUpdateConfigMap(ctx, cr, liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)).To(Succeed())
-
-		cm := &corev1.ConfigMap{}
-		Expect(fakeClient.Get(ctx, cmKey(), cm)).To(Succeed())
-		expectAnnotations(cm, "", *deployment.Spec.DPUs.Flavor, cr.Spec.DPUDeploymentRef.Namespace)
-	})
-
-	It("should set empty BFB and flavor annotations when DPUDeploymentRef is nil", func() {
-		cr.Spec.DPUDeploymentRef = nil
+	It("should write one ConfigMap per pair with the same data", func() {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 		ig := NewIgnitionGenerator(fakeClient, scheme, record.NewFakeRecorder(10))
 
-		liveIgnition := ignition.NewEmptyIgnition(testIgnitionVersion)
-		Expect(ig.createOrUpdateConfigMap(ctx, cr, liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)).To(Succeed())
+		deployments := []dpuservicev1alpha1.DPUDeployment{
+			deployment("a", "dpf", "bfb-1", "flavor-1"),
+			deployment("b", "dpf", "bfb-2", "flavor-1"),
+		}
+		entries, err := ig.writeConfigMaps(ctx, cr, deployments, liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(entries).To(HaveLen(2))
+		for _, e := range entries {
+			Expect(e.Ready).To(BeTrue(), e.Message)
+		}
 
-		cm := &corev1.ConfigMap{}
-		Expect(fakeClient.Get(ctx, cmKey(), cm)).To(Succeed())
-		Expect(cm.Labels).To(HaveKeyWithValue(BfcfgTemplateLabel, "true"))
-		expectAnnotations(cm, "", "", "")
+		cm1 := getCM(fakeClient, "bfcfg.dpucluster-1.flavor-1.bfb-1")
+		cm2 := getCM(fakeClient, "bfcfg.dpucluster-1.flavor-1.bfb-2")
+		Expect(cm1.Data).To(Equal(cm2.Data))
+		Expect(cm1.Labels).To(Equal(OwnershipLabels(cr)))
+		expectAnnotations(cm1, "bfb-1", "flavor-1", "dpf")
+		expectAnnotations(cm2, "bfb-2", "flavor-1", "dpf")
+
+		// Nothing in the DPUCluster namespace
+		list := &corev1.ConfigMapList{}
+		Expect(fakeClient.List(ctx, list, client.InNamespace(cr.Spec.DPUClusterRef.Namespace))).To(Succeed())
+		Expect(list.Items).To(BeEmpty())
+	})
+
+	It("should share one ConfigMap between DPUDeployments with the same pair", func() {
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+		ig := NewIgnitionGenerator(fakeClient, scheme, record.NewFakeRecorder(10))
+
+		deployments := []dpuservicev1alpha1.DPUDeployment{
+			deployment("a", "dpf", "bfb", "flavor"),
+			deployment("b", "dpf", "bfb", "flavor"),
+		}
+		entries, err := ig.writeConfigMaps(ctx, cr, deployments, liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(entries).To(HaveLen(2))
+		Expect(entries[0].ConfigMapName).To(Equal(entries[1].ConfigMapName))
+		Expect(entries[0].Ready && entries[1].Ready).To(BeTrue())
+
+		owned, err := ListOwnedConfigMaps(ctx, fakeClient, cr, dpfNamespace)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(owned).To(HaveLen(1))
+	})
+
+	It("should update an existing owned ConfigMap", func() {
+		name := ConfigMapName(cr.Spec.DPUClusterRef.Name, "flavor", "bfb")
+		existing := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name, Namespace: dpfNamespace, Labels: OwnershipLabels(cr),
+				Annotations: templateAnnotations(cr, bfcfgPair{BFB: "bfb", Flavor: "flavor", Namespace: "dpf"}),
+			},
+			Data: map[string]string{configMapKeyName: "old-data"},
+		}
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing).Build()
+		ig := NewIgnitionGenerator(fakeClient, scheme, record.NewFakeRecorder(10))
+
+		entries, err := ig.writeConfigMaps(ctx, cr, []dpuservicev1alpha1.DPUDeployment{deployment("a", "dpf", "bfb", "flavor")},
+			liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(entries[0].Ready).To(BeTrue(), entries[0].Message)
+
+		cm := getCM(fakeClient, name)
+		Expect(cm.Data[configMapKeyName]).NotTo(Equal("old-data"))
+		expectAnnotations(cm, "bfb", "flavor", "dpf")
+	})
+
+	It("should not overwrite a ConfigMap owned by someone else", func() {
+		name := ConfigMapName(cr.Spec.DPUClusterRef.Name, "flavor", "bfb")
+		existing := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: dpfNamespace,
+				Labels: map[string]string{BfcfgTemplateLabel: "true"}},
+			Data: map[string]string{configMapKeyName: "theirs"},
+		}
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing).Build()
+		ig := NewIgnitionGenerator(fakeClient, scheme, record.NewFakeRecorder(10))
+
+		entries, err := ig.writeConfigMaps(ctx, cr, []dpuservicev1alpha1.DPUDeployment{deployment("a", "dpf", "bfb", "flavor")},
+			liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(entries[0].Ready).To(BeFalse())
+		Expect(entries[0].Message).To(ContainSubstring("not owned"))
+		Expect(getCM(fakeClient, name).Data[configMapKeyName]).To(Equal("theirs"))
+	})
+
+	It("should not overwrite an owned ConfigMap made for a different pair", func() {
+		name := ConfigMapName(cr.Spec.DPUClusterRef.Name, "flavor", "bfb")
+		existing := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name, Namespace: dpfNamespace, Labels: OwnershipLabels(cr),
+				Annotations: templateAnnotations(cr, bfcfgPair{BFB: "bfb", Flavor: "flavor", Namespace: "other"}),
+			},
+		}
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing).Build()
+		ig := NewIgnitionGenerator(fakeClient, scheme, record.NewFakeRecorder(10))
+
+		entries, err := ig.writeConfigMaps(ctx, cr, []dpuservicev1alpha1.DPUDeployment{deployment("a", "dpf", "bfb", "flavor")},
+			liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(entries[0].Ready).To(BeFalse())
+		Expect(entries[0].Message).To(ContainSubstring("different BFB/DPUFlavor pair"))
+	})
+
+	It("should report a name collision between two pairs", func() {
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+		ig := NewIgnitionGenerator(fakeClient, scheme, record.NewFakeRecorder(10))
+
+		// Same names in two namespaces give the same ConfigMap name.
+		deployments := []dpuservicev1alpha1.DPUDeployment{
+			deployment("a", "ns-a", "bfb", "flavor"),
+			deployment("b", "ns-b", "bfb", "flavor"),
+		}
+		entries, err := ig.writeConfigMaps(ctx, cr, deployments, liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(entries[0].Ready).To(BeTrue(), entries[0].Message)
+		Expect(entries[1].Ready).To(BeFalse())
+		Expect(entries[1].Message).To(ContainSubstring("already used"))
+	})
+
+	It("should mark a DPUDeployment without flavor as not ready", func() {
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+		ig := NewIgnitionGenerator(fakeClient, scheme, record.NewFakeRecorder(10))
+
+		d := deployment("a", "dpf", "bfb", "")
+		entries, err := ig.writeConfigMaps(ctx, cr, []dpuservicev1alpha1.DPUDeployment{d}, liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(entries[0].Ready).To(BeFalse())
+		Expect(entries[0].Message).To(ContainSubstring("no flavor"))
+	})
+
+	It("should delete owned ConfigMaps no pair uses anymore", func() {
+		stale := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			Name: ConfigMapName(cr.Spec.DPUClusterRef.Name, "old-flavor", "bfb"), Namespace: dpfNamespace, Labels: OwnershipLabels(cr)}}
+		other := newTestProvisioner()
+		other.Name = "other"
+		notOurs := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			Name: "bfcfg.other", Namespace: dpfNamespace, Labels: OwnershipLabels(other)}}
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(stale, notOurs).Build()
+		ig := NewIgnitionGenerator(fakeClient, scheme, record.NewFakeRecorder(10))
+
+		_, err := ig.writeConfigMaps(ctx, cr, []dpuservicev1alpha1.DPUDeployment{deployment("a", "dpf", "bfb", "flavor")},
+			liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)
+		Expect(err).NotTo(HaveOccurred())
+
+		owned, err := ListOwnedConfigMaps(ctx, fakeClient, cr, dpfNamespace)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(owned).To(HaveLen(1))
+		Expect(owned[0].Name).To(Equal("bfcfg.dpucluster-1.flavor.bfb"))
+		getCM(fakeClient, "bfcfg.other")
+	})
+
+	It("should keep unused ConfigMaps when a write fails", func() {
+		stale := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			Name: ConfigMapName(cr.Spec.DPUClusterRef.Name, "old-flavor", "bfb"), Namespace: dpfNamespace, Labels: OwnershipLabels(cr)}}
+		theirs := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			Name: ConfigMapName(cr.Spec.DPUClusterRef.Name, "flavor", "bfb"), Namespace: dpfNamespace,
+			Labels: map[string]string{BfcfgTemplateLabel: "true"}}}
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(stale, theirs).Build()
+		ig := NewIgnitionGenerator(fakeClient, scheme, record.NewFakeRecorder(10))
+
+		entries, err := ig.writeConfigMaps(ctx, cr, []dpuservicev1alpha1.DPUDeployment{deployment("a", "dpf", "bfb", "flavor")},
+			liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(entries[0].Ready).To(BeFalse())
+		getCM(fakeClient, stale.Name)
+	})
+
+	It("should set owner reference only when CR and ConfigMap share a namespace", func() {
+		cr.Namespace = dpfNamespace
+		cr.UID = "test-uid-123"
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+		ig := NewIgnitionGenerator(fakeClient, scheme, record.NewFakeRecorder(10))
+
+		_, err := ig.writeConfigMaps(ctx, cr, []dpuservicev1alpha1.DPUDeployment{deployment("a", "dpf", "bfb", "flavor")},
+			liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(getCM(fakeClient, "bfcfg.dpucluster-1.flavor.bfb").OwnerReferences).NotTo(BeEmpty())
+	})
+})
+
+var _ = Describe("CleanupHandler", func() {
+	It("should delete only the CR's ConfigMaps", func() {
+		ctx := context.TODO()
+		scheme := newTestScheme()
+		Expect(operatorv1alpha1.AddToScheme(scheme)).To(Succeed())
+		cr := newTestProvisioner()
+		other := newTestProvisioner()
+		other.Name = "other"
+		objs := []client.Object{
+			&operatorv1alpha1.DPFOperatorConfig{ObjectMeta: metav1.ObjectMeta{Name: "cfg", Namespace: "dpf-system"}},
+			&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "dpf-system", Labels: OwnershipLabels(cr)}},
+			&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "b", Namespace: "dpf-system", Labels: OwnershipLabels(cr)}},
+			&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "c", Namespace: "dpf-system", Labels: OwnershipLabels(other)}},
+		}
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
+
+		_, err := NewCleanupHandler(fakeClient).Cleanup(ctx, cr)
+		Expect(err).NotTo(HaveOccurred())
+
+		list := &corev1.ConfigMapList{}
+		Expect(fakeClient.List(ctx, list, client.InNamespace("dpf-system"))).To(Succeed())
+		Expect(list.Items).To(HaveLen(1))
+		Expect(list.Items[0].Name).To(Equal("c"))
+	})
+
+	It("should work without a DPFOperatorConfig", func() {
+		ctx := context.TODO()
+		cr := newTestProvisioner()
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "dpf-system", Labels: OwnershipLabels(cr)}}
+		fakeClient := fake.NewClientBuilder().WithScheme(newTestScheme()).WithObjects(cm).Build()
+
+		_, err := NewCleanupHandler(fakeClient).Cleanup(ctx, cr)
+		Expect(err).NotTo(HaveOccurred())
+
+		list := &corev1.ConfigMapList{}
+		Expect(fakeClient.List(ctx, list)).To(Succeed())
+		Expect(list.Items).To(BeEmpty())
 	})
 })
 
@@ -969,6 +1129,39 @@ var _ = Describe("GenerateIgnition", func() {
 		Expect(recorder.Events).To(HaveLen(1))
 		event := <-recorder.Events
 		Expect(event).To(ContainSubstring("IgnitionGenerationFailed"))
+	})
+
+	It("should set NoDPUDeployments and delete owned ConfigMaps when nothing targets the DPUCluster", func() {
+		dpfConfig := &operatorv1alpha1.DPFOperatorConfig{ObjectMeta: metav1.ObjectMeta{Name: "cfg", Namespace: "dpf-operator-system"}}
+		stale := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			Name: "bfcfg.dpucluster-1.flavor.bfb", Namespace: "dpf-operator-system", Labels: OwnershipLabels(cr)}}
+		otherCluster := &dpuservicev1alpha1.DPUDeployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "dpf-operator-system"},
+			Spec: dpuservicev1alpha1.DPUDeploymentSpec{DPUs: dpuservicev1alpha1.DPUs{
+				Flavor:  ptr.To("flavor"),
+				DPUSets: []dpuservicev1alpha1.DPUSet{{NameSuffix: "a", DPUClusterSelector: map[string]string{"env": "dev"}}},
+			}},
+		}
+		cr.Status.Ignitions = []provisioningv1alpha1.IgnitionStatus{{ConfigMapName: stale.Name, Ready: true}}
+		fakeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(cr, newTestDPUCluster(), dpfConfig, stale, otherCluster).
+			WithStatusSubresource(cr).
+			Build()
+		ig := NewIgnitionGenerator(fakeClient, scheme, recorder)
+
+		result, err := ig.GenerateIgnition(ctx, cr)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(BeZero())
+
+		cond := meta.FindStatusCondition(cr.Status.Conditions, provisioningv1alpha1.IgnitionConfigured)
+		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		Expect(cond.Reason).To(Equal(provisioningv1alpha1.ReasonNoDPUDeployments))
+		Expect(cr.Status.Ignitions).To(BeEmpty())
+
+		owned, err := ListOwnedConfigMaps(ctx, fakeClient, cr, "dpf-operator-system")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(owned).To(BeEmpty())
 	})
 
 	It("should use status.blueFieldOCPLayerImage as fallback when spec.machineOSURL is empty", func() {

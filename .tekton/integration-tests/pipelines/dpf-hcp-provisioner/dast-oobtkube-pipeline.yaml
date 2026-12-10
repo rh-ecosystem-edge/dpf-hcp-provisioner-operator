@@ -344,9 +344,6 @@ spec:
                 dpuClusterRef:
                   name: doca
                   namespace: dpf-operator-system
-                dpuDeploymentRef:
-                  name: dpudeployment
-                  namespace: dpf-operator-system
                 etcdStorageClass: lvms-vg1
                 machineOSURL: quay.io/eelgaev/bluefield-ocp:4.21.0_3.4.0-beta
                 nodeSelector:
