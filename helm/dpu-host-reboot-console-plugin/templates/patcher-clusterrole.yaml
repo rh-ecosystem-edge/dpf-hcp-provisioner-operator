@@ -1,0 +1,12 @@
+{{- if .Values.plugin.patchConsoles.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "dpu-host-reboot-console-plugin.patcherName" . }}
+  labels:
+    {{- include "dpu-host-reboot-console-plugin.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["operator.openshift.io"]
+    resources: ["consoles"]
+    verbs: ["get", "patch"]
+{{- end }}
