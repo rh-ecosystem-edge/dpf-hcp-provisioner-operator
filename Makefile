@@ -124,6 +124,28 @@ vet: ## Run go vet against code.
 test: manifests generate fmt vet setup-envtest ## Run tests.
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out
 
+.PHONY: bmc-mock
+bmc-mock: $(LOCALBIN) ## Build NICo bmc-mock from INFRA_CONTROLLER_DIR.
+	cd $(INFRA_CONTROLLER_DIR) && cargo build -p bmc-mock --bin bmc-mock
+	cp $(INFRA_CONTROLLER_DIR)/target/debug/bmc-mock $(BMC_MOCK_BIN)
+
+.PHONY: test-bmcmock
+test-bmcmock: bmc-mock ## Run the live Redfish tests against NICo bmc-mock for every host profile.
+	BMC_MOCK_BIN=$(BMC_MOCK_BIN) go test ./internal/controller/bmhinventory/... -run TestBMCMockLive -v
+
+REDFISH_FIXTURES_DIR ?= test/redfish-fixtures
+INFRA_CONTROLLER_COMMIT ?= $(shell git -C $(INFRA_CONTROLLER_DIR) rev-parse HEAD 2>/dev/null)
+
+.PHONY: redfish-fixtures
+redfish-fixtures: bmc-mock ## Regenerate the minimal Redfish fixtures from NICo bmc-mock.
+	go run ./hack/redfish-fixtures -bmc-mock $(BMC_MOCK_BIN) -out $(REDFISH_FIXTURES_DIR) -source-commit $(INFRA_CONTROLLER_COMMIT)
+
+.PHONY: verify-redfish-fixtures
+verify-redfish-fixtures: bmc-mock ## Fail when the committed Redfish fixtures are stale.
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	go run ./hack/redfish-fixtures -bmc-mock $(BMC_MOCK_BIN) -out "$$tmp" -source-commit $(INFRA_CONTROLLER_COMMIT) >/dev/null && \
+	diff -ru -x README.md $(REDFISH_FIXTURES_DIR) "$$tmp"
+
 include Makefile.e2e
 
 .PHONY: lint
@@ -220,6 +242,10 @@ undeploy: kustomize ## Undeploy controller from the K8s cluster specified in ~/.
 LOCALBIN ?= $(shell pwd)/bin
 $(LOCALBIN):
 	mkdir -p $(LOCALBIN)
+
+## NICo checkout used to build bmc-mock for the opt-in live Redfish tests.
+INFRA_CONTROLLER_DIR ?= $(abspath ../infra-controller)
+BMC_MOCK_BIN ?= $(LOCALBIN)/bmc-mock
 
 ## Tool Binaries
 KUBECTL ?= kubectl

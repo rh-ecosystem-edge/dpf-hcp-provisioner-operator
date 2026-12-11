@@ -1,0 +1,88 @@
+{
+  "source": {
+    "repo": "github.com/dsx-ai-factory/infra-controller",
+    "commit": "61b0341ee105429f7152c9fda3d275bfa0e427fc",
+    "profile": "dell_poweredge_r760_bf4"
+  },
+  "resources": {
+    "/redfish/v1/Chassis": {
+      "status": 200,
+      "body": {
+        "Members": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/System.Embedded.1"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Chassis/System.Embedded.1": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/System.Embedded.1",
+        "NetworkAdapters": {
+          "@odata.id": "/redfish/v1/Chassis/System.Embedded.1/NetworkAdapters"
+        },
+        "PCIeDevices": {
+          "@odata.id": "/redfish/v1/Chassis/System.Embedded.1/PCIeDevices"
+        },
+        "SerialNumber": "020000000004"
+      }
+    },
+    "/redfish/v1/Chassis/System.Embedded.1/NetworkAdapters": {
+      "status": 200,
+      "body": {
+        "Members": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/System.Embedded.1/NetworkAdapters/NIC.Slot.2"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Chassis/System.Embedded.1/NetworkAdapters/NIC.Slot.2": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/System.Embedded.1/NetworkAdapters/NIC.Slot.2",
+        "SerialNumber": "MT020000000003"
+      }
+    },
+    "/redfish/v1/Chassis/System.Embedded.1/PCIeDevices": {
+      "status": 200,
+      "body": {
+        "Members": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/System.Embedded.1/PCIeDevices/mat_2"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Chassis/System.Embedded.1/PCIeDevices/mat_2": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/System.Embedded.1/PCIeDevices/mat_2",
+        "SerialNumber": "MT020000000003"
+      }
+    },
+    "/redfish/v1/Systems": {
+      "status": 200,
+      "body": {
+        "Members": [
+          {
+            "@odata.id": "/redfish/v1/Systems/System.Embedded.1"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Systems/System.Embedded.1": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Systems/System.Embedded.1",
+        "PCIeDevices": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/System.Embedded.1/PCIeDevices/mat_2"
+          }
+        ],
+        "SerialNumber": "020000000004"
+      }
+    }
+  }
+}
