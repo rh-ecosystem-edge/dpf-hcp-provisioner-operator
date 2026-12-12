@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="2037" viewBox="0 0 1140 2037" font-family="Helvetica Neue, Helvetica, Arial, sans-serif">
+<title>Reprovisioning a DPU (BFB or flavor change)</title><desc>Under OnDelete, DPF never deletes a DPU to upgrade it. You drain, then you delete — and the hold protects the host around the replacement.</desc>
+<defs><marker id="arw" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#94a3b8"/></marker></defs>
+<rect x="0" y="0" width="1140" height="2037" fill="#ffffff"/>
+<text x="24" y="38" font-size="26" font-weight="700" fill="#0f172a">Reprovisioning a DPU (BFB or flavor change)</text>
+<text x="24" y="64" font-size="13.5" fill="#475569">Under OnDelete, DPF never deletes a DPU to upgrade it. You drain, then you delete — and the hold protects the host around the replacement.</text>
+<rect x="24" y="86" width="12" height="12" rx="3" fill="#ea580c"/>
+<text x="42" y="96" font-size="11.5" fill="#475569">You — a human step</text>
+<rect x="179.60000000000002" y="86" width="12" height="12" rx="3" fill="#2563eb"/>
+<text x="197.60000000000002" y="96" font-size="11.5" fill="#475569">DPF — the DPU lifecycle</text>
+<rect x="366.20000000000005" y="86" width="12" height="12" rx="3" fill="#7c3aed"/>
+<text x="384.20000000000005" y="96" font-size="11.5" fill="#475569">This operator + console</text>
+<rect x="695.8" y="80" width="420.2" height="28" rx="14" fill="#fff7ed" stroke="#fdba74"/>
+<circle cx="711.8" cy="94" r="4" fill="#ea580c"/>
+<text x="723.8" y="99" font-size="12" font-weight="700" fill="#9a3412">YOUR JOB: drain the node, then delete the DPU (steps 4–5)</text>
+<rect x="84" y="112" width="332" height="1799" rx="12" fill="#fffbf5"/>
+<rect x="84" y="112" width="332" height="56" rx="12" fill="#fff1e2"/>
+<rect x="84" y="112" width="5" height="56" rx="2.5" fill="#ea580c"/>
+<text x="102" y="136" font-size="15" font-weight="700" fill="#0f172a">You</text>
+<text x="102" y="154" font-size="11.5" fill="#475569">provider admin</text>
+<rect x="434" y="112" width="332" height="1799" rx="12" fill="#f7fbff"/>
+<rect x="434" y="112" width="332" height="56" rx="12" fill="#e8f2ff"/>
+<rect x="434" y="112" width="5" height="56" rx="2.5" fill="#2563eb"/>
+<text x="452" y="136" font-size="15" font-weight="700" fill="#0f172a">DPF</text>
+<text x="452" y="154" font-size="11.5" fill="#475569">DPU lifecycle</text>
+<rect x="784" y="112" width="332" height="1799" rx="12" fill="#fbf9ff"/>
+<rect x="784" y="112" width="332" height="56" rx="12" fill="#f0ebff"/>
+<rect x="784" y="112" width="5" height="56" rx="2.5" fill="#7c3aed"/>
+<text x="802" y="136" font-size="15" font-weight="700" fill="#0f172a">This operator</text>
+<text x="802" y="154" font-size="11.5" fill="#475569">+ console</text>
+<rect x="24" y="178" width="48" height="388" rx="10" fill="#eef2f7" stroke="#dbe3ec"/>
+<text x="52.0" y="372.0" transform="rotate(-90 52.0 372.0)" text-anchor="middle" font-size="11.5" font-weight="700" letter-spacing="0.8" fill="#334155">1 · SPOT IT</text>
+<rect x="24" y="602" width="48" height="252" rx="10" fill="#eef2f7" stroke="#dbe3ec"/>
+<text x="52.0" y="728.0" transform="rotate(-90 52.0 728.0)" text-anchor="middle" font-size="11.5" font-weight="700" letter-spacing="0.8" fill="#334155">2 · DRAIN</text>
+<rect x="24" y="890" width="48" height="765" rx="10" fill="#eef2f7" stroke="#dbe3ec"/>
+<text x="52.0" y="1272.5" transform="rotate(-90 52.0 1272.5)" text-anchor="middle" font-size="11.5" font-weight="700" letter-spacing="0.8" fill="#334155">3 · REPLACE</text>
+<rect x="24" y="1691" width="48" height="218" rx="10" fill="#eef2f7" stroke="#dbe3ec"/>
+<text x="52.0" y="1800.0" transform="rotate(-90 52.0 1800.0)" text-anchor="middle" font-size="11.5" font-weight="700" letter-spacing="0.8" fill="#334155">4 · FINISH</text>
+<rect x="84" y="190" width="332" height="92" rx="12" fill="#fff7ed" stroke="#fdba74" stroke-width="1.6"/>
+<rect x="84" y="200" width="5" height="72" rx="2.5" fill="#ea580c"/>
+<circle cx="110" cy="216" r="13" fill="#ffffff" stroke="#ea580c" stroke-width="1.6"/>
+<text x="110" y="220.5" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#ea580c">1</text>
+<text x="132" y="220" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#0f172a">Change the DPUSet template</text>
+<text x="132" y="248" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">New BFB, DPUFlavor, secure boot or</text>
+<text x="132" y="265" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">BlueField software</text>
+<rect x="338" y="179" width="62" height="22" rx="11" fill="#ea580c"/>
+<text x="369" y="194" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#ffffff">YOU</text>
+<rect x="434" y="326" width="332" height="92" rx="12" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.6"/>
+<rect x="434" y="336" width="5" height="72" rx="2.5" fill="#2563eb"/>
+<circle cx="460" cy="352" r="13" fill="#ffffff" stroke="#2563eb" stroke-width="1.6"/>
+<text x="460" y="356.5" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#2563eb">2</text>
+<text x="482" y="356" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#0f172a">Mark the DPUs outdated</text>
+<text x="482" y="384" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">status.outdated: reason, message, time.</text>
+<text x="482" y="401" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">Under OnDelete DPF leaves the DPU alone.</text>
+<rect x="784" y="462" width="332" height="92" rx="12" fill="#f7f5ff" stroke="#c4b5fd" stroke-width="1.6"/>
+<rect x="784" y="472" width="5" height="72" rx="2.5" fill="#7c3aed"/>
+<circle cx="810" cy="488" r="13" fill="#ffffff" stroke="#7c3aed" stroke-width="1.6"/>
+<text x="810" y="492.5" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#7c3aed">3</text>
+<text x="832" y="492" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#0f172a">Warn in the console</text>
+<text x="832" y="520" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">ReprovisionPending=true and an info</text>
+<text x="832" y="537" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">banner: drain before the DPU is deleted</text>
+<rect x="84" y="614" width="332" height="92" rx="12" fill="#fff7ed" stroke="#fdba74" stroke-width="1.6"/>
+<rect x="84" y="624" width="5" height="72" rx="2.5" fill="#ea580c"/>
+<circle cx="110" cy="640" r="13" fill="#ffffff" stroke="#ea580c" stroke-width="1.6"/>
+<text x="110" y="644.5" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#ea580c">4</text>
+<text x="132" y="644" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#0f172a">Drain the tenant node</text>
+<text x="132" y="672" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">cordon + drain; Pods reschedule</text>
+<text x="132" y="689" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">elsewhere</text>
+<rect x="338" y="603" width="62" height="22" rx="11" fill="#ea580c"/>
+<text x="369" y="618" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#ffffff">YOU</text>
+<rect x="84" y="750" width="332" height="92" rx="12" fill="#fff7ed" stroke="#fdba74" stroke-width="1.6"/>
+<rect x="84" y="760" width="5" height="72" rx="2.5" fill="#ea580c"/>
+<circle cx="110" cy="776" r="13" fill="#ffffff" stroke="#ea580c" stroke-width="1.6"/>
+<text x="110" y="780.5" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#ea580c">5</text>
+<text x="132" y="780" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#0f172a">Delete the DPU object</text>
+<text x="132" y="808" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">This is the trigger. The DPUNode and the</text>
+<text x="132" y="825" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">host stay put.</text>
+<rect x="338" y="739" width="62" height="22" rx="11" fill="#ea580c"/>
+<text x="369" y="754" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#ffffff">YOU</text>
+<rect x="434" y="902" width="332" height="109" rx="12" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.6"/>
+<rect x="434" y="912" width="5" height="89" rx="2.5" fill="#2563eb"/>
+<circle cx="460" cy="928" r="13" fill="#ffffff" stroke="#2563eb" stroke-width="1.6"/>
+<text x="460" y="932.5" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#2563eb">6</text>
+<text x="482" y="932" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#0f172a">Create the replacement DPU</text>
+<text x="482" y="960" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">The DPUSet recreates it for the same</text>
+<text x="482" y="977" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">DPUDevice and DPUNode; it runs the node</text>
+<text x="482" y="994" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">effect again</text>
+<rect x="434" y="1055" width="332" height="180" rx="12" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.6" stroke-dasharray="6 4"/>
+<rect x="434" y="1065" width="5" height="160" rx="2.5" fill="#d97706"/>
+<circle cx="460" cy="1081" r="13" fill="#ffffff" stroke="#d97706" stroke-width="1.6"/>
+<text x="460" y="1085.5" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#d97706">7</text>
+<text x="482" y="1085" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#0f172a">Is &lt;node&gt;-hold already</text>
+<text x="482" y="1105" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#0f172a">applied?</text>
+<circle cx="486" cy="1133" r="4" fill="#16a34a"/>
+<text x="498" y="1137" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">No → a new hold arms: Drain required</text>
+<text x="498" y="1153" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">appears; release it as in the install</text>
+<text x="498" y="1169" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">flow</text>
+<circle cx="486" cy="1187" r="4" fill="#d97706"/>
+<text x="498" y="1191" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">Yes, with another requestor → the</text>
+<text x="498" y="1207" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">replacement is NOT held: Hold skipped</text>
+<rect x="784" y="1279" width="332" height="109" rx="12" fill="#f7f5ff" stroke="#c4b5fd" stroke-width="1.6"/>
+<rect x="784" y="1289" width="5" height="89" rx="2.5" fill="#7c3aed"/>
+<circle cx="810" cy="1305" r="13" fill="#ffffff" stroke="#7c3aed" stroke-width="1.6"/>
+<text x="810" y="1309.5" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#7c3aed">8</text>
+<text x="832" y="1309" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#0f172a">Read the red warning</text>
+<text x="832" y="1337" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">Hold skipped means the host may not have</text>
+<text x="832" y="1354" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">been drained. You drained in step 4, so</text>
+<text x="832" y="1371" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">continue.</text>
+<rect x="434" y="1432" width="332" height="92" rx="12" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.6"/>
+<rect x="434" y="1442" width="5" height="72" rx="2.5" fill="#2563eb"/>
+<circle cx="460" cy="1458" r="13" fill="#ffffff" stroke="#2563eb" stroke-width="1.6"/>
+<text x="460" y="1462.5" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#2563eb">9</text>
+<text x="482" y="1462" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#0f172a">Reinstall</text>
+<text x="482" y="1490" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">Interface init → BFB / OS install →</text>
+<text x="482" y="1507" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">reboot</text>
+<rect x="434" y="1568" width="332" height="75" rx="12" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.6"/>
+<rect x="434" y="1578" width="5" height="55" rx="2.5" fill="#2563eb"/>
+<circle cx="460" cy="1594" r="13" fill="#ffffff" stroke="#2563eb" stroke-width="1.6"/>
+<text x="460" y="1598.5" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#2563eb">10</text>
+<text x="482" y="1598" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#0f172a">Ready on the new BFB</text>
+<text x="482" y="1626" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">Console Status: Ready</text>
+<rect x="84" y="1703" width="332" height="75" rx="12" fill="#fff7ed" stroke="#fdba74" stroke-width="1.6"/>
+<rect x="84" y="1713" width="5" height="55" rx="2.5" fill="#ea580c"/>
+<circle cx="110" cy="1729" r="13" fill="#ffffff" stroke="#ea580c" stroke-width="1.6"/>
+<text x="110" y="1733.5" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#ea580c">11</text>
+<text x="132" y="1733" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#0f172a">Uncordon the tenant node</text>
+<text x="132" y="1761" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">Workloads return to the host</text>
+<rect x="338" y="1692" width="62" height="22" rx="11" fill="#ea580c"/>
+<text x="369" y="1707" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#ffffff">YOU</text>
+<rect x="784" y="1822" width="332" height="75" rx="12" fill="#f7f5ff" stroke="#c4b5fd" stroke-width="1.6"/>
+<rect x="784" y="1832" width="5" height="55" rx="2.5" fill="#7c3aed"/>
+<circle cx="810" cy="1848" r="13" fill="#ffffff" stroke="#7c3aed" stroke-width="1.6"/>
+<text x="810" y="1852.5" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#7c3aed">12</text>
+<text x="832" y="1852" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#0f172a">Verify the row</text>
+<text x="832" y="1880" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="12.5" fill="#334155">Ready, no ReprovisionPending, no hold</text>
+<path d="M 250.0 282 L 250.0 304.0 L 600.0 304.0 L 600.0 326" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arw)"/>
+<path d="M 600.0 418 L 600.0 440.0 L 950.0 440.0 L 950.0 462" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arw)"/>
+<path d="M 950.0 554 L 950.0 584.0 L 250.0 584.0 L 250.0 614" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arw)"/>
+<path d="M 250.0 706 L 250.0 750" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arw)"/>
+<path d="M 250.0 842 L 250.0 872.0 L 600.0 872.0 L 600.0 902" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arw)"/>
+<path d="M 600.0 1011 L 600.0 1055" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arw)"/>
+<path d="M 600.0 1235 L 600.0 1257.0 L 950.0 1257.0 L 950.0 1279" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arw)"/>
+<path d="M 950.0 1388 L 950.0 1410.0 L 600.0 1410.0 L 600.0 1432" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arw)"/>
+<path d="M 600.0 1524 L 600.0 1568" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arw)"/>
+<path d="M 600.0 1643 L 600.0 1673.0 L 250.0 1673.0 L 250.0 1703" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arw)"/>
+<path d="M 250.0 1778 L 250.0 1800.0 L 950.0 1800.0 L 950.0 1822" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arw)"/>
+<line x1="24" y1="1915" x2="1116" y2="1915" stroke="#e2e8f0"/>
+<text x="24" y="1931" font-size="12" font-weight="700" fill="#0f172a">Keep in mind</text>
+<circle cx="28" cy="1949" r="4" fill="#b91c1c"/>
+<text x="40" y="1953" font-size="12" fill="#334155">Never delete the DPU before draining: the replacement skips the hold and the host loses its data path undrained.</text>
+<circle cx="28" cy="1971" r="4" fill="#b91c1c"/>
+<text x="40" y="1975" font-size="12" fill="#334155">Do not use RollingUpdate for DPUs that serve tenant hosts: DPF deletes outdated DPUs on its own schedule, and a DPU</text>
+<text x="40" y="1993" font-size="12" fill="#334155">waiting at the hold is deleted immediately. Use OnDelete.</text>
+</svg>
