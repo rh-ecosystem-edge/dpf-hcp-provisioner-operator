@@ -1,4 +1,4 @@
-# Host reboot attribution and drain handoff
+# DPU-to-host mapping
 
 **Status:** Phase 1 proposed for review; phase 2 is a direction, not a commitment
 **Component:** `dpf-hcp-provisioner-operator`
@@ -7,7 +7,9 @@
 
 ## 1. Summary
 
-In a Zero Trust deployment with a static HyperShift `DPUCluster`, the x86 tenant workload Node must be cordoned and drained **before** DPF starts disruptive work on its BlueField DPU. Disruptive work means switching the card from NIC to DPU mode, installing a BFB, tearing down the DPU worker, or rebooting the host.
+For each DPU, the operator identifies the physical server that contains it and, when known, the tenant cluster and x86 Node running on that server. If a link is missing or conflicting, the mapping reports why. When DPF requests maintenance, the provider uses the same mapping to see which host and workloads are affected.
+
+In a zero-trust deployment with a static HyperShift `DPUCluster`, the tenant drains the x86 Node before disruptive work on its BlueField DPU.
 
 DPF's signal for that point is the **node-effect hold**. With `nodeEffect.hold: true`, DPF stops each DPU before any disruptive step. It waits until someone sets `provisioning.dpu.nvidia.com/wait-for-external-nodeeffect=false` on the `DPUNodeMaintenance` for that `DPUNode`. The external reboot request comes later, after disruptive work has started, so it is too late to drain on. The host reboot itself can be automated through `DPUNode.spec.nodeRebootMethod.script`.
 
@@ -114,6 +116,12 @@ After the Node is drained and I release the hold, I want DPF to run each host po
 
 ## 6. Object model and attribution chain
 
+`DPUDevice` represents the physical card. `DPU` represents the installation on that card. During host discovery, the operator matches serials reported by the host BMC against known `DPUDevice` serials.
+
+A `DPUHostMapping` answers “Which server contains this DPU?” A `DPUNode` groups the DPUs in that server. Two DPUs in one server have two mapping rows, but a host reboot affects both. **A mapped row identifies the host; it does not mean the host is ready for maintenance.**
+
+If two rows on the same `DPUNode` identify different hosts, both become `Ambiguous`. If one DPU maps and the other has no identified tenant, the first row can remain mapped (§9.3). Any future automated reboot must check all DPUs on the host rather than treating one mapped row as permission to proceed.
+
 ```text
 DPUNode            external reboot request (DPF)
   ├─ DPUNodeMaintenance <dpuNode>-hold   node-effect hold (DPF), spec.dpuNodeName → DPUNode
@@ -129,7 +137,7 @@ DPUNode            external reboot request (DPF)
 | Hop | Source of truth | Who writes it | Notes |
 |---|---|---|---|
 | DPUNode → DPU | `DPU.spec.dpuNodeName` | DPF | A node can carry several DPUs, and they must all agree on the host. |
-| DPU → serial | `DPU.spec.serialNumber` | DPF | Trimmed and case-normalized. `DPUDevice` is only the inventory filter that decides which BMH serials are recorded; it is not a link in the chain. |
+| DPU → serial | `DPU.spec.serialNumber` | DPF | The mapping uses the installation’s serial to find the `BareMetalHost` that claimed it. Serial matching ignores surrounding whitespace and letter case. |
 | serial → BMH | `host.dpu.hcp.io/dpu-serials` on the BMH | This operator, from the host BMC | The only hardware-anchored link. DPUs have no BMH or Agent reference, the `DPUDevice` BMC is the DPU's own BMC and not the host's, and the Agent inventory does not include the DPU serial. |
 | BMH → Agent | Agent label `agent-install.openshift.io/bmh` | Assisted | Matched by name and namespace. The label survives deletion of the BMH. BMC addresses are not compared. |
 | Agent → cluster | `Agent.spec.clusterDeploymentName` | Agent provider | **The only source of the tenant.** `DPU.spec.cluster.name` is the DPU management cluster and is never used for attribution. |
@@ -144,7 +152,7 @@ Rules:
 - The hold and the reboot request are per `DPUNode`. Every row on that `DPUNode` shows them.
 - A live `DPUNode` with no `DPU` object still gets a row. It carries the DPUNode and its hold and reboot state, and resolves the host and tenant only through the manual Agent override.
 - The chain requires hub-side `Agent` and `AgentMachine` objects. ACM registration alone does not create them. Without the hub-side chain the operator cannot identify a Node to drain (§7.6).
-- The BMH → Agent hop is a name-and-namespace match, so a BMH recreated under the same name can inherit a stale Agent and point at the old cluster and Node. The independent check is the host system serial: the Agent inventory's `system_vendor.serial_number` must equal the BMH hardware's `status.hardware.systemVendor.serialNumber`. If either value is missing or they differ, the row is not attributed. **This check is not implemented in phase 1**; the name-based match is a known gap (§11).
+- Automatic mapping matches an Agent by its namespace and BMH name label, not by chassis identity. If a replacement server reuses a BMH name in the same namespace and only the old Agent matches, the row can name the previous server’s tenant and Node (§11).
 - Serial discovery is read-only. It uses the BMH's own BMC address and credentials and does not create a second credential path.
 
 ## 7. Onboarding context
@@ -180,11 +188,11 @@ Every disruptive DPF operation on a tenant host runs the same handoff: first pro
 1. **DPF stops.** DPF stops the DPU at the node-effect hold. Nothing disruptive has happened yet. The row shows `DrainRequired=True/NodeEffectHold`, and the page lists the host in the "held at the node-effect hold" alert with the guidance for its mapping (US-2).
 2. **Drain.** What to drain depends on the `Mapped` reason, and the `DrainRequired` message says it for each row:
    - `Synced`: the tenant cluster administrator cordons and drains the named Node.
-   - `AgentUnbound`, or `Unmapped` with no cluster: the host is not bound to a tenant cluster. A new host with no OS has nothing to drain. The provider confirms that from its own reservation, out of band, and releases.
+   - `AgentUnbound` means the Agent has no cluster binding. `Unmapped` means the operator could not link the DPU to a host. Neither identifies a tenant Node or proves the server is unused. Before releasing the hold, resolve the mapping and follow its drain guidance, independently identify and drain the affected Node, or confirm from provider records that the server is unused.
    - `Invalid`, `AgentMissing`, `NodeJoining` or `Orphan`: a tenant Node may run on the host (in the named cluster when one is known). The provider identifies it out of band and has it drained before the release.
    - `Ambiguous`: work stops until the conflict is resolved, or until the host is identified and drained out of band.
 
-   Attribution never names a drain target it cannot prove, but an unresolved mapping does not by itself prove that the host has nothing to drain.
+   Do not release the hold or reboot based on an unresolved row alone. This is guidance for the provider; the mapping operator does not block the power action.
 3. **Release.** The provider confirms that the drain has completed and that the switch-side worker policy for this attachment allows only the approved services and blocks management access. The provider then releases the hold:
    ```sh
    oc annotate dpunodemaintenance -n <dpf-namespace> <dpuNode>-hold \
@@ -329,7 +337,7 @@ They are never combined. A held DPU with a broken mapping is counted as needing 
 
 `manual Agent override` > `serial → BMH → Agent`.
 
-When something contradicts, the system never picks a tenant for that row. It reports the conflict. The override is accepted only when it matches the host the serial chain found; otherwise the row is `Ambiguous` (§9.4).
+If the provider sets an Agent override, start at that Agent (§9.4). Only if the annotation is absent does the projector use the serial to find a BMH and its Agent.
 
 Phase 1 does not rank unresolved outcomes. An unresolved sibling on the same `DPUNode` does not force a resolvable sibling to `Conflict`; the resolvable row can remain `Mapped`. This is a known gap (§9.3, §11).
 
@@ -344,7 +352,7 @@ Mapping health has two layers:
 |---|---|---|---|---|
 | `Mapped` | `Synced` | The full chain resolves to a Node. | Drain when the DPU is held or about to be deleted. | Yes |
 | `Joining` | `NodeJoining`, `AgentUnbound` | The chain is progressing: a Machine has no `nodeRef`, or the Agent is not bound to a cluster. | Wait. | No |
-| `Conflict` | `Ambiguous` | More than one object claims the host, resolvable DPUs on one node disagree, or the manual override points at another host. | Remove the conflicting claim. | No |
+| `Conflict` | `Ambiguous` | Automatic discovery finds competing claims, or resolvable DPUs on one node disagree. | Remove the conflicting claim. | No |
 | `Unresolved` | `Invalid`, `AgentMissing`, `Unmapped`, `Orphan` | A link is missing or broken. The reason names it. | Fix the named link. | No |
 
 Internal outcomes, with the reason each one carries:
@@ -356,7 +364,7 @@ Internal outcomes, with the reason each one carries:
 | `AgentUnbound` | The Agent exists and is not bound to a cluster. This is normal before install. |
 | `Invalid` | A cluster is known, but the chain behind it is broken: the AgentMachine reference is missing, the AgentMachine or Machine is missing, a back-reference doesn't match, or the owner UID doesn't match. A binding whose namespace is missing or foreign has no known cluster; it is `Invalid` and unattributed. |
 | `AgentMissing` | A BMH was found and no Agent carries its label, or the manual override names an Agent that does not exist. |
-| `Ambiguous` | One serial is on more than one BMH, more than one Agent carries the BMH label, resolvable DPUs on one DPUNode resolve to different hosts or Agents, or the manual override names an Agent linked to a different BMH. |
+| `Ambiguous` | Automatic discovery finds multiple BMHs for one serial or multiple Agents for one BMH, or resolvable DPUs on one DPUNode disagree about the host or Agent. |
 | `Unmapped` | The DPU has no serial, no BMH carries the serial, or a live DPUNode has no DPU object and no override. |
 | `Orphan` | A DPU references a DPUNode that does not exist. |
 
@@ -364,14 +372,14 @@ The specific state is the first failing step in the chain order: serial → BMH 
 
 When two resolvable DPUs on one `DPUNode` point at different hosts or Agents, all their rows become `Ambiguous` and unattributed. Unresolved members do not take part in that agreement check. That means one good DPU and one unresolved DPU can leave the good row `Mapped`; the gap is tracked in §11.
 
-When a serial appears on two BMHs, the result is always `Ambiguous`, whatever else is known about the claims. A stale claim and a transient scan error on the real owner look the same from the outside, so the operator never names one of them the owner; a wrong choice would name the wrong tenant and, on a held host, the wrong Node to drain. The row stays unattributed until an administrator clears the claim that does not belong (§10.4).
+Without an override, a serial claimed by two BMHs is `Ambiguous`. A stale claim and a transient scan error on the real owner look the same from the outside, so the operator never names one of them the owner; a wrong choice would name the wrong tenant and, on a held host, the wrong Node to drain. An administrator can correct the stale claim (§10.4) or explicitly select an Agent. Selecting an Agent bypasses discovery for the mapping; it does not repair the inventory.
 
 ### 9.4 Manual Agent override
 
 - `host.dpu.hcp.io/agent: <namespace>/<agent>` on the `DPUNode`. It belongs to the provider operator, and this operator never writes it.
-- If the serial chain found a BMH, the override is accepted only when the Agent's `agent-install.openshift.io/bmh` label and namespace match that BMH. Otherwise the result is `Ambiguous`.
-- If the serial chain found no BMH (for example the BMH was deleted or there is no DPU object), the override is accepted as an assertion by the provider operator. The Agent's cluster binding and Machine chain are still checked.
-- An override that names a missing Agent is `AgentMissing`. The system never falls back silently to another tenant.
+- The named Agent is the provider’s assertion for all DPUs on this `DPUNode`. The projector skips the BMH lookup, even if a different host or several hosts claim the serial. It still checks the Agent’s cluster binding and Machine chain.
+- `status.host` comes from the Agent’s BMH label if present. `bareMetalHostRef` is unset because the projector did not select a BMH.
+- A malformed override is `Invalid`; a missing Agent is `AgentMissing`. Neither falls back to a serial match. Remove the annotation to restore automatic mapping. The inventory controller continues to maintain BMH claims independently.
 - Anyone who can annotate `DPUNode`s can redirect attribution, so write access must be limited to provider administrators.
 
 ## 10. Published outputs and console behavior
@@ -446,7 +454,7 @@ The console chart ships a `dpuhostmappings-viewer` ClusterRole for this. The con
 - Error classes are `Unavailable` (network or 5xx, retried for this host every 30 seconds for five minutes and then every ten minutes until it succeeds), `Unsupported` and authentication errors (they don't clear without a change, so they wait for the next sweep), and `NotReady` (below).
 - A missing BMC Secret or unreadable credentials emits an event; it does not write the error annotation.
 - **BMC readiness race.** A BMC can answer Redfish before it has filled in its PCIe and NIC data. If the hardware inventory reports a DPU and the scan either does not report a serial the host claims or returns no serials at all, the result is `NotReady`: the host keeps its last good claim, retries every 30 seconds for five minutes, then waits for the sweep. If the inventory lists NICs and none of them is a DPU, the result settles as not found and the claim is cleared.
-- **A DPU that moved.** The host that lost it keeps the serial because it still lists DPU-class hardware, so the row stays `Ambiguous`. The operator does not poll for a move and never picks a claimant. An administrator removes `host.dpu.hcp.io/dpu-serials` from the host that no longer owns the DPU; the row updates at once, and the stored evidence does not restore the claim. A later scan writes the claim from what the BMC reports: it narrows to the DPUs still present, clears when the host no longer reports DPU hardware, and keeps the claim as `NotReady` when the host still reports DPU hardware but no managed serial. If the BMC still reports the moved serial, the scan writes it again — that is the hardware speaking, not a guess. Deleting a `DPUDevice` that no longer exists clears the claim the same way.
+- **A DPU that moved.** The host that lost it keeps the serial because it still lists DPU-class hardware, so automatic mapping stays `Ambiguous` if both hosts claim the serial. The operator does not poll for a move and never picks a claimant. An administrator removes `host.dpu.hcp.io/dpu-serials` from the host that no longer owns the DPU; the row updates at once, and the stored evidence does not restore the claim. A later scan writes the claim from what the BMC reports: it narrows to the DPUs still present, clears when the host no longer reports DPU hardware, and keeps the claim as `NotReady` when the host still reports DPU hardware but no managed serial. If the BMC still reports the moved serial, the scan writes it again — that is the hardware speaking, not a guess. Deleting a `DPUDevice` that no longer exists clears the claim the same way.
 - **A future source.** The evidence annotation is source-agnostic. Today the host BMC fills it. If the Assisted Agent inventory can carry PCIe serials, the same annotation can be filled from the Agent on its inventory events, and the BMC sweep can become a fallback. That needs the serial to exist host-side (PCI VPD or vendor tooling) and an assisted-service API field; neither is assumed here.
 
 ### 10.5 ACM console
@@ -474,7 +482,7 @@ Across all of these, the system shows what it can prove, hides nothing about a l
 | BMC unreadable or not ready | BMH error annotation or event. The DPU row is `Unmapped` if it had no serial before. | The scan retries. Last good serials are kept on transient errors. |
 | BMH deleted (for example to reinstall) | The serial chain stops, and the row is `Unmapped` and unattributed. The BMC Secret is also deleted. | Recreate the BMH and Secret. Until then, the manual override on the DPUNode is the only way to attribute it. |
 | BMH reused for different hardware | A stale serial is dropped once inspection shows no DPU. A competing claim is resolved by the rule in §9.3, or is `Ambiguous`. | Correct the BMH. Do not hand-edit serials. |
-| BMH recreated under the same name | A stale Agent still carries the BMH label, so the name-based match can attribute the new host to the old cluster and Node. | **Known gap.** Proposed check: compare the Agent inventory's system serial with the BMH hardware system serial; if either is missing or different, do not attribute. Not implemented in phase 1. |
+| BMH recreated under the same name | A stale Agent still carries the BMH label, so the name-based match can attribute the new host to the old cluster and Node. | Verify which Agent belongs to the replacement server. Remove the stale label or explicitly select the verified Agent on the DPUNode (§9.4). |
 | Agent deleted | `AgentMissing`. The host stays visible with no tenant. | A new Agent bound to the BMH restores the mapping. |
 | Two Agents claim the BMH | `Ambiguous`. | Remove the stale Agent, or set the override. |
 | Agent rebound to another cluster | Attribution follows the Agent at once. | Phase 2 approvals tied to the old Agent or cluster UID are invalid. |
@@ -490,7 +498,7 @@ Across all of these, the system shows what it can prove, hides nothing about a l
 | Hold annotation set to `false` before DPF armed it | DPF never writes `"true"` over it, so the hold is bypassed and DPF continues. The row showed `HoldPending` before. | Do not pre-set the annotation. Release only an armed hold. |
 | Hold annotation not a boolean (for example `no`) | `DrainRequired=True/HoldError`; DPF stops with an error. | Set it to `true` to keep holding, or to `false` after the drain. |
 | `DPUNodeMaintenance` deleted to release the hold | `HoldDeleting`. DPF parks the DPU while requestors remain and creates a new hold once the object is gone. A maintenance that already has `NodeEffectApplied=True` is the exception: its deletion finishes on its own at `Node Effect Removal`, and the row reads `HoldReleased`. | Release by setting the annotation to `false` after the drain, not by deleting the object. |
-| Held DPU with a broken mapping | `DrainRequired=True`, `Mapped` not `True`. The alert names no Node; the message gives the guidance for the reason. | `AgentUnbound` or `Unmapped` with no cluster: confirm out of band that the host has no OS, then release. `Invalid`, `AgentMissing`, `NodeJoining`, `Orphan`: a Node may run there; identify and drain it out of band, then release. `Ambiguous`: stop until the conflict is resolved or the host is drained out of band. Attribution never names a drain target, but it does not prove there is nothing to drain. |
+| Held DPU with a broken mapping | `DrainRequired=True`, `Mapped` not `True`. The alert names no Node; the message gives the guidance for the reason. | `AgentUnbound` or `Unmapped`: no tenant Node was identified. Before release, resolve the mapping and follow its drain guidance, independently identify and drain the affected Node, or confirm from provider records that the server is unused (§7.3). `Invalid`, `AgentMissing`, `NodeJoining`, `Orphan`: a Node may run there; identify and drain it out of band, then release. `Ambiguous`: stop until the conflict is resolved or the host is drained out of band. Attribution never names a drain target, but it does not prove there is nothing to drain. |
 | Outdated DPU deleted while its hold object is already applied (stale release) | The `<dpuNode>-hold` object stays while other requestors remain, with `NodeEffectApplied=True`. The replacement DPU is not held and shows `HoldSkipped`; its host may lose its data path undrained. `ReprovisionPending` warns before the delete. | Before deleting an outdated DPU, check the hold object (§7.4 step 2). If it is applied, drain first. If the row already shows `HoldSkipped`, check the host now. |
 | Outdated DPU under `RollingUpdate` | DPF deletes the DPU and tears down its worker before any hold, so the host loses its data path undrained. A not-Ready DPU at the hold is deleted at once, outside `maxUnavailable`. | Use `OnDelete` for `DPUSet`s that serve tenant hosts (§7.2). |
 | DPF deletes a DPU under `OnDelete` | Cluster-selector drift, an unselected device, or a deleted `DPUSet` or `DPUNode` deletes the DPU without the hold. | Treat those changes as disruptive: drain the affected hosts before making them. |
@@ -558,8 +566,7 @@ Phase 1 is visibility only. The tenant cluster administrator drains by hand afte
 - Redfish parsing across iDRAC layouts, serial normalization, and ignoring serials DPF doesn't manage.
 - Off-origin link rejection, each error class, the readiness race, and idempotent patches.
 - Every internal outcome, its bucket and its reason in §9.3, the serial tie-break, and conflicting DPUs on one DPUNode.
-- The override accepted, rejected and dead, and a cluster binding with a foreign namespace.
-- A BMH recreated under the same name with a stale Agent is not attributed once the system-serial check exists.
+- A provider-selected Agent bypasses serial claims; a malformed override or missing Agent never falls back. Cover a cluster binding with a foreign namespace separately.
 - Projection naming, labels, full-set garbage collection, the feature flag deleting every object, and the startup cleanup when APIs are missing.
 - `DrainRequired` from the hold annotation (`"true"`, `"false"`, the object missing, the object present before the hold is armed) on every row of the `DPUNode`. `ReprovisionPending` from `DPU.status.outdated`.
 
@@ -599,6 +606,5 @@ Phase 1 is visibility only. The tenant cluster administrator drains by hand afte
 10. **Copyable command.** Should the console offer a copyable drain command, or only the Node and cluster identity?
 11. **Approval identity.** If ACM carries a drain approval, how will the provider verify which tenant administrator approved it and for which Node?
 12. **Standalone tenant clusters.** Is a standalone tenant cluster in scope? If so, is it installed through the hub's Assisted/Agent flow, which this chain needs? An independent install needs a separate BMH → Node path.
-13. **System-serial evidence.** Does every fleet BMC expose `status.hardware.systemVendor.serialNumber`, and does every Agent inventory carry `system_vendor.serial_number`? If either is unreliable, the stale-Agent check needs another anchor.
-14. **Hold coverage.** Does every DPF operation that disrupts the host pass through the node effect? This design relies on it for DPU creation. A metadata-only node-effect rerun (`applyOnLabelChange`) is DPF-side configuration that `DPUDeployment` does not expose, so it is out of scope here. In-place reconfiguration and DPU recovery need checking. Anything that bypasses the hold needs its own drain point.
-15. **Who sets the guard rails.** Which component sets `nodeEffect.hold: true` and `strategy.type: OnDelete` on the `DPUSet`s that serve tenant hosts? Should this operator warn when one of them uses `RollingUpdate` or has no hold?
+13. **Hold coverage.** Does every DPF operation that disrupts the host pass through the node effect? This design relies on it for DPU creation. A metadata-only node-effect rerun (`applyOnLabelChange`) is DPF-side configuration that `DPUDeployment` does not expose, so it is out of scope here. In-place reconfiguration and DPU recovery need checking. Anything that bypasses the hold needs its own drain point.
+14. **Who sets the guard rails.** Which component sets `nodeEffect.hold: true` and `strategy.type: OnDelete` on the `DPUSet`s that serve tenant hosts? Should this operator warn when one of them uses `RollingUpdate` or has no hold?

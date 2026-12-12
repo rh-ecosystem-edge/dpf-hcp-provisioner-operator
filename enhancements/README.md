@@ -3,7 +3,7 @@
 Two documents, in order:
 
 1. [Single-hub zero-trust deployment](single-hub-zero-trust.md) — deployment context, one-hub topology, ownership, network requirements, the provisioning flow, and getting hosts onto DPUs. About 10 minutes.
-2. [Host reboot attribution and drain handoff](host-reboot-attribution.md) — the operator feature that maps DPF's node-effect hold and reboot requests to the tenant Node to drain: attribution chain, states, `DPUHostMapping` objects, console and phase 2. About 15 minutes.
+2. [DPU-to-host mapping](dpu-host-mapping.md) — how the operator links a DPU to its physical host and tenant Node, how it reports missing or conflicting links, and how the provider uses the mapping during maintenance. About 15 minutes.
 
 ## Diagrams
 
