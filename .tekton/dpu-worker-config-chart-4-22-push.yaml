@@ -186,7 +186,7 @@ spec:
               description: The image URL with a valid SemVer tag
           steps:
             - name: retag
-              image: quay.io/konflux-ci/tools@sha256:facb65b793680c1147c369c14c85eb1df311da4e855e7dacbac2543ded38d3bb
+              image: quay.io/konflux-ci/tools@sha256:ed1a862299945e8e1009f8028c215aed9dba094e37851fb3dd4ae999c3bee891
               script: |
                 #!/bin/bash
                 set -ex
