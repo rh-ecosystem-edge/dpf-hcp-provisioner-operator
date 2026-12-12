@@ -43,9 +43,34 @@ rules:
   - list
   - watch
 - apiGroups:
+  - agent-install.openshift.io
+  resources:
+  - agents
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
   - apps
   resources:
   - daemonsets
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - capi-provider.agent-install.openshift.io
+  - infrastructure.cluster.x-k8s.io
+  resources:
+  - agentmachines
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - cluster.x-k8s.io
+  resources:
+  - machines
   verbs:
   - get
   - list
@@ -156,6 +181,24 @@ rules:
   - patch
   - update
 - apiGroups:
+  - provisioning.dpu.hcp.io
+  resources:
+  - dpuhostmappings
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
+  - provisioning.dpu.hcp.io
+  resources:
+  - dpuhostmappings/status
+  verbs:
+  - get
+  - update
+- apiGroups:
   - provisioning.dpu.nvidia.com
   resources:
   - dpuclusters
@@ -169,6 +212,8 @@ rules:
   - provisioning.dpu.nvidia.com
   resources:
   - dpudevices
+  - dpunodemaintenances
+  - dpunodes
   - dpus
   verbs:
   - get

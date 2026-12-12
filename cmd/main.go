@@ -34,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
@@ -56,6 +57,7 @@ import (
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/bmhinventory"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/csrapproval"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/dpucluster"
+	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/dpuhostmapping"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/dpuservicetemplate"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/finalizer"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/hostedcluster"
@@ -220,6 +222,16 @@ func main() {
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "4ebdb3db.dpu.hcp.io",
+		// The projector reads Agent, AgentMachine and Machine as unstructured
+		// objects. Without this the client bypasses the informers it already
+		// runs and calls the apiserver on every reconcile.
+		NewClient: func(config *rest.Config, options crclient.Options) (crclient.Client, error) {
+			if options.Cache == nil {
+				options.Cache = &crclient.CacheOptions{}
+			}
+			options.Cache.Unstructured = true
+			return crclient.New(config, options)
+		},
 		Cache: cache.Options{
 			ByObject: map[crclient.Object]cache.ByObject{
 				&corev1.ConfigMap{}: {
@@ -375,6 +387,25 @@ func main() {
 		}
 	} else {
 		setupLog.Info("BareMetalHost API not found; BMH inventory resolver disabled")
+	}
+
+	if apis, supported, err := dpuhostmapping.DiscoverAPIs(mgr.GetRESTMapper()); err != nil {
+		setupLog.Error(err, "unable to discover DPU host mapping APIs")
+		os.Exit(1)
+	} else if supported {
+		setupLog.Info("DPU host mapping APIs selected",
+			"machine", apis.Machine.String(), "agentMachine", apis.AgentMachine.String())
+		dpuHostMappingReconciler := &dpuhostmapping.Reconciler{
+			Client:          client,
+			MachineGVK:      apis.Machine,
+			AgentMachineGVK: apis.AgentMachine,
+		}
+		if err := dpuHostMappingReconciler.SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "DPUHostMapping")
+			os.Exit(1)
+		}
+	} else {
+		setupLog.Info("DPU host mapping APIs not found; controller disabled")
 	}
 	// +kubebuilder:scaffold:builder
 

@@ -1,0 +1,980 @@
+package dpuhostmapping
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
+	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	operatorv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
+	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/hostmapping"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+)
+
+const (
+	testAgentName       = "agent-1"
+	testBMHName         = "nvd-srv-23"
+	testTenantNamespace = "clusters-tenant"
+)
+
+// The served versions the test reconciler uses, as DiscoverAPIs would select.
+var (
+	testAgentMachineGVK = schema.GroupVersionKind{
+		Group: "capi-provider.agent-install.openshift.io", Version: "v1beta1", Kind: "AgentMachine",
+	}
+	testMachineGVK = schema.GroupVersionKind{Group: "cluster.x-k8s.io", Version: "v1beta2", Kind: "Machine"}
+)
+
+type hostFixture struct {
+	bmhName       string
+	nodeName      string
+	serial        string
+	agentName     string
+	machineName   string
+	mcName        string
+	nodeRef       string
+	agentCluster  string
+	bmhSerial     string
+	dpuCluster    string
+	extraBMH      bool
+	orphanDPU     bool
+	live          bool
+	omitBMH       bool
+	omitAgent     bool
+	omitAgentMach bool
+	omitNodeRef   bool
+
+	// omitNodeCondition leaves only the annotation on the DPUNode, without the
+	// RebootInProgress=True/WaitForExternalReboot condition DPF sets with it.
+	omitNodeCondition bool
+	// dpuPhase sets the DPU phase.
+	dpuPhase string
+	// staleDPURebooted puts Rebooted=False/WaitingForManualPowerCycleOrReboot
+	// on the DPU at this time. DPF leaves it there after the DPU is Ready and
+	// does not move it when it asks again, so it is not a request time.
+	staleDPURebooted time.Time
+	// shadowNode adds a same-named DPUNode in another namespace.
+	shadowNode bool
+	// agentBMC sets the Agent inventory BMC address; the mapping no longer
+	// consults it, and a test keeps it as a negative control.
+	agentBMC string
+	// agentUnbound leaves the Agent without a cluster binding.
+	agentUnbound bool
+	// ownerUID overrides the Machine owner UID (default machine-uid).
+	ownerUID string
+	// omitDPU removes the DPU object while keeping the live DPUNode.
+	omitDPU bool
+	// agentBMHLabel overrides the Agent's agent-install.openshift.io/bmh label.
+	agentBMHLabel string
+	// hostNamespace holds the BMH and the Agent (default clusters-tenant). On
+	// HyperShift it is the shared hardware namespace.
+	hostNamespace string
+	// machineNamespace holds the AgentMachine and Machine and is the
+	// namespace of the Agent's clusterDeploymentName (default
+	// clusters-tenant). On HyperShift it is the hosted control-plane namespace.
+	machineNamespace string
+}
+
+func defaultFixture() hostFixture {
+	return hostFixture{
+		bmhName:     testBMHName,
+		nodeName:    "dpu-node-worker-1",
+		serial:      "MT2536600EMJ",
+		agentName:   testAgentName,
+		machineName: "tenant-workers-zjx7t-6xq4z",
+		mcName:      testClusterName,
+		nodeRef:     testNodeName,
+		live:        true,
+	}
+}
+
+func fixtureObjects(f hostFixture) []client.Object {
+	if f.serial == "" {
+		f.serial = "MT2536600EMJ"
+	}
+	device := strings.ToLower(f.serial)
+	if f.hostNamespace == "" {
+		f.hostNamespace = testTenantNamespace
+	}
+	if f.machineNamespace == "" {
+		f.machineNamespace = testTenantNamespace
+	}
+	objs := make([]client.Object, 0, 8)
+
+	if !f.omitBMH {
+		serial := f.serial
+		if f.bmhSerial != "" {
+			serial = f.bmhSerial
+		}
+		objs = append(objs, &bmov1alpha1.BareMetalHost{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      f.bmhName,
+				Namespace: f.hostNamespace,
+				UID:       types.UID("bmh-uid"),
+				Annotations: map[string]string{
+					hostmapping.BMHSerialsAnnotation: serial,
+				},
+			},
+			Spec: bmov1alpha1.BareMetalHostSpec{
+				BMC: bmov1alpha1.BMCDetails{
+					Address:                        "redfish-virtualmedia+https://10.6.136.2",
+					CredentialsName:                f.bmhName + "-bmc-secret",
+					DisableCertificateVerification: true,
+				},
+			},
+		})
+	}
+
+	if f.extraBMH {
+		objs = append(objs, &bmov1alpha1.BareMetalHost{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "nvd-srv-99",
+				Namespace: f.hostNamespace,
+				Annotations: map[string]string{
+					hostmapping.BMHSerialsAnnotation: f.serial,
+				},
+			},
+			Spec: bmov1alpha1.BareMetalHostSpec{
+				BMC: bmov1alpha1.BMCDetails{
+					Address:         "redfish-virtualmedia+https://10.6.136.9",
+					CredentialsName: "nvd-srv-99-bmc-secret",
+				},
+			},
+		})
+	}
+
+	objs = append(objs, &provisioningv1alpha1.DPUDevice{
+		ObjectMeta: metav1.ObjectMeta{Name: device, Namespace: "dpf-operator-system"},
+		Spec:       provisioningv1alpha1.DPUDeviceSpec{SerialNumber: f.serial},
+	})
+	nodeName := f.nodeName
+	if f.orphanDPU {
+		nodeName = ""
+	}
+	if !f.omitDPU {
+		objs = append(objs, &provisioningv1alpha1.DPU{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      f.nodeName + "-" + device,
+				Namespace: "dpf-operator-system",
+				UID:       types.UID("dpu-uid"),
+			},
+			Spec: provisioningv1alpha1.DPUSpec{
+				DPUNodeName:   nodeName,
+				DPUDeviceName: device,
+				SerialNumber:  f.serial,
+				Cluster:       provisioningv1alpha1.K8sCluster{Name: f.dpuCluster},
+			},
+			Status: func() provisioningv1alpha1.DPUStatus {
+				status := provisioningv1alpha1.DPUStatus{Phase: provisioningv1alpha1.DPUPhase(f.dpuPhase)}
+				if f.staleDPURebooted.IsZero() {
+					return status
+				}
+				status.Conditions = []metav1.Condition{{
+					Type:               string(provisioningv1alpha1.DPUCondRebooted),
+					Status:             metav1.ConditionFalse,
+					Reason:             "WaitingForManualPowerCycleOrReboot",
+					LastTransitionTime: metav1.NewTime(f.staleDPURebooted),
+				}}
+				return status
+			}(),
+		})
+	}
+
+	node := &provisioningv1alpha1.DPUNode{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      f.nodeName,
+			Namespace: "dpf-operator-system",
+			UID:       types.UID("dpunode-uid"),
+		},
+		Spec: provisioningv1alpha1.DPUNodeSpec{
+			DPUs: []provisioningv1alpha1.DPURef{{Name: device}},
+		},
+	}
+	if f.live {
+		node.Spec.NodeRebootMethod = &provisioningv1alpha1.NodeRebootMethod{External: &provisioningv1alpha1.External{}}
+		node.Annotations = map[string]string{
+			provisioningv1alpha1.DPUNodeExternalRebootRequiredAnnotation: "",
+		}
+		if !f.omitNodeCondition {
+			since := metav1.NewTime(time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC))
+			node.Status.Conditions = []metav1.Condition{{
+				Type:               string(provisioningv1alpha1.DPUNodeConditionRebootInProgress),
+				Status:             metav1.ConditionTrue,
+				Reason:             ReasonWaitForExternalReboot,
+				LastTransitionTime: since,
+			}}
+		}
+	}
+	objs = append(objs, node)
+
+	if f.shadowNode {
+		// Same name in another namespace, live: the map must not bind this DPU
+		// to it.
+		objs = append(objs, &provisioningv1alpha1.DPUNode{
+			ObjectMeta: metav1.ObjectMeta{Name: f.nodeName, Namespace: "other"},
+			Spec: provisioningv1alpha1.DPUNodeSpec{
+				NodeRebootMethod: &provisioningv1alpha1.NodeRebootMethod{External: &provisioningv1alpha1.External{}},
+			},
+			Status: provisioningv1alpha1.DPUNodeStatus{Conditions: []metav1.Condition{{
+				Type:   string(provisioningv1alpha1.DPUNodeConditionRebootInProgress),
+				Status: metav1.ConditionTrue,
+				Reason: ReasonWaitForExternalReboot,
+			}}},
+		})
+		shadow := objs[len(objs)-1].(*provisioningv1alpha1.DPUNode)
+		shadow.Annotations = map[string]string{
+			provisioningv1alpha1.DPUNodeExternalRebootRequiredAnnotation: "",
+		}
+	}
+
+	if !f.omitAgent {
+		cluster := f.agentCluster
+		if cluster == "" {
+			cluster = f.mcName
+		}
+		if f.agentUnbound {
+			cluster = ""
+		}
+		bmhLabel := f.bmhName
+		if f.agentBMHLabel != "" {
+			bmhLabel = f.agentBMHLabel
+		}
+		metadata := map[string]any{
+			"name":      f.agentName,
+			"namespace": f.hostNamespace,
+			"uid":       "agent-uid",
+			"labels": map[string]any{
+				agentBMHLabel:        bmhLabel,
+				agentMachineRefLabel: f.machineName,
+			},
+			"annotations": map[string]any{
+				agentMachineRefNamespaceAnnotation: f.machineNamespace,
+			},
+		}
+		binding := map[string]any{"name": cluster, "namespace": f.machineNamespace}
+		agent := map[string]any{
+			"apiVersion": agentGVK.GroupVersion().String(),
+			"kind":       agentGVK.Kind,
+			"metadata":   metadata,
+			"spec": map[string]any{
+				"clusterDeploymentName": binding,
+			},
+		}
+		if f.agentBMC != "" {
+			agent["status"] = map[string]any{
+				"inventory": map[string]any{"bmcAddress": f.agentBMC},
+			}
+		}
+		objs = append(objs, &unstructured.Unstructured{Object: agent})
+	}
+
+	if !f.omitAgentMach {
+		ownerUID := f.ownerUID
+		if ownerUID == "" {
+			ownerUID = "machine-uid"
+		}
+		objs = append(objs, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": testAgentMachineGVK.GroupVersion().String(),
+			"kind":       testAgentMachineGVK.Kind,
+			"metadata": map[string]any{
+				"name":      f.machineName,
+				"namespace": f.machineNamespace,
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": "cluster.x-k8s.io/v1beta1",
+					"kind":       "Machine",
+					"name":       f.machineName,
+					"uid":        ownerUID,
+					"controller": true,
+				}},
+			},
+			"status": map[string]any{
+				"agentRef": map[string]any{
+					"namespace": f.hostNamespace,
+					"name":      f.agentName,
+				},
+			},
+		}})
+
+		status := map[string]any{}
+		if !f.omitNodeRef {
+			status["nodeRef"] = map[string]any{"name": f.nodeRef}
+		}
+		objs = append(objs, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": testMachineGVK.GroupVersion().String(),
+			"kind":       testMachineGVK.Kind,
+			"metadata": map[string]any{
+				"name":      f.machineName,
+				"namespace": f.machineNamespace,
+				"uid":       "machine-uid",
+			},
+			"status": status,
+		}})
+	}
+
+	return objs
+}
+
+func newReconciler(t *testing.T, objs ...client.Object) (*Reconciler, client.Client) {
+	t.Helper()
+	return newReconcilerWithInterceptor(t, interceptor.Funcs{}, objs...)
+}
+
+func newReconcilerWithInterceptor(t *testing.T, funcs interceptor.Funcs, objs ...client.Object) (*Reconciler, client.Client) {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{
+		provisioningv1alpha1.AddToScheme,
+		bmov1alpha1.AddToScheme,
+		operatorv1alpha1.AddToScheme,
+	} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, gvk := range []schema.GroupVersionKind{agentGVK, testAgentMachineGVK, testMachineGVK} {
+		scheme.AddKnownTypeWithName(gvk, &unstructured.Unstructured{})
+		scheme.AddKnownTypeWithName(gvk.GroupVersion().WithKind(gvk.Kind+"List"), &unstructured.UnstructuredList{})
+	}
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(objs...).
+		// The real CRD has a status subresource: Update ignores status and
+		// Status().Update ignores everything else.
+		WithStatusSubresource(&operatorv1alpha1.DPUHostMapping{}).
+		WithIndex(&bmov1alpha1.BareMetalHost{}, bmhSerialIndexField, bmhSerialIndex).
+		WithInterceptorFuncs(funcs).
+		Build()
+	return &Reconciler{Client: c, MachineGVK: testMachineGVK, AgentMachineGVK: testAgentMachineGVK}, c
+}
+
+func disabledDPUHostMappingConfig() *operatorv1alpha1.DPFHCPProvisionerConfig {
+	return &operatorv1alpha1.DPFHCPProvisionerConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: operatorv1alpha1.DefaultConfigName},
+		Spec:       operatorv1alpha1.DPFHCPProvisionerConfigSpec{DPUHostMappingEnabled: ptr.To(false)},
+	}
+}
+
+func reconcileProjection(t *testing.T, r *Reconciler) {
+	t.Helper()
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: projectorKey}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const (
+	testDPFNamespace  = "dpf-operator-system"
+	testDPUName       = "dpu-node-worker-1-mt2536600emj"
+	testDPUNodeName   = "dpu-node-worker-1"
+	testNodeRowName   = "node-dpu-node-worker-1"
+	testFixtureSince  = "2026-12-02T10:00:00Z"
+	testMachineAPIVer = "cluster.x-k8s.io/v1beta2"
+)
+
+func findProjection(t *testing.T, c client.Client, name string) *operatorv1alpha1.DPUHostMapping {
+	t.Helper()
+	var obj operatorv1alpha1.DPUHostMapping
+	err := c.Get(context.Background(), types.NamespacedName{Namespace: testDPFNamespace, Name: name}, &obj)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &obj
+}
+
+func managedProjections(t *testing.T, c client.Client) []operatorv1alpha1.DPUHostMapping {
+	t.Helper()
+	var list operatorv1alpha1.DPUHostMappingList
+	if err := c.List(context.Background(), &list); err != nil {
+		t.Fatal(err)
+	}
+	return list.Items
+}
+
+func condition(t *testing.T, obj *operatorv1alpha1.DPUHostMapping, conditionType string) metav1.Condition {
+	t.Helper()
+	found := meta.FindStatusCondition(obj.Status.Conditions, conditionType)
+	if found == nil {
+		t.Fatalf("condition %s missing: %#v", conditionType, obj.Status.Conditions)
+	}
+	return *found
+}
+
+func staleMapping(namespace, name string) *operatorv1alpha1.DPUHostMapping {
+	return &operatorv1alpha1.DPUHostMapping{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+		Spec:       operatorv1alpha1.DPUHostMappingSpec{DPUName: name},
+	}
+}
+
+func TestProjectCreatesARowNextToItsDPU(t *testing.T) {
+	r, c := newReconciler(t, fixtureObjects(defaultFixture())...)
+	reconcileProjection(t, r)
+
+	obj := findProjection(t, c, testDPUName)
+	if obj == nil {
+		t.Fatalf("projections = %#v", managedProjections(t, c))
+	}
+	if obj.Spec.DPUName != testDPUName || obj.Spec.DPUNodeName != testDPUNodeName {
+		t.Fatalf("spec = %#v, want the DPU and its DPUNode", obj.Spec)
+	}
+	wantOwner := metav1.OwnerReference{
+		APIVersion: provisioningv1alpha1.GroupVersion.String(),
+		Kind:       provisioningv1alpha1.DPUKind,
+		Name:       testDPUName,
+		UID:        types.UID("dpu-uid"),
+	}
+	if len(obj.OwnerReferences) != 1 || obj.OwnerReferences[0] != wantOwner {
+		t.Fatalf("ownerReferences = %#v, want %#v without blockOwnerDeletion", obj.OwnerReferences, wantOwner)
+	}
+	if obj.Labels[clusterLabel] != testClusterName || obj.Labels[dpuNodeLabel] != testDPUNodeName {
+		t.Fatalf("labels = %#v", obj.Labels)
+	}
+	if obj.Status.Cluster != testClusterName || obj.Status.Host != testBMHName || obj.Status.Node != testNodeName {
+		t.Fatalf("status = %#v, want the resolved host", obj.Status)
+	}
+	if ref := obj.Status.MachineRef; ref == nil || ref.APIVersion != testMachineAPIVer || ref.Kind != "Machine" {
+		t.Fatalf("machineRef = %#v, want a typed reference", ref)
+	}
+	if ref := obj.Status.BareMetalHostRef; ref == nil || ref.Kind != "BareMetalHost" || ref.Name != testBMHName {
+		t.Fatalf("bareMetalHostRef = %#v", ref)
+	}
+
+	mapped := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionMapped)
+	if mapped.Status != metav1.ConditionTrue || mapped.Reason != ReasonSynced || mapped.Message == "" {
+		t.Fatalf("Mapped = %#v, want True/Synced with a message", mapped)
+	}
+	reboot := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionRebootRequired)
+	if reboot.Status != metav1.ConditionTrue || reboot.Reason != operatorv1alpha1.DPUHostMappingReasonExternalRebootRequested {
+		t.Fatalf("RebootRequired = %#v, want True", reboot)
+	}
+	if got := reboot.LastTransitionTime.UTC().Format(time.RFC3339); got != testFixtureSince {
+		t.Fatalf("RebootRequired lastTransitionTime = %s, want DPF's request time %s", got, testFixtureSince)
+	}
+}
+
+// The Mapped status follows from the reason alone; the console derives its own
+// grouping from status and reason.
+func TestMappedConditionStatusFollowsTheReason(t *testing.T) {
+	tests := []struct {
+		reason string
+		want   metav1.ConditionStatus
+	}{
+		{ReasonSynced, metav1.ConditionTrue},
+		{ReasonNodeJoining, metav1.ConditionUnknown},
+		{ReasonAgentUnbound, metav1.ConditionUnknown},
+		{ReasonAmbiguous, metav1.ConditionFalse},
+		{ReasonInvalid, metav1.ConditionFalse},
+		{ReasonAgentMissing, metav1.ConditionFalse},
+		{ReasonUnmapped, metav1.ConditionFalse},
+		{ReasonOrphan, metav1.ConditionFalse},
+	}
+	for _, test := range tests {
+		t.Run(test.reason, func(t *testing.T) {
+			got := mappedCondition(&HostMapEntry{Reason: test.reason}, 3)
+			if got.Status != test.want || got.Reason != test.reason || got.ObservedGeneration != 3 {
+				t.Fatalf("Mapped = %s/%s gen %d, want %s/%s gen 3",
+					got.Status, got.Reason, got.ObservedGeneration, test.want, test.reason)
+			}
+		})
+	}
+}
+
+func TestProjectMappedConditionFollowsTheReason(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		mutate     func(*hostFixture)
+		wantStatus metav1.ConditionStatus
+		wantReason string
+	}{
+		{"NodeJoining is Unknown", func(f *hostFixture) { f.omitNodeRef = true }, metav1.ConditionUnknown, ReasonNodeJoining},
+		{"AgentUnbound is Unknown", func(f *hostFixture) { f.agentUnbound = true }, metav1.ConditionUnknown, ReasonAgentUnbound},
+		{"Ambiguous is False", func(f *hostFixture) { f.extraBMH = true }, metav1.ConditionFalse, ReasonAmbiguous},
+		{"AgentMissing is False", func(f *hostFixture) { f.omitAgent = true }, metav1.ConditionFalse, ReasonAgentMissing},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := defaultFixture()
+			test.mutate(&fixture)
+			r, c := newReconciler(t, fixtureObjects(fixture)...)
+			reconcileProjection(t, r)
+
+			obj := findProjection(t, c, testDPUName)
+			if obj == nil {
+				t.Fatal("projection missing")
+			}
+			mapped := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionMapped)
+			if mapped.Status != test.wantStatus || mapped.Reason != test.wantReason {
+				t.Fatalf("Mapped = %s/%s, want %s/%s", mapped.Status, mapped.Reason, test.wantStatus, test.wantReason)
+			}
+			// Reboot state stays independent of mapping health.
+			if reboot := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionRebootRequired); reboot.Status != metav1.ConditionTrue {
+				t.Fatalf("RebootRequired = %s, want True while the mapping is %s", reboot.Status, mapped.Reason)
+			}
+		})
+	}
+}
+
+// RebootRequired's lastTransitionTime is DPF's request time only when the
+// DPUNode carries RebootInProgress=True/WaitForExternalReboot, as DPF sets it.
+// Otherwise it is when the operator first observed the request. The DPU's
+// Rebooted=False/WaitingForManualPowerCycleOrReboot condition is never used:
+// it survives on a Ready DPU and its time does not move on a new request.
+func TestProjectRebootTransitionTime(t *testing.T) {
+	observed := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name   string
+		mutate func(*hostFixture)
+		want   time.Time
+	}{
+		{
+			name: "no DPUNode condition and a stale DPU condition uses the observed time",
+			mutate: func(f *hostFixture) {
+				f.omitNodeCondition = true
+				f.staleDPURebooted = time.Date(2026, 12, 4, 7, 0, 0, 0, time.UTC)
+			},
+			want: observed,
+		},
+		{
+			name: "the DPUNode condition wins over an older DPU condition",
+			mutate: func(f *hostFixture) {
+				f.staleDPURebooted = time.Date(2026, 11, 30, 7, 0, 0, 0, time.UTC)
+			},
+			want: mustParse(t, testFixtureSince),
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := defaultFixture()
+			test.mutate(&fixture)
+			clock := observed
+			r, c := newReconciler(t, fixtureObjects(fixture)...)
+			r.Now = func() time.Time { return clock }
+			reconcileProjection(t, r)
+
+			reboot := condition(t, findProjection(t, c, testDPUName), operatorv1alpha1.DPUHostMappingConditionRebootRequired)
+			if reboot.Status != metav1.ConditionTrue || !reboot.LastTransitionTime.Time.Equal(test.want) {
+				t.Fatalf("RebootRequired = %s at %s, want True at %s", reboot.Status, reboot.LastTransitionTime.UTC(), test.want)
+			}
+
+			// A later run keeps the first time while the request stands.
+			clock = clock.Add(time.Hour)
+			reconcileProjection(t, r)
+			reboot = condition(t, findProjection(t, c, testDPUName), operatorv1alpha1.DPUHostMappingConditionRebootRequired)
+			if !reboot.LastTransitionTime.Time.Equal(test.want) {
+				t.Fatalf("RebootRequired lastTransitionTime moved to %s, want %s", reboot.LastTransitionTime.UTC(), test.want)
+			}
+		})
+	}
+}
+
+func TestProjectClearsRebootWithoutTouchingMapped(t *testing.T) {
+	r, c := newReconciler(t, fixtureObjects(defaultFixture())...)
+	reconcileProjection(t, r)
+	before := condition(t, findProjection(t, c, testDPUName), operatorv1alpha1.DPUHostMappingConditionMapped)
+
+	var node provisioningv1alpha1.DPUNode
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testDPFNamespace, Name: testDPUNodeName}, &node); err != nil {
+		t.Fatal(err)
+	}
+	delete(node.Annotations, provisioningv1alpha1.DPUNodeExternalRebootRequiredAnnotation)
+	if err := c.Update(context.Background(), &node); err != nil {
+		t.Fatal(err)
+	}
+	reconcileProjection(t, r)
+
+	obj := findProjection(t, c, testDPUName)
+	reboot := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionRebootRequired)
+	if reboot.Status != metav1.ConditionFalse || reboot.Reason != operatorv1alpha1.DPUHostMappingReasonNoRebootRequested {
+		t.Fatalf("RebootRequired = %#v, want False", reboot)
+	}
+	after := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionMapped)
+	if !after.LastTransitionTime.Equal(&before.LastTransitionTime) {
+		t.Fatalf("Mapped lastTransitionTime moved from %s to %s with no mapping change",
+			before.LastTransitionTime, after.LastTransitionTime)
+	}
+}
+
+func holdMaintenance(node, value string) *provisioningv1alpha1.DPUNodeMaintenance {
+	annotations := map[string]string{}
+	if value != "" {
+		annotations[NodeEffectHoldAnnotation] = value
+	}
+	return &provisioningv1alpha1.DPUNodeMaintenance{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        HoldMaintenanceName(node),
+			Namespace:   testDPFNamespace,
+			UID:         types.UID("maintenance-uid"),
+			Annotations: annotations,
+		},
+		Spec: provisioningv1alpha1.DPUNodeMaintenanceSpec{DPUNodeName: node},
+	}
+}
+
+func TestProjectDrainRequired(t *testing.T) {
+	observed := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name        string
+		maintenance *provisioningv1alpha1.DPUNodeMaintenance
+		wantStatus  metav1.ConditionStatus
+		wantReason  string
+	}{
+		{
+			name:        "armed hold",
+			maintenance: holdMaintenance(testDPUNodeName, "true"),
+			wantStatus:  metav1.ConditionTrue,
+			wantReason:  operatorv1alpha1.DPUHostMappingReasonNodeEffectHold,
+		},
+		{
+			name:        "released hold",
+			maintenance: holdMaintenance(testDPUNodeName, "false"),
+			wantStatus:  metav1.ConditionFalse,
+			wantReason:  operatorv1alpha1.DPUHostMappingReasonHoldReleased,
+		},
+		{
+			name:        "object exists but the gates have not armed it",
+			maintenance: holdMaintenance(testDPUNodeName, ""),
+			wantStatus:  metav1.ConditionFalse,
+			wantReason:  operatorv1alpha1.DPUHostMappingReasonHoldPending,
+		},
+		{
+			name:        "no maintenance object",
+			maintenance: nil,
+			wantStatus:  metav1.ConditionFalse,
+			wantReason:  operatorv1alpha1.DPUHostMappingReasonNoHold,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			objs := fixtureObjects(defaultFixture())
+			if test.maintenance != nil {
+				objs = append(objs, test.maintenance)
+			}
+			r, c := newReconciler(t, objs...)
+			r.Now = func() time.Time { return observed }
+			reconcileProjection(t, r)
+
+			projection := findProjection(t, c, testDPUName)
+			drain := condition(t, projection, operatorv1alpha1.DPUHostMappingConditionDrainRequired)
+			if drain.Status != test.wantStatus || drain.Reason != test.wantReason {
+				t.Fatalf("DrainRequired = %s/%s, want %s/%s", drain.Status, drain.Reason, test.wantStatus, test.wantReason)
+			}
+			// The object is linked whenever it exists, whatever the annotation
+			// says, so the page can point a person at it.
+			if test.maintenance == nil {
+				if projection.Status.HoldRef != nil {
+					t.Fatalf("HoldRef = %#v, want none", projection.Status.HoldRef)
+				}
+			} else if projection.Status.HoldRef == nil ||
+				projection.Status.HoldRef.Name != test.maintenance.Name ||
+				projection.Status.HoldRef.Namespace != test.maintenance.Namespace ||
+				projection.Status.HoldRef.Kind != provisioningv1alpha1.DPUNodeMaintenanceKind {
+				t.Fatalf("HoldRef = %#v, want %s/%s", projection.Status.HoldRef, test.maintenance.Namespace, test.maintenance.Name)
+			}
+			if test.wantStatus == metav1.ConditionTrue {
+				if !drain.LastTransitionTime.Time.Equal(observed) {
+					t.Fatalf("DrainRequired time = %s, want the observed %s", drain.LastTransitionTime.UTC(), observed)
+				}
+				// An unchanged hold keeps the first time.
+				r.Now = func() time.Time { return observed.Add(time.Hour) }
+				reconcileProjection(t, r)
+				again := condition(t, findProjection(t, c, testDPUName), operatorv1alpha1.DPUHostMappingConditionDrainRequired)
+				if !again.LastTransitionTime.Time.Equal(observed) {
+					t.Fatalf("DrainRequired time moved to %s", again.LastTransitionTime.UTC())
+				}
+			}
+		})
+	}
+}
+
+func TestProjectDrainRequiredIndependentOfTheMapping(t *testing.T) {
+	// An unattributed held DPU still reports the hold, and names no node.
+	fixture := defaultFixture()
+	fixture.agentUnbound = true
+	r, c := newReconciler(t, append(fixtureObjects(fixture), holdMaintenance(testDPUNodeName, "true"))...)
+	reconcileProjection(t, r)
+
+	obj := findProjection(t, c, testDPUName)
+	drain := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionDrainRequired)
+	if drain.Status != metav1.ConditionTrue {
+		t.Fatalf("DrainRequired = %s, want True for an unattributed hold", drain.Status)
+	}
+	if !strings.Contains(drain.Message, "No tenant Node was identified") || strings.Contains(drain.Message, "Drain node") {
+		t.Fatalf("message = %q, want no drain target", drain.Message)
+	}
+	if condition(t, obj, operatorv1alpha1.DPUHostMappingConditionMapped).Status != metav1.ConditionUnknown {
+		t.Fatal("the hold must not change the mapping health")
+	}
+}
+
+func TestProjectReprovisionPending(t *testing.T) {
+	drift := time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
+	fixture := defaultFixture()
+	objs := fixtureObjects(fixture)
+	for _, obj := range objs {
+		if dpu, ok := obj.(*provisioningv1alpha1.DPU); ok {
+			dpu.Status.Outdated = &provisioningv1alpha1.DPUOutdated{
+				TimeStamp: metav1.NewTime(drift),
+				Reason:    provisioningv1alpha1.DPUOutdatedReasonBFB,
+				Message:   "DPU template has changed (BFB: bf-bundle -> bf-bundle-v2).",
+			}
+		}
+	}
+	r, c := newReconciler(t, objs...)
+	reconcileProjection(t, r)
+
+	reprovision := condition(t, findProjection(t, c, testDPUName), operatorv1alpha1.DPUHostMappingConditionReprovisionPending)
+	if reprovision.Status != metav1.ConditionTrue ||
+		reprovision.Reason != provisioningv1alpha1.DPUOutdatedReasonBFB {
+		t.Fatalf("ReprovisionPending = %s/%s, want True/%s",
+			reprovision.Status, reprovision.Reason, provisioningv1alpha1.DPUOutdatedReasonBFB)
+	}
+	if !reprovision.LastTransitionTime.Time.Equal(drift) {
+		t.Fatalf("ReprovisionPending time = %s, want DPF's %s", reprovision.LastTransitionTime.UTC(), drift)
+	}
+}
+
+func TestProjectPublishesTheDPUPhase(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.dpuPhase = string(provisioningv1alpha1.DPUOSInstalling)
+	r, c := newReconciler(t, fixtureObjects(fixture)...)
+	reconcileProjection(t, r)
+
+	obj := findProjection(t, c, testDPUName)
+	if obj.Status.DPUPhase != string(provisioningv1alpha1.DPUOSInstalling) {
+		t.Fatalf("DPUPhase = %q, want %q", obj.Status.DPUPhase, provisioningv1alpha1.DPUOSInstalling)
+	}
+}
+
+func TestProjectReprovisionPendingFalseWhenUpToDate(t *testing.T) {
+	r, c := newReconciler(t, fixtureObjects(defaultFixture())...)
+	reconcileProjection(t, r)
+
+	reprovision := condition(t, findProjection(t, c, testDPUName), operatorv1alpha1.DPUHostMappingConditionReprovisionPending)
+	if reprovision.Status != metav1.ConditionFalse ||
+		reprovision.Reason != operatorv1alpha1.DPUHostMappingReasonUpToDate {
+		t.Fatalf("ReprovisionPending = %s/%s, want False/%s",
+			reprovision.Status, reprovision.Reason, operatorv1alpha1.DPUHostMappingReasonUpToDate)
+	}
+}
+
+func TestProjectDeletesEverythingNotDesired(t *testing.T) {
+	// The whole type is the projector's output: any DPUHostMapping that is not
+	// a current row goes away, whoever created it.
+	stale := staleMapping(testDPFNamespace, "dpu-node-worker-9-old")
+	foreign := staleMapping("other", "user-owned")
+	objs := append(fixtureObjects(defaultFixture()), stale, foreign)
+	r, c := newReconciler(t, objs...)
+	reconcileProjection(t, r)
+
+	got := managedProjections(t, c)
+	if len(got) != 1 || got[0].Name != testDPUName {
+		t.Fatalf("projections = %#v, want only the current row", got)
+	}
+}
+
+func TestProjectRemovesEverythingWhenDisabled(t *testing.T) {
+	stale := staleMapping(testDPFNamespace, testDPUName)
+	objs := append(fixtureObjects(defaultFixture()), stale, disabledDPUHostMappingConfig())
+	r, c := newReconciler(t, objs...)
+	reconcileProjection(t, r)
+
+	if got := managedProjections(t, c); len(got) != 0 {
+		t.Fatalf("projections = %#v, want none while disabled", got)
+	}
+}
+
+func TestProjectUnattributedRow(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.agentUnbound = true
+	r, c := newReconciler(t, fixtureObjects(fixture)...)
+	reconcileProjection(t, r)
+
+	obj := findProjection(t, c, testDPUName)
+	if obj == nil {
+		t.Fatal("projection missing")
+	}
+	if obj.Status.Cluster != "" {
+		t.Fatalf("cluster = %q, want unattributed", obj.Status.Cluster)
+	}
+	if obj.Labels[clusterLabel] != unattributedLabel {
+		t.Fatalf("cluster label = %q, want %q", obj.Labels[clusterLabel], unattributedLabel)
+	}
+}
+
+func TestProjectNodeOnlyRow(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.omitDPU = true
+	r, c := newReconciler(t, fixtureObjects(fixture)...)
+	reconcileProjection(t, r)
+
+	obj := findProjection(t, c, testNodeRowName)
+	if obj == nil {
+		t.Fatalf("projections = %#v, want the node-only row", managedProjections(t, c))
+	}
+	if obj.Spec.DPUName != "" || obj.Spec.DPUNodeName != testDPUNodeName {
+		t.Fatalf("spec = %#v, want a DPUNode-only row", obj.Spec)
+	}
+	if len(obj.OwnerReferences) != 1 || obj.OwnerReferences[0].Kind != provisioningv1alpha1.DPUNodeKind ||
+		obj.OwnerReferences[0].UID != types.UID("dpunode-uid") {
+		t.Fatalf("ownerReferences = %#v, want the DPUNode", obj.OwnerReferences)
+	}
+}
+
+func TestProjectOrphanDPUKeepsItsNamespaceAndName(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.orphanDPU = true
+	r, c := newReconciler(t, fixtureObjects(fixture)...)
+	reconcileProjection(t, r)
+
+	obj := findProjection(t, c, testDPUName)
+	if obj == nil {
+		t.Fatalf("projections = %#v, want the orphan DPU row", managedProjections(t, c))
+	}
+	if obj.Spec.DPUNodeName != "" {
+		t.Fatalf("spec = %#v, want no DPUNode", obj.Spec)
+	}
+	if _, ok := obj.Labels[dpuNodeLabel]; ok {
+		t.Fatalf("labels = %#v, want no dpu-node label", obj.Labels)
+	}
+	if mapped := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionMapped); mapped.Reason != ReasonOrphan {
+		t.Fatalf("Mapped reason = %s, want %s", mapped.Reason, ReasonOrphan)
+	}
+}
+
+func TestProjectIsIdempotent(t *testing.T) {
+	// A later run must not rewrite an unchanged row: conditions keep their
+	// transition time instead of taking the new clock.
+	clock := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
+	r, c := newReconciler(t, fixtureObjects(defaultFixture())...)
+	r.Now = func() time.Time { return clock }
+	reconcileProjection(t, r)
+	before := findProjection(t, c, testDPUName)
+
+	clock = clock.Add(time.Hour)
+	reconcileProjection(t, r)
+	after := findProjection(t, c, testDPUName)
+	if before.ResourceVersion != after.ResourceVersion {
+		t.Fatalf("second reconcile rewrote the object (%s -> %s)", before.ResourceVersion, after.ResourceVersion)
+	}
+	mapped := condition(t, after, operatorv1alpha1.DPUHostMappingConditionMapped)
+	if !mapped.LastTransitionTime.Time.Equal(clock.Add(-time.Hour)) {
+		t.Fatalf("Mapped lastTransitionTime = %s, want the first run's time", mapped.LastTransitionTime)
+	}
+}
+
+func TestProjectRecreatesARowWhoseSpecChanged(t *testing.T) {
+	// The spec is immutable on the cluster; a changed identity is a delete and
+	// a create, not an update.
+	wrong := staleMapping(testDPFNamespace, testDPUName)
+	wrong.Spec.DPUNodeName = "dpu-node-worker-9"
+	objs := append(fixtureObjects(defaultFixture()), wrong)
+	r, c := newReconciler(t, objs...)
+
+	reconcileProjection(t, r)
+	if findProjection(t, c, testDPUName) != nil {
+		t.Fatal("the row with the old spec survived the first run")
+	}
+	reconcileProjection(t, r)
+	obj := findProjection(t, c, testDPUName)
+	if obj == nil || obj.Spec.DPUNodeName != testDPUNodeName {
+		t.Fatalf("row = %#v, want it recreated with the current spec", obj)
+	}
+}
+
+func TestProjectRepairsLabelsAndOwner(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		mutate func(*operatorv1alpha1.DPUHostMapping)
+	}{
+		{"edited label", func(obj *operatorv1alpha1.DPUHostMapping) {
+			obj.Labels[clusterLabel] = "someone-else"
+		}},
+		{"missing owner", func(obj *operatorv1alpha1.DPUHostMapping) {
+			obj.OwnerReferences = nil
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r, c := newReconciler(t, fixtureObjects(defaultFixture())...)
+			reconcileProjection(t, r)
+			obj := findProjection(t, c, testDPUName)
+			test.mutate(obj)
+			if err := c.Update(context.Background(), obj); err != nil {
+				t.Fatal(err)
+			}
+
+			reconcileProjection(t, r)
+			obj = findProjection(t, c, testDPUName)
+			if obj.Labels[clusterLabel] != testClusterName || len(obj.OwnerReferences) != 1 {
+				t.Fatalf("labels = %#v owners = %#v, want them repaired", obj.Labels, obj.OwnerReferences)
+			}
+		})
+	}
+}
+
+func TestProjectWritesStatusAfterAMetadataRepair(t *testing.T) {
+	bare := staleMapping(testDPFNamespace, testDPUName)
+	bare.Spec.DPUNodeName = testDPUNodeName
+	objs := append(fixtureObjects(defaultFixture()), bare)
+	r, c := newReconciler(t, objs...)
+	reconcileProjection(t, r)
+
+	if mapped := condition(t, findProjection(t, c, testDPUName), operatorv1alpha1.DPUHostMappingConditionMapped); mapped.Status != metav1.ConditionTrue {
+		t.Fatalf("Mapped = %#v, want the status written after the metadata update", mapped)
+	}
+}
+
+func TestProjectKeepsGoingPastAFailedRow(t *testing.T) {
+	failCreate := interceptor.Funcs{
+		Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
+			return errors.New("injected create failure")
+		},
+	}
+	stale := staleMapping(testDPFNamespace, "dpu-node-worker-9-old")
+	objs := append(fixtureObjects(defaultFixture()), stale)
+	r, c := newReconcilerWithInterceptor(t, failCreate, objs...)
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: projectorKey}); err == nil {
+		t.Fatal("Reconcile succeeded, want the create failure returned")
+	}
+	if findProjection(t, c, "dpu-node-worker-9-old") != nil {
+		t.Fatal("a failed create stopped the stale row from being deleted")
+	}
+}
+
+func TestNodeRowNameIsAValidName(t *testing.T) {
+	if got := nodeRowName("dpu-node-worker-1"); got != testNodeRowName {
+		t.Fatalf("nodeRowName = %q, want %q", got, testNodeRowName)
+	}
+	long := nodeRowName(strings.Repeat("a", 300))
+	if errs := validation.IsDNS1123Subdomain(long); len(errs) != 0 {
+		t.Fatalf("nodeRowName(long) = %q: %v", long, errs)
+	}
+}
+
+func TestSafeLabelValue(t *testing.T) {
+	if got := safeLabelValue("_unattributed"); got != "unattributed" {
+		t.Fatalf("safeLabelValue = %q, want unattributed", got)
+	}
+	if got := safeLabelValue(""); got != "none" {
+		t.Fatalf("safeLabelValue = %q, want none", got)
+	}
+	long := strings.Repeat("x", 100)
+	got := safeLabelValue(long)
+	if len(got) > 63 || got[0] == '-' || got[len(got)-1] == '-' {
+		t.Fatalf("safeLabelValue length = %d value = %q", len(got), got)
+	}
+}
