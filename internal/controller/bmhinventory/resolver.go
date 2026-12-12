@@ -112,12 +112,12 @@ func (r *Resolver) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result
 
 	// Until a scan can run, the host is not requeued: re-enabling the feature
 	// is a config event, and BMC or credential changes are BMH updates.
-	enabled, err := common.HostRebootEnabled(ctx, r.Client)
+	enabled, err := common.DPUHostMappingEnabled(ctx, r.Client)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if !enabled {
-		logger.V(1).Info("host reboot feature disabled; skipping inventory scan")
+		logger.V(1).Info("DPU host mapping disabled; skipping inventory scan")
 		return ctrl.Result{}, nil
 	}
 
@@ -515,7 +515,7 @@ func claimSerialsOf(obj client.Object) []string {
 }
 
 // configWatchPredicate passes a config create or delete, and an update only
-// when the effective host-reboot flag changes: the flag is the only config
+// when the effective DPU host-mapping flag changes: the flag is the only config
 // field this controller reads, and every pass re-runs every host.
 func configWatchPredicate() predicate.Funcs {
 	return predicate.Funcs{
@@ -528,7 +528,7 @@ func configWatchPredicate() predicate.Funcs {
 			if !ok {
 				return true
 			}
-			return common.HostRebootEnabledInSpec(&oldConfig.Spec) != common.HostRebootEnabledInSpec(&newConfig.Spec)
+			return common.DPUHostMappingEnabledInSpec(&oldConfig.Spec) != common.DPUHostMappingEnabledInSpec(&newConfig.Spec)
 		},
 	}
 }

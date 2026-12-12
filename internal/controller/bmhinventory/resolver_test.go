@@ -71,10 +71,10 @@ func testScheme(t *testing.T) *runtime.Scheme {
 	return scheme
 }
 
-func disabledHostRebootConfig() *dpfhcpv1alpha1.DPFHCPProvisionerConfig {
+func disabledDPUHostMappingConfig() *dpfhcpv1alpha1.DPFHCPProvisionerConfig {
 	return &dpfhcpv1alpha1.DPFHCPProvisionerConfig{
 		ObjectMeta: metav1.ObjectMeta{Name: dpfhcpv1alpha1.DefaultConfigName},
-		Spec:       dpfhcpv1alpha1.DPFHCPProvisionerConfigSpec{HostRebootEnabled: ptr.To(false)},
+		Spec:       dpfhcpv1alpha1.DPFHCPProvisionerConfigSpec{DPUHostMappingEnabled: ptr.To(false)},
 	}
 }
 
@@ -555,7 +555,7 @@ func TestReconcileSkipsWhenTheFeatureIsDisabled(t *testing.T) {
 	bmh := testBMH()
 	rf := &fakeRedfish{serials: []string{testSerial}}
 	r, c, recorder := newFakeResolver(t, rf, bmh,
-		testSecret(bmh.Spec.BMC.CredentialsName), disabledHostRebootConfig())
+		testSecret(bmh.Spec.BMC.CredentialsName), disabledDPUHostMappingConfig())
 
 	result, err := r.Reconcile(context.Background(), requestFor(bmh))
 	if err != nil {
@@ -582,7 +582,7 @@ func TestAllHostsEnqueuesEveryBMH(t *testing.T) {
 	other.Name = "nvd-srv-24"
 	r, _, _ := newFakeResolver(t, &fakeRedfish{}, bmh, other)
 
-	got := r.allHosts(context.Background(), disabledHostRebootConfig())
+	got := r.allHosts(context.Background(), disabledDPUHostMappingConfig())
 	if len(got) != 2 {
 		t.Fatalf("requests = %v, want both hosts", got)
 	}
@@ -595,7 +595,7 @@ func TestConfigWatchPredicate(t *testing.T) {
 	config := func(enabled *bool, mutate func(*dpfhcpv1alpha1.DPFHCPProvisionerConfig)) *dpfhcpv1alpha1.DPFHCPProvisionerConfig {
 		cfg := &dpfhcpv1alpha1.DPFHCPProvisionerConfig{
 			ObjectMeta: metav1.ObjectMeta{Name: dpfhcpv1alpha1.DefaultConfigName},
-			Spec:       dpfhcpv1alpha1.DPFHCPProvisionerConfigSpec{HostRebootEnabled: enabled},
+			Spec:       dpfhcpv1alpha1.DPFHCPProvisionerConfigSpec{DPUHostMappingEnabled: enabled},
 		}
 		if mutate != nil {
 			mutate(cfg)

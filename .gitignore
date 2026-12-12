@@ -40,3 +40,7 @@ agents_outputs
 
 # Generated helm charts
 *.tgz
+
+# Console plugin build output
+console-plugin/node_modules/
+console-plugin/dist/
