@@ -1,0 +1,20 @@
+[
+  {
+    "type": "console.navigation/href",
+    "properties": {
+      "id": "dpu-hosts",
+      "name": "DPUs",
+      "href": "/dpu/hosts",
+      "perspective": "acm",
+      "section": "mce-infrastructure"
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "exact": true,
+      "path": "/dpu/hosts",
+      "component": { "$codeRef": "HostRebootsPage.HostRebootsPage" }
+    }
+  }
+]
