@@ -1,0 +1,88 @@
+{
+  "source": {
+    "repo": "github.com/dsx-ai-factory/infra-controller",
+    "commit": "61b0341ee105429f7152c9fda3d275bfa0e427fc",
+    "profile": "hpe_proliant_dl380a_gen11"
+  },
+  "resources": {
+    "/redfish/v1/Chassis": {
+      "status": 200,
+      "body": {
+        "Members": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/1"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Chassis/1": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/1",
+        "NetworkAdapters": {
+          "@odata.id": "/redfish/v1/Chassis/1/NetworkAdapters"
+        },
+        "PCIeDevices": {
+          "@odata.id": "/redfish/v1/Chassis/1/PCIeDevices"
+        },
+        "SerialNumber": "020000000004"
+      }
+    },
+    "/redfish/v1/Chassis/1/NetworkAdapters": {
+      "status": 200,
+      "body": {
+        "Members": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/1/NetworkAdapters/DA000001"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Chassis/1/NetworkAdapters/DA000001": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/1/NetworkAdapters/DA000001",
+        "SerialNumber": "MT020000000003                 "
+      }
+    },
+    "/redfish/v1/Chassis/1/PCIeDevices": {
+      "status": 200,
+      "body": {
+        "Members": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/1/PCIeDevices/mat_1"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Chassis/1/PCIeDevices/mat_1": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/1/PCIeDevices/mat_1",
+        "SerialNumber": "MT020000000003                 "
+      }
+    },
+    "/redfish/v1/Systems": {
+      "status": 200,
+      "body": {
+        "Members": [
+          {
+            "@odata.id": "/redfish/v1/Systems/1"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Systems/1": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Systems/1",
+        "PCIeDevices": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/1/PCIeDevices/mat_1"
+          }
+        ],
+        "SerialNumber": "020000000004"
+      }
+    }
+  }
+}

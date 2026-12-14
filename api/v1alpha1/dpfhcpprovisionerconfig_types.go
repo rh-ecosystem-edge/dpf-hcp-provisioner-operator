@@ -72,6 +72,16 @@ type DPFHCPProvisionerConfigSpec struct {
 	// +kubebuilder:default=250
 	// +optional
 	OVSHugepagesAmount int32 `json:"ovsHugepagesAmount,omitempty"`
+
+	// DPUHostMappingEnabled enables the DPU host mapping feature: BMC serial
+	// discovery and the DPUHostMapping projection. Disabling it stops new scans
+	// and record updates; it does not remove annotations or records already
+	// written. A pointer keeps an explicit false distinct from an unset field
+	// (which defaults to true), so a typed client cannot re-enable the feature
+	// by omitting it.
+	// +kubebuilder:default=true
+	// +optional
+	DPUHostMappingEnabled *bool `json:"dpuHostMappingEnabled,omitempty"`
 }
 
 // +kubebuilder:object:root=true
