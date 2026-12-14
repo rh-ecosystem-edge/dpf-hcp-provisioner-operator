@@ -1,0 +1,6 @@
+apiVersion: v2
+name: dpu-host-reboot-console-plugin
+description: ACM console plugin showing DPU-to-host mappings and external reboot requests from DPF
+type: application
+version: 0.2.0
+appVersion: "0.2.0"

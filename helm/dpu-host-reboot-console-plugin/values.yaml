@@ -1,0 +1,21 @@
+plugin:
+  name: dpu-host-reboot-plugin
+  displayName: DPUs
+  # Required. The image built from console-plugin/Dockerfile; CI does not build
+  # it and it is not the operator image. See console-plugin/README.md.
+  image:
+    repository: ""
+    tag: ""
+    pullPolicy: IfNotPresent
+  replicas: 2
+  port: 9443
+  certificateSecretName: ""
+  resources:
+    requests:
+      cpu: 10m
+      memory: 50Mi
+    limits:
+      cpu: 100m
+      memory: 128Mi
+  patchConsoles:
+    enabled: true
