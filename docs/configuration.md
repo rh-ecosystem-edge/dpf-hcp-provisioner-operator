@@ -102,9 +102,11 @@ kubectl patch dpfhcpconfig default --type merge -p '{"spec":{"blueFieldOCPLayerR
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `spec.blueFieldOCPLayerRepo` | `string` | `quay.io/edge-infrastructure/bluefield-ocp` | Container registry repository for BlueField RHCOS OCP image layers. The operator queries this repo to find an image tag matching the OCP version. The lookup is skipped when `machineOSURL` is provided in the DPFHCPProvisioner spec. |
+| `spec.hostRebootEnabled` | `bool` | `true` | Enables the host-reboot feature: BMC serial discovery, the external reboot notifier and the live host API. When `false`, no scans or record updates run and `/v1/hosts` returns 503; existing annotations and records are left alone. |
 
 ### Behavior
 
 - If the `DPFHCPProvisionerConfig` CR does not exist, the operator will not reconcile any `DPFHCPProvisioner` CRs
 - The config is loaded on each reconciliation cycle, so changes take effect immediately
+- A missing CR leaves the host-reboot feature enabled; only an explicit `hostRebootEnabled: false` disables it
 - Deleting the config CR effectively makes the operator idle

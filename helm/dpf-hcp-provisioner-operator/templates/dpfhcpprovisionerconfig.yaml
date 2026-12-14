@@ -16,3 +16,6 @@ spec:
   disableMetalLB: {{ .Values.provisionerConfig.disableMetalLB }}
   {{- end }}
   manageDPUServiceTemplates: {{ .Values.provisionerConfig.manageDPUServiceTemplates | default false }}
+  {{- if hasKey .Values.provisionerConfig "hostRebootEnabled" }}
+  hostRebootEnabled: {{ .Values.provisionerConfig.hostRebootEnabled }}
+  {{- end }}
