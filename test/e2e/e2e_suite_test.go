@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	dpuprovisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
@@ -132,6 +133,8 @@ var _ = BeforeSuite(func() {
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to add NVIDIA DPF operator types to scheme")
 	err = configv1.Install(runtimeScheme)
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to add OpenShift config types to scheme")
+	err = bmov1alpha1.AddToScheme(runtimeScheme)
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to add Metal3 BareMetalHost types to scheme")
 
 	k8sClient, err = client.New(k8sConfig, client.Options{Scheme: runtimeScheme})
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to create controller-runtime client")
@@ -147,6 +150,17 @@ var _ = BeforeSuite(func() {
 	cmd := exec.Command("make", "apply-crds-for-e2e")
 	_, err = utils.Run(cmd)
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to install external CRDs")
+
+	if !testingOnOCP {
+		// Stub CRDs for the host-reboot spec. Installed before Helm so the
+		// operator discovers these APIs at startup and starts the BMH inventory
+		// and host-reboot controllers. Never on OCP: they would replace the
+		// real BMH/Agent/AgentMachine/Machine CRDs.
+		By("installing host-reboot stub CRDs (kind only)")
+		cmd = exec.Command("make", "apply-host-reboot-crds-for-e2e")
+		_, err = utils.Run(cmd)
+		ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to install host-reboot stub CRDs")
+	}
 
 	// Determine operator image and chart.
 	// In CI, IMAGE_DPF_HCP_PROVISIONER_OPERATOR_CI is injected automatically via the

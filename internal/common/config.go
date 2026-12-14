@@ -39,7 +39,7 @@ type OperatorConfig struct {
 	DPUServicesImagePullSecret string
 	OVSHugepagesSize           string
 	OVSHugepagesAmount         int32
-	HostRebootEnabled          bool
+	DPUHostMappingEnabled      bool
 }
 
 // LoadOperatorConfigFromCR fetches the DPFHCPProvisionerConfig singleton CR.
@@ -64,7 +64,7 @@ func LoadOperatorConfigFromCR(ctx context.Context, c client.Client) (*OperatorCo
 		DPUServicesImagePullSecret: configCR.Spec.DPUServicesImagePullSecret,
 		OVSHugepagesSize:           configCR.Spec.OVSHugepagesSize,
 		OVSHugepagesAmount:         configCR.Spec.OVSHugepagesAmount,
-		HostRebootEnabled:          HostRebootEnabledInSpec(&configCR.Spec),
+		DPUHostMappingEnabled:      DPUHostMappingEnabledInSpec(&configCR.Spec),
 	}
 
 	logger.V(1).Info("Operator config loaded from CR",
@@ -74,24 +74,24 @@ func LoadOperatorConfigFromCR(ctx context.Context, c client.Client) (*OperatorCo
 		"dpuServicesImagePullSecret", cfg.DPUServicesImagePullSecret,
 		"ovsHugepagesSize", cfg.OVSHugepagesSize,
 		"ovsHugepagesAmount", cfg.OVSHugepagesAmount,
-		"hostRebootEnabled", cfg.HostRebootEnabled)
+		"dpuHostMappingEnabled", cfg.DPUHostMappingEnabled)
 	return cfg, nil
 }
 
-// HostRebootEnabled reports whether the host-reboot feature is enabled. A
+// DPUHostMappingEnabled reports whether the DPU host mapping feature is enabled. A
 // missing config CR leaves it enabled: only an explicit false disables it.
-func HostRebootEnabled(ctx context.Context, c client.Client) (bool, error) {
+func DPUHostMappingEnabled(ctx context.Context, c client.Client) (bool, error) {
 	cfg, err := LoadOperatorConfigFromCR(ctx, c)
 	if err != nil {
 		return false, err
 	}
-	return cfg == nil || cfg.HostRebootEnabled, nil
+	return cfg == nil || cfg.DPUHostMappingEnabled, nil
 }
 
-// HostRebootEnabledInSpec is the effective host-reboot flag of a config spec:
-// unset means enabled; only an explicit false disables the feature.
-func HostRebootEnabledInSpec(spec *provisioningv1alpha1.DPFHCPProvisionerConfigSpec) bool {
-	return spec.HostRebootEnabled == nil || *spec.HostRebootEnabled
+// DPUHostMappingEnabledInSpec is the effective DPU host mapping flag of a
+// config spec: unset means enabled; only an explicit false disables it.
+func DPUHostMappingEnabledInSpec(spec *provisioningv1alpha1.DPFHCPProvisionerConfigSpec) bool {
+	return spec.DPUHostMappingEnabled == nil || *spec.DPUHostMappingEnabled
 }
 
 // GetSingletonDPFOperatorConfig returns the single DPFOperatorConfig in the cluster.

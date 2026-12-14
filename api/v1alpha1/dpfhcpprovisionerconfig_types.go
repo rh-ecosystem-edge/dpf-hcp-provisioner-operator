@@ -73,15 +73,14 @@ type DPFHCPProvisionerConfigSpec struct {
 	// +optional
 	OVSHugepagesAmount int32 `json:"ovsHugepagesAmount,omitempty"`
 
-	// HostRebootEnabled enables the host-reboot feature: BMC serial discovery,
-	// the external reboot notifier and the live host API. Disabling it stops
-	// new scans and record updates and makes the API return 503; it does not
-	// remove annotations or records already written. A pointer keeps an
-	// explicit false distinct from an unset field (which defaults to true),
-	// so a typed client cannot re-enable the feature by omitting it.
+	// DPUHostMappingEnabled enables the DPU-to-host mapping feature: BMC serial
+	// discovery and the DPUHostMapping projections. Disabling it stops new scans
+	// and deletes every projection. A pointer keeps an explicit false distinct
+	// from an unset field (which defaults to true), so a typed client cannot
+	// re-enable the feature by omitting it.
 	// +kubebuilder:default=true
 	// +optional
-	HostRebootEnabled *bool `json:"hostRebootEnabled,omitempty"`
+	DPUHostMappingEnabled *bool `json:"dpuHostMappingEnabled,omitempty"`
 }
 
 // +kubebuilder:object:root=true

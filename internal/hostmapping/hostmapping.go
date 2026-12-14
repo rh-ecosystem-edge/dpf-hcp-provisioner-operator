@@ -1,6 +1,6 @@
 // Package hostmapping holds the BMH mapping annotation, the serial
 // normalization and the API discovery check shared by the inventory resolver
-// and the reboot notifier.
+// and the DPU host mapping projector.
 package hostmapping
 
 import (
