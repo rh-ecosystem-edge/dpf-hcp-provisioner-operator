@@ -104,8 +104,9 @@ spec:
                   rule: self == oldSelf
               dpuDeploymentRef:
                 description: |-
-                  DPUDeploymentRef is a cross-namespace reference to a DPUDeployment CR for ignition generation
-                  This field is used for ignition generation to retrieve DPU flavor information
+                  DPUDeploymentRef is ignored. The operator finds DPUDeployments by their
+                  dpuClusterSelector.
+                  Deprecated: This field will be removed in a future release.
                 properties:
                   name:
                     description: Name is the name of the DPUDeployment CR
@@ -117,9 +118,6 @@ spec:
                 - name
                 - namespace
                 type: object
-                x-kubernetes-validations:
-                - message: dpuDeploymentRef is immutable
-                  rule: self == oldSelf
               etcdStorageClass:
                 description: |-
                   EtcdStorageClass is the storage class name for etcd persistent volumes in the hosted cluster control plane
@@ -305,7 +303,6 @@ spec:
             required:
             - baseDomain
             - dpuClusterRef
-            - dpuDeploymentRef
             - ocpReleaseImage
             - pullSecretRef
             - sshKeySecretRef

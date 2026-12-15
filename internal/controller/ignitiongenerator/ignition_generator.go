@@ -45,7 +45,6 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	igntypes "github.com/coreos/ignition/v2/config/v3_4/types"
-	dpuservicev1alpha1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	operatorv1alpha1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	hyperv1 "github.com/openshift/hypershift/api/hypershift/v1beta1"
 	provisioningv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
@@ -81,14 +80,6 @@ const (
 	// BfcfgTemplateClusterNamespaceAnnotation is the annotation specifying the target DPUCluster namespace.
 	BfcfgTemplateClusterNamespaceAnnotation = dpuProvisioningPrefix + "bfcfg-template-cluster-namespace"
 
-	// BfcfgTemplateBFBNameAnnotation is the annotation specifying the target BFB name.
-	BfcfgTemplateBFBNameAnnotation = dpuProvisioningPrefix + "bfcfg-template-bfb-name"
-	// BfcfgTemplateBFBNamespaceAnnotation is the annotation specifying the target BFB namespace.
-	BfcfgTemplateBFBNamespaceAnnotation = dpuProvisioningPrefix + "bfcfg-template-bfb-namespace"
-	// BfcfgTemplateDPUFlavorNameAnnotation is the annotation specifying the target DPUFlavor name.
-	BfcfgTemplateDPUFlavorNameAnnotation = dpuProvisioningPrefix + "bfcfg-template-dpuflavor-name"
-	// BfcfgTemplateDPUFlavorNamespaceAnnotation is the annotation specifying the target DPUFlavor namespace.
-	BfcfgTemplateDPUFlavorNamespaceAnnotation = dpuProvisioningPrefix + "bfcfg-template-dpuflavor-namespace"
 	// bfcfgTemplateMachineOSURLAnnotation is the annotation specifying the machine OS image URL used in the ignition.
 	bfcfgTemplateMachineOSURLAnnotation = operatorcommon.AnnotationPrefix + "bfcfg-template-machine-os-url"
 )
@@ -610,19 +601,6 @@ func (ig *IgnitionGenerator) downloadHCPIgnition(ctx context.Context, cr *provis
 	return nil, fmt.Errorf("all %d token candidate(s) rejected by ignition server at %s", len(tokens), ignitionURL)
 }
 
-// getDPUDeployment fetches the DPUDeployment CR referenced by the provisioner
-func (ig *IgnitionGenerator) getDPUDeployment(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner) (*dpuservicev1alpha1.DPUDeployment, error) {
-	dpuDeployment := &dpuservicev1alpha1.DPUDeployment{}
-	deploymentKey := types.NamespacedName{
-		Name:      cr.Spec.DPUDeploymentRef.Name,
-		Namespace: cr.Spec.DPUDeploymentRef.Namespace,
-	}
-	if err := ig.Client.Get(ctx, deploymentKey, dpuDeployment); err != nil {
-		return nil, fmt.Errorf("failed to get DPUDeployment: %w", err)
-	}
-	return dpuDeployment, nil
-}
-
 // buildTargetIgnition builds the target ignition with HCP ignition + DPF modifications
 func (ig *IgnitionGenerator) buildTargetIgnition(hcpIgnitionBytes []byte, machineOSURL string, mtu uint16, zeroTrust, bootstrapKubeconfig, skipNodeLabeling bool, bfbRegistryURL string) (*igntypes.Config, error) {
 	// Parse HCP ignition
@@ -756,26 +734,11 @@ func (ig *IgnitionGenerator) createOrUpdateConfigMap(ctx context.Context, cr *pr
 	labels := map[string]string{
 		BfcfgTemplateLabel: "true",
 	}
-	var bfbName, flavorName, deploymentNamespace string
-	if cr.Spec.DPUDeploymentRef != nil {
-		dpuDeployment, err := ig.getDPUDeployment(ctx, cr)
-		if err != nil {
-			return fmt.Errorf("failed to get DPUDeployment for BFB name: %w", err)
-		}
-		bfbName = ptr.Deref(dpuDeployment.Spec.DPUs.BFB, "")
-		flavorName = ptr.Deref(dpuDeployment.Spec.DPUs.Flavor, "")
-		deploymentNamespace = cr.Spec.DPUDeploymentRef.Namespace
-	}
-	// Always set all six; DPF reads a missing one as "".
 	annotations := map[string]string{
-		BfcfgTemplateClusterNameAnnotation:        cr.Spec.DPUClusterRef.Name,
-		BfcfgTemplateClusterNamespaceAnnotation:   cr.Spec.DPUClusterRef.Namespace,
-		BfcfgTemplateBFBNameAnnotation:            bfbName,
-		BfcfgTemplateBFBNamespaceAnnotation:       deploymentNamespace,
-		BfcfgTemplateDPUFlavorNameAnnotation:      flavorName,
-		BfcfgTemplateDPUFlavorNamespaceAnnotation: deploymentNamespace,
-		bfcfgTemplateMachineOSURLAnnotation:       machineOSURL,
-		BfcfgTemplateOCPReleaseImageAnnotation:    cr.Spec.OCPReleaseImage,
+		BfcfgTemplateClusterNameAnnotation:      cr.Spec.DPUClusterRef.Name,
+		BfcfgTemplateClusterNamespaceAnnotation: cr.Spec.DPUClusterRef.Namespace,
+		bfcfgTemplateMachineOSURLAnnotation:     machineOSURL,
+		BfcfgTemplateOCPReleaseImageAnnotation:  cr.Spec.OCPReleaseImage,
 	}
 
 	cm := &corev1.ConfigMap{
