@@ -10,6 +10,15 @@ print(json.dumps(yaml.safe_load(open(sys.argv[1])) or {}))' "$DPUFLAVOR_FILE"
 }
 is_zero_trust() { [ "$DPUMode" = "zero-trust" ]; }
 
+# apply_live_nmstate applies the static nmstate override from the rendered
+# DPU flavor as the first install step. On failure, keep DHCP and continue.
+apply_live_nmstate() {
+    log "INFO: Applying static nmstate override from the DPU flavor..."
+    if ! /usr/local/bin/apply-live-nmstate.py; then
+        log "WARN: static nmstate apply failed; continuing with the DHCP profile"
+    fi
+}
+
 SECUREBOOT=false
 NVCONFIG_CHANGED=false
 
@@ -220,10 +229,14 @@ install_rhcos() {
         esac
     done
 
-    coreos-installer install "$BLOCK_DEVICE" \
-        --append-karg "$KERNEL_PARAMETERS" \
-        --ignition-file "$IGNITION_FILE" \
-        --offline
+    local install_args=(--append-karg "$KERNEL_PARAMETERS" --ignition-file "$IGNITION_FILE" --offline)
+    if grep -qsE '^address[0-9]*=[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/' \
+        /etc/NetworkManager/system-connections/*.nmconnection; then
+        log "INFO: static IPv4 detected in the live network config; copying network to target"
+        install_args+=(--copy-network)
+    fi
+
+    coreos-installer install "$BLOCK_DEVICE" "${install_args[@]}"
 
     if [ $? -ne 0 ]; then
         error "RHCOSInstallation" "Failed to install Red Hat CoreOS."
@@ -244,6 +257,8 @@ wait_for_host_reboot_if_required() {
     fi
     log "INFO: No host reboot required."
 }
+
+apply_live_nmstate
 
 setup_secureboot
 
