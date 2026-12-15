@@ -66,11 +66,31 @@ func NewProvider(zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrust
 			ContentSource: f("update_ignition.py"),
 		},
 		{
+			Path:          "/usr/local/bin/apply-live-nmstate.py",
+			Mode:          0755,
+			ContentSource: f("apply-live-nmstate.py"),
+		},
+		{
 			// DPF renders the per-DPU flavor into the bf.cfg template.
 			Path:          "/etc/dpf/dpuflavor.yaml",
 			Mode:          0644,
 			ContentSource: "data:;base64,{{ .DPUFlavorYAML | b64enc }}",
 		},
+	}
+
+	if !zeroTrust {
+		files = append(files,
+			content.FileDefinition{
+				Path:          "/etc/NetworkManager/system-connections/br-comm-ch.nmconnection",
+				Mode:          0600,
+				ContentSource: f("br-comm-ch.nmconnection"),
+			},
+			content.FileDefinition{
+				Path:          "/etc/NetworkManager/system-connections/pf0vf0.nmconnection",
+				Mode:          0600,
+				ContentSource: f("pf0vf0.nmconnection"),
+			},
+		)
 	}
 
 	if caTrustBundleTemplate {
