@@ -31,14 +31,14 @@ func TestTarget(t *testing.T) {
 
 var _ = Describe("RenderDPUAgentServiceUnit", func() {
 	It("should return the dpu-agent.service unit name", func() {
-		name, contents, err := RenderDPUAgentServiceUnit(false, false, false)
+		name, contents, err := RenderDPUAgentServiceUnit(false, false, false, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(name).To(Equal("dpu-agent.service"))
 		Expect(contents).NotTo(BeEmpty())
 	})
 
 	It("should keep the static unit sections", func() {
-		_, contents, err := RenderDPUAgentServiceUnit(false, false, false)
+		_, contents, err := RenderDPUAgentServiceUnit(false, false, false, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(contents).To(ContainSubstring("[Unit]"))
 		Expect(contents).To(ContainSubstring("[Service]"))
@@ -48,9 +48,17 @@ var _ = Describe("RenderDPUAgentServiceUnit", func() {
 		Expect(contents).To(ContainSubstring("WantedBy=multi-user.target"))
 	})
 
+	It("renders the local flavor flag alongside the stock 26.8 bootstrap options", func() {
+		_, contents, err := RenderDPUAgentServiceUnit(false, true, true, true)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(contents).To(ContainSubstring("--dpuflavor=/etc/dpf/dpuflavor.yaml"))
+		Expect(contents).To(ContainSubstring("--bootstrap-kubeconfig="))
+		Expect(contents).To(ContainSubstring("--skip-node-labeling"))
+	})
+
 	DescribeTable("should render each flag only when set",
 		func(zeroTrust, bootstrap, skipNodeLabeling, wantZeroTrust, wantBootstrap, wantSkipNodeLabeling bool) {
-			_, contents, err := RenderDPUAgentServiceUnit(zeroTrust, bootstrap, skipNodeLabeling)
+			_, contents, err := RenderDPUAgentServiceUnit(zeroTrust, bootstrap, skipNodeLabeling, false)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(contents).ToNot(ContainSubstring("{{"))
 			Expect(contents).ToNot(ContainSubstring("}}"))
