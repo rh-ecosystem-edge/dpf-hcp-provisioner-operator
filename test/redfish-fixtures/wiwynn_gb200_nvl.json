@@ -1,0 +1,461 @@
+{
+  "source": {
+    "repo": "github.com/dsx-ai-factory/infra-controller",
+    "commit": "61b0341ee105429f7152c9fda3d275bfa0e427fc",
+    "profile": "wiwynn_gb200_nvl"
+  },
+  "resources": {
+    "/redfish/v1/Chassis": {
+      "status": 200,
+      "body": {
+        "Members": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/BMC_0"
+          },
+          {
+            "@odata.id": "/redfish/v1/Chassis/Chassis_0"
+          },
+          {
+            "@odata.id": "/redfish/v1/Chassis/CBC_0"
+          },
+          {
+            "@odata.id": "/redfish/v1/Chassis/CBC_1"
+          },
+          {
+            "@odata.id": "/redfish/v1/Chassis/CBC_2"
+          },
+          {
+            "@odata.id": "/redfish/v1/Chassis/CBC_3"
+          },
+          {
+            "@odata.id": "/redfish/v1/Chassis/HGX_CPU_0"
+          },
+          {
+            "@odata.id": "/redfish/v1/Chassis/HGX_CPU_1"
+          },
+          {
+            "@odata.id": "/redfish/v1/Chassis/HGX_GPU_0"
+          },
+          {
+            "@odata.id": "/redfish/v1/Chassis/HGX_GPU_1"
+          },
+          {
+            "@odata.id": "/redfish/v1/Chassis/HGX_GPU_2"
+          },
+          {
+            "@odata.id": "/redfish/v1/Chassis/HGX_GPU_3"
+          },
+          {
+            "@odata.id": "/redfish/v1/Chassis/IO_Board_0"
+          },
+          {
+            "@odata.id": "/redfish/v1/Chassis/IO_Board_1"
+          },
+          {
+            "@odata.id": "/redfish/v1/Chassis/Riser_Slot1_BlueField_3_Card"
+          },
+          {
+            "@odata.id": "/redfish/v1/Chassis/Riser_Slot2_BlueField_3_Card"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Chassis/BMC_0": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/BMC_0",
+        "PCIeDevices": {
+          "@odata.id": "/redfish/v1/Chassis/BMC_0/PCIeDevices"
+        }
+      }
+    },
+    "/redfish/v1/Chassis/BMC_0/PCIeDevices": {
+      "status": 200,
+      "body": {
+        "Members": []
+      }
+    },
+    "/redfish/v1/Chassis/CBC_0": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/CBC_0",
+        "PCIeDevices": {
+          "@odata.id": "/redfish/v1/Chassis/CBC_0/PCIeDevices"
+        },
+        "SerialNumber": "1821220000000"
+      }
+    },
+    "/redfish/v1/Chassis/CBC_0/PCIeDevices": {
+      "status": 200,
+      "body": {
+        "Members": []
+      }
+    },
+    "/redfish/v1/Chassis/CBC_1": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/CBC_1",
+        "PCIeDevices": {
+          "@odata.id": "/redfish/v1/Chassis/CBC_1/PCIeDevices"
+        },
+        "SerialNumber": "1821220000000"
+      }
+    },
+    "/redfish/v1/Chassis/CBC_1/PCIeDevices": {
+      "status": 200,
+      "body": {
+        "Members": []
+      }
+    },
+    "/redfish/v1/Chassis/CBC_2": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/CBC_2",
+        "PCIeDevices": {
+          "@odata.id": "/redfish/v1/Chassis/CBC_2/PCIeDevices"
+        },
+        "SerialNumber": "1821220000000"
+      }
+    },
+    "/redfish/v1/Chassis/CBC_2/PCIeDevices": {
+      "status": 200,
+      "body": {
+        "Members": []
+      }
+    },
+    "/redfish/v1/Chassis/CBC_3": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/CBC_3",
+        "PCIeDevices": {
+          "@odata.id": "/redfish/v1/Chassis/CBC_3/PCIeDevices"
+        },
+        "SerialNumber": "1821220000000"
+      }
+    },
+    "/redfish/v1/Chassis/CBC_3/PCIeDevices": {
+      "status": 200,
+      "body": {
+        "Members": []
+      }
+    },
+    "/redfish/v1/Chassis/Chassis_0": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/Chassis_0"
+      }
+    },
+    "/redfish/v1/Chassis/HGX_CPU_0": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/HGX_CPU_0",
+        "SerialNumber": "0x000000017FFFFFFFFF00000000000001"
+      }
+    },
+    "/redfish/v1/Chassis/HGX_CPU_1": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/HGX_CPU_1",
+        "SerialNumber": "0x000000017FFFFFFFFF00000000000002"
+      }
+    },
+    "/redfish/v1/Chassis/HGX_GPU_0": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/HGX_GPU_0",
+        "PCIeDevices": {
+          "@odata.id": "/redfish/v1/Chassis/HGX_GPU_0/PCIeDevices"
+        },
+        "SerialNumber": "165300000001"
+      }
+    },
+    "/redfish/v1/Chassis/HGX_GPU_0/PCIeDevices": {
+      "status": 200,
+      "body": {
+        "Members": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/HGX_GPU_0/PCIeDevices/GPU_0"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Chassis/HGX_GPU_0/PCIeDevices/GPU_0": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/HGX_GPU_0/PCIeDevices/GPU_0",
+        "SerialNumber": "165300000001"
+      }
+    },
+    "/redfish/v1/Chassis/HGX_GPU_1": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/HGX_GPU_1",
+        "PCIeDevices": {
+          "@odata.id": "/redfish/v1/Chassis/HGX_GPU_1/PCIeDevices"
+        },
+        "SerialNumber": "165300000001"
+      }
+    },
+    "/redfish/v1/Chassis/HGX_GPU_1/PCIeDevices": {
+      "status": 200,
+      "body": {
+        "Members": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/HGX_GPU_1/PCIeDevices/GPU_1"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Chassis/HGX_GPU_1/PCIeDevices/GPU_1": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/HGX_GPU_1/PCIeDevices/GPU_1",
+        "SerialNumber": "165300000001"
+      }
+    },
+    "/redfish/v1/Chassis/HGX_GPU_2": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/HGX_GPU_2",
+        "PCIeDevices": {
+          "@odata.id": "/redfish/v1/Chassis/HGX_GPU_2/PCIeDevices"
+        },
+        "SerialNumber": "165300000002"
+      }
+    },
+    "/redfish/v1/Chassis/HGX_GPU_2/PCIeDevices": {
+      "status": 200,
+      "body": {
+        "Members": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/HGX_GPU_2/PCIeDevices/GPU_2"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Chassis/HGX_GPU_2/PCIeDevices/GPU_2": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/HGX_GPU_2/PCIeDevices/GPU_2",
+        "SerialNumber": "165300000002"
+      }
+    },
+    "/redfish/v1/Chassis/HGX_GPU_3": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/HGX_GPU_3",
+        "PCIeDevices": {
+          "@odata.id": "/redfish/v1/Chassis/HGX_GPU_3/PCIeDevices"
+        },
+        "SerialNumber": "165300000002"
+      }
+    },
+    "/redfish/v1/Chassis/HGX_GPU_3/PCIeDevices": {
+      "status": 200,
+      "body": {
+        "Members": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/HGX_GPU_3/PCIeDevices/GPU_3"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Chassis/HGX_GPU_3/PCIeDevices/GPU_3": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/HGX_GPU_3/PCIeDevices/GPU_3",
+        "SerialNumber": "165300000002"
+      }
+    },
+    "/redfish/v1/Chassis/IO_Board_0": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/IO_Board_0",
+        "NetworkAdapters": {
+          "@odata.id": "/redfish/v1/Chassis/IO_Board_0/NetworkAdapters"
+        },
+        "PCIeDevices": {
+          "@odata.id": "/redfish/v1/Chassis/IO_Board_0/PCIeDevices"
+        },
+        "SerialNumber": "MT0000000001"
+      }
+    },
+    "/redfish/v1/Chassis/IO_Board_0/NetworkAdapters": {
+      "status": 200,
+      "body": {
+        "Members": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/IO_Board_0/NetworkAdapters/IO_Board_0_CX7_0"
+          },
+          {
+            "@odata.id": "/redfish/v1/Chassis/IO_Board_0/NetworkAdapters/IO_Board_0_CX7_1"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Chassis/IO_Board_0/NetworkAdapters/IO_Board_0_CX7_0": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/IO_Board_0/NetworkAdapters/IO_Board_0_CX7_0",
+        "SerialNumber": "MT0000000001"
+      }
+    },
+    "/redfish/v1/Chassis/IO_Board_0/NetworkAdapters/IO_Board_0_CX7_1": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/IO_Board_0/NetworkAdapters/IO_Board_0_CX7_1",
+        "SerialNumber": "MT0000000001"
+      }
+    },
+    "/redfish/v1/Chassis/IO_Board_0/PCIeDevices": {
+      "status": 200,
+      "body": {
+        "Members": []
+      }
+    },
+    "/redfish/v1/Chassis/IO_Board_1": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/IO_Board_1",
+        "NetworkAdapters": {
+          "@odata.id": "/redfish/v1/Chassis/IO_Board_1/NetworkAdapters"
+        },
+        "PCIeDevices": {
+          "@odata.id": "/redfish/v1/Chassis/IO_Board_1/PCIeDevices"
+        },
+        "SerialNumber": "MT0000000002"
+      }
+    },
+    "/redfish/v1/Chassis/IO_Board_1/NetworkAdapters": {
+      "status": 200,
+      "body": {
+        "Members": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/IO_Board_1/NetworkAdapters/IO_Board_1_CX7_0"
+          },
+          {
+            "@odata.id": "/redfish/v1/Chassis/IO_Board_1/NetworkAdapters/IO_Board_1_CX7_1"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Chassis/IO_Board_1/NetworkAdapters/IO_Board_1_CX7_0": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/IO_Board_1/NetworkAdapters/IO_Board_1_CX7_0",
+        "SerialNumber": "MT0000000002"
+      }
+    },
+    "/redfish/v1/Chassis/IO_Board_1/NetworkAdapters/IO_Board_1_CX7_1": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/IO_Board_1/NetworkAdapters/IO_Board_1_CX7_1",
+        "SerialNumber": "MT0000000002"
+      }
+    },
+    "/redfish/v1/Chassis/IO_Board_1/PCIeDevices": {
+      "status": 200,
+      "body": {
+        "Members": []
+      }
+    },
+    "/redfish/v1/Chassis/Riser_Slot1_BlueField_3_Card": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/Riser_Slot1_BlueField_3_Card",
+        "NetworkAdapters": {
+          "@odata.id": "/redfish/v1/Chassis/Riser_Slot1_BlueField_3_Card/NetworkAdapters"
+        },
+        "PCIeDevices": {
+          "@odata.id": "/redfish/v1/Chassis/Riser_Slot1_BlueField_3_Card/PCIeDevices"
+        }
+      }
+    },
+    "/redfish/v1/Chassis/Riser_Slot1_BlueField_3_Card/NetworkAdapters": {
+      "status": 200,
+      "body": {
+        "Members": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/Riser_Slot1_BlueField_3_Card/NetworkAdapters/Riser_Slot1_BlueField_3_Card"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Chassis/Riser_Slot1_BlueField_3_Card/NetworkAdapters/Riser_Slot1_BlueField_3_Card": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/Riser_Slot1_BlueField_3_Card/NetworkAdapters/Riser_Slot1_BlueField_3_Card",
+        "SerialNumber": "MT020000000003                 "
+      }
+    },
+    "/redfish/v1/Chassis/Riser_Slot1_BlueField_3_Card/PCIeDevices": {
+      "status": 200,
+      "body": {
+        "Members": []
+      }
+    },
+    "/redfish/v1/Chassis/Riser_Slot2_BlueField_3_Card": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/Riser_Slot2_BlueField_3_Card",
+        "NetworkAdapters": {
+          "@odata.id": "/redfish/v1/Chassis/Riser_Slot2_BlueField_3_Card/NetworkAdapters"
+        },
+        "PCIeDevices": {
+          "@odata.id": "/redfish/v1/Chassis/Riser_Slot2_BlueField_3_Card/PCIeDevices"
+        }
+      }
+    },
+    "/redfish/v1/Chassis/Riser_Slot2_BlueField_3_Card/NetworkAdapters": {
+      "status": 200,
+      "body": {
+        "Members": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/Riser_Slot2_BlueField_3_Card/NetworkAdapters/Riser_Slot2_BlueField_3_Card"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Chassis/Riser_Slot2_BlueField_3_Card/NetworkAdapters/Riser_Slot2_BlueField_3_Card": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/Riser_Slot2_BlueField_3_Card/NetworkAdapters/Riser_Slot2_BlueField_3_Card",
+        "SerialNumber": "MT020000000006                 "
+      }
+    },
+    "/redfish/v1/Chassis/Riser_Slot2_BlueField_3_Card/PCIeDevices": {
+      "status": 200,
+      "body": {
+        "Members": []
+      }
+    },
+    "/redfish/v1/Systems": {
+      "status": 200,
+      "body": {
+        "Members": [
+          {
+            "@odata.id": "/redfish/v1/Systems/System_0"
+          },
+          {
+            "@odata.id": "/redfish/v1/Systems/HGX_Baseboard_0"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Systems/HGX_Baseboard_0": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Systems/HGX_Baseboard_0",
+        "PCIeDevices": []
+      }
+    },
+    "/redfish/v1/Systems/System_0": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Systems/System_0",
+        "PCIeDevices": [],
+        "SerialNumber": "020000000007"
+      }
+    }
+  }
+}
