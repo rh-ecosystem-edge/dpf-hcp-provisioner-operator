@@ -161,10 +161,6 @@ var _ = Describe("generateIgnition integration", func() {
 					Name:      "dpucluster-1",
 					Namespace: "dpf-operator-system",
 				},
-				DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
-					Name:      "my-deployment",
-					Namespace: "dpf-operator-system",
-				},
 				OCPReleaseImage: "quay.io/openshift-release-dev/ocp-release:4.19.0-multi",
 				MachineOSURL:    "https://registry.example.com/rhcos-bf:4.17",
 			},
@@ -375,8 +371,8 @@ var _ = Describe("generateIgnition integration", func() {
 		Expect(fakeClient.Get(ctx, cmKey, cm)).To(Succeed())
 		Expect(cm.Labels).To(HaveKeyWithValue(BfcfgTemplateLabel, "true"))
 		Expect(cm.Annotations).To(HaveKeyWithValue(BfcfgTemplateClusterNameAnnotation, "dpucluster-1"))
-		Expect(cm.Annotations).To(HaveKeyWithValue(BfcfgTemplateBFBNameAnnotation, "test-bfb"))
-		Expect(cm.Annotations).To(HaveKeyWithValue(BfcfgTemplateDPUFlavorNameAnnotation, "test-flavor"))
+		Expect(cm.Annotations).NotTo(HaveKey(ContainSubstring("bfcfg-template-bfb")))
+		Expect(cm.Annotations).NotTo(HaveKey(ContainSubstring("bfcfg-template-dpuflavor")))
 		Expect(cm.Annotations).To(HaveKeyWithValue(bfcfgTemplateMachineOSURLAnnotation, "https://registry.example.com/rhcos-bf:4.17"))
 
 		// Verify the ConfigMap data contains valid ignition JSON

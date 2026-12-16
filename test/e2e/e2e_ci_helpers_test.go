@@ -430,10 +430,6 @@ func createDPFHCPProvisionerWithCluster(ns, name, clusterName, clusterNS, deploy
 			// AWS Cloud Controller will create an AWS NLB instead of using NodePort with internal IP
 			// The actual VirtualIP value is not used on AWS (only for MetalLB on bare-metal)
 			VirtualIP: "192.168.100.100",
-			DPUDeploymentRef: &provisioningv1alpha1.DPUDeploymentReference{
-				Name:      deploymentName,
-				Namespace: clusterNS,
-			},
 		},
 	}
 

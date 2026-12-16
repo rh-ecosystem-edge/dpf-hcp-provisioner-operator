@@ -96,8 +96,8 @@ func (r *DPUServiceTemplateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	return ctrl.Result{}, nil
 }
 
-// activeDPUDeployments returns non-deleting DPUDeployments referenced by
-// active provisioners for this DPUCluster namespace.
+// activeDPUDeployments returns the DPUDeployments that target the DPUClusters
+// of active provisioners in this DPUCluster namespace.
 func (r *DPUServiceTemplateReconciler) activeDPUDeployments(ctx context.Context, allProvisioners *provisioningv1alpha1.DPFHCPProvisionerList, dpuClusterNamespace string) ([]dpuservicev1alpha1.DPUDeployment, error) {
 	seen := make(map[types.NamespacedName]struct{})
 	var deployments []dpuservicev1alpha1.DPUDeployment
@@ -108,32 +108,22 @@ func (r *DPUServiceTemplateReconciler) activeDPUDeployments(ctx context.Context,
 		if !p.DeletionTimestamp.IsZero() || p.Spec.DPUClusterRef.Namespace != dpuClusterNamespace {
 			continue
 		}
-		if p.Spec.DPUDeploymentRef == nil {
-			continue
-		}
 
-		key := types.NamespacedName{
-			Name:      p.Spec.DPUDeploymentRef.Name,
-			Namespace: p.Spec.DPUDeploymentRef.Namespace,
-		}
-		if _, ok := seen[key]; ok {
-			continue
-		}
-
-		dpuDeployment := &dpuservicev1alpha1.DPUDeployment{}
-		err := r.Get(ctx, key, dpuDeployment)
+		found, err := common.DiscoverDPUDeployments(ctx, r.Client, p)
 		if apierrors.IsNotFound(err) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		if !dpuDeployment.DeletionTimestamp.IsZero() {
-			continue
+		for _, d := range found {
+			key := types.NamespacedName{Name: d.Name, Namespace: d.Namespace}
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			deployments = append(deployments, d)
 		}
-
-		seen[key] = struct{}{}
-		deployments = append(deployments, *dpuDeployment)
 	}
 
 	return deployments, nil
@@ -240,16 +230,17 @@ func (r *DPUServiceTemplateReconciler) templateToNamespace(_ context.Context, ob
 }
 
 // dpuDeploymentToNamespace maps a DPUDeployment event to reconcile requests for
-// DPUCluster namespaces of provisioners that reference the DPUDeployment.
+// DPUCluster namespaces of provisioners whose DPUCluster it targets.
 func (r *DPUServiceTemplateReconciler) dpuDeploymentToNamespace(ctx context.Context, obj client.Object) []reconcile.Request {
 	dpuDeployment, ok := obj.(*dpuservicev1alpha1.DPUDeployment)
 	if !ok {
 		return nil
 	}
+	log := logf.FromContext(ctx)
 
 	var provisioners provisioningv1alpha1.DPFHCPProvisionerList
 	if err := r.List(ctx, &provisioners); err != nil {
-		logf.FromContext(ctx).Error(err, "Failed to list DPFHCPProvisioners for DPUDeployment watch")
+		log.Error(err, "Failed to list DPFHCPProvisioners for DPUDeployment watch")
 		return nil
 	}
 
@@ -257,14 +248,16 @@ func (r *DPUServiceTemplateReconciler) dpuDeploymentToNamespace(ctx context.Cont
 	var requests []reconcile.Request
 	for i := range provisioners.Items {
 		p := &provisioners.Items[i]
-		if p.Spec.DPUDeploymentRef == nil ||
-			p.Spec.DPUDeploymentRef.Name != dpuDeployment.Name ||
-			p.Spec.DPUDeploymentRef.Namespace != dpuDeployment.Namespace {
-			continue
-		}
-
 		ns := p.Spec.DPUClusterRef.Namespace
 		if _, ok := seenNamespacesSet[ns]; ok {
+			continue
+		}
+		targets, err := common.DPUDeploymentTargetsProvisioner(ctx, r.Client, dpuDeployment, p)
+		if err != nil {
+			log.V(1).Info("Cannot check DPUDeployment targeting", "provisioner", p.Name, "error", err)
+			continue
+		}
+		if !targets {
 			continue
 		}
 		seenNamespacesSet[ns] = struct{}{}
