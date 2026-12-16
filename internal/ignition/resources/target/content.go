@@ -157,7 +157,7 @@ func NewProvider(zeroTrust bool) *content.EmbeddedProvider {
 // RenderDPUAgentServiceUnit renders the dpu-agent systemd unit. bootstrapKubeconfig
 // controls whether dpu-agent is started with --bootstrap-kubeconfig; skipNodeLabeling
 // controls whether dpu-agent is started with --skip-node-labeling.
-func RenderDPUAgentServiceUnit(zeroTrust, bootstrapKubeconfig, skipNodeLabeling bool) (string, string, error) {
+func RenderDPUAgentServiceUnit(zeroTrust, bootstrapKubeconfig, skipNodeLabeling, legacyAgentFlavor bool) (string, string, error) {
 	tmplBytes := content.EmbedFile(templatesFS, "templates/dpu-agent.service.tmpl")
 	tmpl, err := template.New("dpu-agent.service").Parse(string(tmplBytes))
 	if err != nil {
@@ -168,10 +168,12 @@ func RenderDPUAgentServiceUnit(zeroTrust, bootstrapKubeconfig, skipNodeLabeling 
 		ZeroTrust           bool
 		BootstrapKubeconfig bool
 		SkipNodeLabeling    bool
+		LegacyAgentFlavor   bool
 	}{
 		ZeroTrust:           zeroTrust,
 		BootstrapKubeconfig: bootstrapKubeconfig,
 		SkipNodeLabeling:    skipNodeLabeling,
+		LegacyAgentFlavor:   legacyAgentFlavor,
 	}
 	var buf bytes.Buffer
 	if err := tmpl.Execute(&buf, data); err != nil {

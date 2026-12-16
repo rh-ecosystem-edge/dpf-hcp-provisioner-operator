@@ -233,6 +233,9 @@ func (ig *IgnitionGenerator) generateIgnition(ctx context.Context, cr *provision
 	dpfNewerThan26x4 := operatorcommon.DPFVersionGreaterThan(dpfVersion, "26.4")
 	bootstrapKubeconfig := zeroTrust || dpfNewerThan26x4
 	skipNodeLabeling := dpfNewerThan26x4
+	// Stock 26.8 requires a local flavor even with bootstrap kubeconfig.
+	dpfMajorMinor, _ := operatorcommon.DPFMajorMinorFromVersion(dpfVersion)
+	legacyAgentFlavor := dpfMajorMinor == "26.8"
 
 	// Build target ignition (HCP + DPF modifications)
 	log.V(1).Info("Building target ignition")
@@ -268,7 +271,7 @@ func (ig *IgnitionGenerator) generateIgnition(ctx context.Context, cr *provision
 		log.Info("Resolved bfb-registry URL for zero-trust mode", "url", bfbRegistryURL)
 	}
 
-	targetIgnition, err := ig.buildTargetIgnition(hcpIgnitionBytes, machineOSURL, mtu, zeroTrust, bootstrapKubeconfig, skipNodeLabeling, bfbRegistryURL)
+	targetIgnition, err := ig.buildTargetIgnition(hcpIgnitionBytes, machineOSURL, mtu, zeroTrust, bootstrapKubeconfig, skipNodeLabeling, bfbRegistryURL, legacyAgentFlavor)
 	if err != nil {
 		return fmt.Errorf("failed to build target ignition: %w", err)
 	}
@@ -624,7 +627,7 @@ func (ig *IgnitionGenerator) getDPUDeployment(ctx context.Context, cr *provision
 }
 
 // buildTargetIgnition builds the target ignition with HCP ignition + DPF modifications
-func (ig *IgnitionGenerator) buildTargetIgnition(hcpIgnitionBytes []byte, machineOSURL string, mtu uint16, zeroTrust, bootstrapKubeconfig, skipNodeLabeling bool, bfbRegistryURL string) (*igntypes.Config, error) {
+func (ig *IgnitionGenerator) buildTargetIgnition(hcpIgnitionBytes []byte, machineOSURL string, mtu uint16, zeroTrust, bootstrapKubeconfig, skipNodeLabeling bool, bfbRegistryURL string, legacyAgentFlavor ...bool) (*igntypes.Config, error) {
 	// Parse HCP ignition
 	targetIgnition := &igntypes.Config{}
 	if err := json.Unmarshal(hcpIgnitionBytes, targetIgnition); err != nil {
@@ -643,7 +646,8 @@ func (ig *IgnitionGenerator) buildTargetIgnition(hcpIgnitionBytes []byte, machin
 	}
 
 	// Add templated dpu-agent.service unit (ZT mode adds --zero-trust-mode)
-	unitName, unitContents, err := target.RenderDPUAgentServiceUnit(zeroTrust, bootstrapKubeconfig, skipNodeLabeling)
+	useLegacyFlavor := len(legacyAgentFlavor) > 0 && legacyAgentFlavor[0]
+	unitName, unitContents, err := target.RenderDPUAgentServiceUnit(zeroTrust, bootstrapKubeconfig, skipNodeLabeling, useLegacyFlavor)
 	if err != nil {
 		return nil, fmt.Errorf("failed to render dpu-agent.service: %w", err)
 	}

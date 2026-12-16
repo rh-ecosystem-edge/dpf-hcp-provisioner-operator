@@ -159,7 +159,7 @@ from unittest.mock import patch
 try:
     import yaml
 except ImportError:
-    sys.modules['yaml'] = types.SimpleNamespace(safe_load=lambda f: json.loads(f.read()))
+    sys.modules['yaml'] = types.SimpleNamespace(safe_load=json.loads)
 
 script, target, case_path = sys.argv[1:]
 with open(case_path) as f:
@@ -179,7 +179,7 @@ def live_open(path, mode='r', *args, **kwargs):
     if path == '/etc/dpf/environment':
         return io.StringIO('DPUName=test-dpu\nDPUMode=zero-trust\n')
     if path == '/etc/dpf/dpuflavor.yaml':
-        return io.StringIO(json.dumps({'spec': {'ovs': {'rawConfigScript': 'echo ovs\n'}}}))
+        return io.BytesIO(json.dumps({'spec': {'ovs': {'rawConfigScript': 'echo ovs\n'}}}).encode())
     if path == target:
         return real_open(path, mode, *args, **kwargs)
     raise AssertionError('unexpected filesystem access: ' + str(path))
