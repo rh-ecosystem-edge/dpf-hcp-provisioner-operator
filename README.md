@@ -58,6 +58,8 @@ The following operators and components must be installed on the management clust
 **Scope:** Namespaced
 **Short Name:** `dpfhcp`
 
+Creating a DPFHCPProvisioner, or changing its spec, requires permission to `update` the referenced DPUCluster. The operator installs a ValidatingAdmissionPolicy (`dpf-hcp-provisioner-dpucluster-access`) at startup that enforces this.
+
 #### Spec Fields
 
 | Field | Type | Required | Immutable | Default | Description |
