@@ -432,6 +432,13 @@ var _ = Describe("buildTargetIgnition", func() {
 
 		Expect(len(result.Storage.Files)).To(BeNumerically(">", 1))
 
+		Expect(result.Storage.Filesystems).To(ContainElement(igntypes.Filesystem{
+			Device:         "/dev/disk/by-partlabel/root",
+			Format:         ignition.Ptr("ext4"),
+			Label:          ignition.Ptr("root"),
+			WipeFilesystem: ignition.Ptr(true),
+		}))
+
 		// update_ignition.py adds the OVS script and flavor on the DPU.
 		for _, f := range result.Storage.Files {
 			Expect(f.Path).NotTo(Equal("/usr/local/bin/dpf-ovs-script.sh"))

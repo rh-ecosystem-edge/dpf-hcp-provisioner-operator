@@ -663,6 +663,8 @@ func (ig *IgnitionGenerator) buildTargetIgnition(hcpIgnitionBytes []byte, machin
 		ignition.EnableMTU(targetIgnition, mtu)
 	}
 
+	ignition.ReformatRootFilesystem(targetIgnition)
+
 	// Legacy path for DPF 26.4 and older: bfb-registry URL as a target
 	// environment file consumed by install-dpu-agent.service.
 	if bfbRegistryURL != "" {
