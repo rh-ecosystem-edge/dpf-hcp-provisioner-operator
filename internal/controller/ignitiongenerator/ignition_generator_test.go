@@ -451,6 +451,12 @@ var _ = Describe("buildTargetIgnition", func() {
 		Expect(*dpuAgentUnit.Contents).NotTo(ContainSubstring("--zero-trust-mode"))
 		Expect(*dpuAgentUnit.Contents).NotTo(ContainSubstring("--bootstrap-kubeconfig"))
 		Expect(*dpuAgentUnit.Contents).NotTo(ContainSubstring("--skip-node-labeling"))
+		Expect(*dpuAgentUnit.Contents).NotTo(ContainSubstring("--skip-ovs-raw-script"))
+
+		// dpf-ovs.service was removed; dpu-agent now runs the OVS script itself.
+		for _, u := range result.Systemd.Units {
+			Expect(u.Name).NotTo(Equal("dpf-ovs.service"))
+		}
 	})
 
 	DescribeTable("should always configure dpu-agent with a bootstrap kubeconfig",
@@ -658,7 +664,8 @@ var _ = Describe("buildTargetIgnition", func() {
 		}
 		Expect(unitNames).To(HaveKey("tmfifo-agent-link.service"))
 		Expect(unitNames).To(HaveKey("setup-vfs-devlink.service"))
-		Expect(unitNames).To(HaveKey("dpf-ovs.service"))
+		// dpf-ovs.service was removed; dpu-agent now runs the OVS script itself.
+		Expect(unitNames).NotTo(HaveKey("dpf-ovs.service"))
 	})
 
 })
