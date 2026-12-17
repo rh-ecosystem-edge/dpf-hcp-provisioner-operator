@@ -371,3 +371,17 @@ var _ = Describe("GzipIgnitionFiles", func() {
 		Expect(buf.String()).To(Equal(originalContent))
 	})
 })
+
+var _ = Describe("ReformatRootFilesystem", func() {
+	It("should reformat the root partition as ext4", func() {
+		ign := NewEmptyIgnition(testIgnitionVersion)
+		ReformatRootFilesystem(ign)
+
+		Expect(ign.Storage.Filesystems).To(HaveLen(1))
+		fs := ign.Storage.Filesystems[0]
+		Expect(fs.Device).To(Equal("/dev/disk/by-partlabel/root"))
+		Expect(*fs.Format).To(Equal("ext4"))
+		Expect(*fs.Label).To(Equal("root"))
+		Expect(*fs.WipeFilesystem).To(BeTrue())
+	})
+})
