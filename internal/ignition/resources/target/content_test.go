@@ -29,6 +29,43 @@ func TestTarget(t *testing.T) {
 	RunSpecs(t, "Target Suite")
 }
 
+var _ = Describe("NewProvider", func() {
+	It("should ship the image store check script", func() {
+		provider := NewProvider(false)
+
+		var found bool
+		for _, file := range provider.GetFiles() {
+			if file.Path != "/usr/local/bin/dpu-image-store-check.sh" {
+				continue
+			}
+			found = true
+			Expect(file.Mode).To(Equal(0755))
+			contents, ok := file.ContentSource.([]byte)
+			Expect(ok).To(BeTrue())
+			Expect(string(contents)).To(ContainSubstring("podman system check"))
+		}
+		Expect(found).To(BeTrue())
+	})
+
+	It("should run the image store check before crio and kubelet", func() {
+		provider := NewProvider(false)
+
+		units, err := provider.GetSystemdUnits()
+		Expect(err).NotTo(HaveOccurred())
+
+		var contents string
+		for _, unit := range units {
+			if unit.Name == "dpu-image-store-check.service" {
+				contents = string(unit.Contents)
+			}
+		}
+		Expect(contents).NotTo(BeEmpty())
+		Expect(contents).To(ContainSubstring("Before=crio.service kubelet-dependencies.target"))
+		Expect(contents).To(ContainSubstring("ExecStart=/usr/local/bin/dpu-image-store-check.sh"))
+		Expect(contents).To(ContainSubstring("RequiredBy=kubelet-dependencies.target"))
+	})
+})
+
 var _ = Describe("RenderDPUAgentServiceUnit", func() {
 	It("should return the dpu-agent.service unit name", func() {
 		name, contents, err := RenderDPUAgentServiceUnit(false, false, false)
