@@ -1,0 +1,16 @@
+[Unit]
+Description=Verify and repair the container image store before kubelet starts
+Documentation=https://github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator
+RequiresMountsFor=/var/lib/containers
+ConditionPathIsDirectory=/var/lib/containers/storage
+Before=crio.service kubelet-dependencies.target
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/dpu-image-store-check.sh
+TimeoutStartSec=900
+
+[Install]
+RequiredBy=kubelet-dependencies.target
