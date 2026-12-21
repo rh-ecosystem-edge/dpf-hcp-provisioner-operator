@@ -220,6 +220,12 @@ install_rhcos() {
         esac
     done
 
+    # coreos-installer writes the image without clearing the disk. Every install
+    # keeps the image's XFS metadata UUID, so metadata left by a previous install
+    # can pass as current during log recovery after a power loss.
+    log "INFO: Discarding $BLOCK_DEVICE"
+    blkdiscard "$BLOCK_DEVICE" || log "WARN: blkdiscard on $BLOCK_DEVICE failed, continuing"
+
     coreos-installer install "$BLOCK_DEVICE" \
         --append-karg "$KERNEL_PARAMETERS" \
         --ignition-file "$IGNITION_FILE" \
