@@ -94,9 +94,9 @@ Holds and external reboot requests belong to the `DPUNode`. They remain visible 
 
 ## Reboots
 
-The hub administrator selects a reboot method on the `DPUNode`:
+This design uses `spec.nodeRebootMethod.script` on the `DPUNode`. DPF distinguishes between two ways to handle a host reboot here:
 
-- **Manual (`external`):** `RebootRequired=True` means DPF is waiting for the operation in `DPUNode.status.rebootMethod`. Acknowledge it only after verifying completion. Do not wait for this request to drain the worker.
+- **External (`external`):** The hub administrator or separate automation performs the reboot. `RebootRequired=True` means DPF is waiting for the operation in `DPUNode.status.rebootMethod`. Acknowledge it only after verifying completion. Do not wait for this request to drain the worker.
 - **Scripted (`script`):** DPF runs the configured script automatically. Before cycling chassis power, the script must confirm that every Arm OS on the server has shut down, including those on cards that are not being updated.
 
 The [proposed Ironic change](single-hub-zero-trust.md#getting-hosts-onto-dpus) would allow routine host restarts without interrupting DPU power. A DPF `PowerCycle` still requires a physical power cycle. For an example of how to shut down the Arms before a chassis power cycle, see [openshift-dpf #529](https://github.com/rh-ecosystem-edge/openshift-dpf/pull/529).
@@ -122,4 +122,4 @@ oc annotate baremetalhost -n hardware server-1 host.dpu.hcp.io/hardware-serials-
 - **Replace a card.** After the BMC reports the new card, refresh the BMH as above. Register the replacement `DPUDevice`, update the server’s `DPUNode` to list the new device instead of the old one, and verify that the new serial matches the server. Retire the old device. If moving a card, refresh both servers.
 - **Replace a server and its cards.** Retire the old `DPUNode` and `DPUDevice` objects. Each device’s mapping is deleted with it. [Register the replacement server and its cards](single-hub-zero-trust.md#automatic-dpu-discovery). If reusing a BMH name, check for stale Agent labels before trusting the new mapping.
 
-A failed BMC read leaves the inventory unchanged. If a scan returns no serials but DPU hardware may still be present, the controller retains the last serials and reports a `NotReady` warning on the BMH. If inspection confirms no DPU hardware, the operator stops using the old serials for matching.
+A failed BMC read leaves the inventory unchanged. If a scan returns no serials but DPU hardware may still be present, the controller retains the last serials and reports a `BMCSerialNotReady` warning event on the BMH. If inspection confirms no DPU hardware, the operator stops using the old serials for matching.

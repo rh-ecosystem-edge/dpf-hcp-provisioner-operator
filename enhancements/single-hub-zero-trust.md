@@ -43,7 +43,7 @@ Before installation, the hub administrator should disconnect or disable any unus
 - **BlueField Arm:** `oob_net0` has its own management address. The [zero-trust network profile](../internal/ignition/resources/common/files/oob_net0_zt.nmconnection) uses DHCP for IPv4. Without DHCP, the Arm needs a separate static address.
 - **x86 worker:** Host-Based Networking (HBN) is optional. If used, it forwards host traffic but does not assign the worker an IP address. The site must provide DHCP on the workload network, directly or through a relay, or supply static host settings for both Assisted discovery and the installed RHCOS system.
 
-A separate enhancement will describe how to configure static addressing at sites without DHCP.
+We’ll cover static IP configuration for the DPU BMCs, Arm nodes and x86 workers in a separate enhancement.
 
 ## Automatic DPU discovery
 
@@ -57,7 +57,7 @@ Match each card’s serial number to the server inventory. Create **one `DPUNode
 
 ## Getting hosts onto DPUs
 
-Metal3 powers on the server first. Assisted discovery waits until the BlueFields can carry the x86 host’s installation traffic. The `InfraEnv` label on each `BareMetalHost` (BMH) controls when discovery starts.
+Metal3 powers on the server first. Assisted discovery waits until DPF reports that all expected DPUs are `Ready`. The `InfraEnv` label on each `BareMetalHost` (BMH) controls when discovery starts.
 
 ```mermaid
 ---
@@ -83,18 +83,17 @@ sequenceDiagram
 
     Note over Admin,AI: 2. Provision the cards
     DPF-->>Admin: Discover one DPUDevice per card
-    Admin->>DPF: Create one DPUNode per host<br/>and set the reboot method
+    Admin->>DPF: Create one DPUNode per host<br/>and configure the reboot script
     Admin->>DPF: Apply DPUDeployment<br/>and release the initial hold when set
     DPF->>DPF: Provision cards
     opt DPF requests a power cycle
-        DPF->>DPF: Confirm all Arms are off<br/>then cycle host power
+        DPF->>DPF: Run reboot script to verify Arm shutdown<br/>and cycle host power
     end
 
     rect rgba(80, 160, 220, 0.2)
         Note over Admin,AI: 3. Discovery gate — wait for stable readiness
         Metal-->>Op: BMH Available
-        DPF-->>Op: All DPUs Ready<br/>No hold or reboot pending
-        Op->>Op: Check network<br/>for installation
+        DPF-->>Op: All expected DPUs Ready<br/>No hold or reboot pending
         Op->>Metal: Add InfraEnv label to BMH
     end
 
@@ -111,14 +110,16 @@ Host installation and reprovisioning must not cut power to a running DPU. If a h
 
 **If the hub’s OpenShift release includes the [proposed Ironic Redfish boot fix](https://review.opendev.org/c/openstack/ironic/+/1021561),** we recommend setting `spec.disablePowerOff: true` when creating the BMH and leaving it enabled. Ironic can then warm-restart the host into discovery and the installed OS while the DPUs keep running. The discovery checks below still apply.
 
-1. **Register the server.** Create a `BareMetalHost` object on the hub with the server’s BMC address, credentials reference and boot MAC. Set `online: true`, `inspectionMode: disabled` and `automatedCleaningMode: disabled`. Use the BMH annotations `host.dpu.hcp.io/infra-env` and `host.dpu.hcp.io/dpu-node` to name the intended `InfraEnv` and `DPUNode`. Leave the `infraenvs.agent-install.openshift.io` label off. Metal3 can power on the server without booting the discovery image.
-2. **Provision the cards.** Verify the server’s `DPUDevice` list and set `spec.nodeRebootMethod` on its `DPUNode` before applying the `DPUDeployment`. For a new, unused server, the hub administrator releases the initial hold once DPF sets it. DPF provisions the cards through their BMCs. The Arm nodes join `dpucluster`. Complete any [DPF-requested power cycle](#when-dpf-requests-a-power-cycle) before discovery.
-3. **Start discovery for this server.** The `dpf-hcp-provisioner-operator` verifies that the BMH is `Available`, all expected DPUs are `Ready`, the network path is ready for installation traffic, and no DPF hold or reboot is pending. Once these conditions are stable, the operator adds the `InfraEnv` label to the BMH, triggering Assisted discovery.
+1. **Register the server.** Create a `BareMetalHost` object on the hub with the server’s BMC address, credentials reference and boot MAC. Set `online: true`, `inspectionMode: disabled` and `automatedCleaningMode: disabled`. Use the BMH annotations `host.dpu.hcp.io/infra-env` and `host.dpu.hcp.io/dpu-node` to name the intended `InfraEnv` and `DPUNode`. The `InfraEnv` must be in the same namespace as the BMH. Leave the `infraenvs.agent-install.openshift.io` label off. Metal3 can power on the server without booting the discovery image.
+2. **Provision the cards.** Verify the server’s `DPUDevice` list and configure `spec.nodeRebootMethod.script` on its `DPUNode` before applying the `DPUDeployment`. For a new, unused server, the hub administrator releases the initial hold once DPF sets it. DPF provisions the cards through their BMCs. The Arm nodes join `dpucluster`. Complete any [DPF-requested power cycle](#when-dpf-requests-a-power-cycle) before discovery.
+3. **Start discovery for this server.** The `dpf-hcp-provisioner-operator` verifies that the BMH is `Available`, all expected DPUs are `Ready`, and no DPF hold or reboot is pending. Once these conditions are stable, the operator adds the `InfraEnv` label to the BMH, triggering Assisted discovery.
 4. **Install the worker.** Metal3 boots the server from the discovery image. The host registers as an `Agent`. A matching `NodePool` selects the approved Agent, and Assisted installs RHCOS. Keep disruptive DPU maintenance on hold from discovery until the worker joins the tenant cluster, including while the Agent waits for a `NodePool`.
 
 **Power cycles during installation.** Without `disablePowerOff`, Ironic can cycle power to the DPUs twice: once to boot the discovery image and again to boot the installed RHCOS system. Each cycle interrupts the host’s network path while the DPUs restart. [PR #442](https://github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/pull/442) addresses the XFS corruption observed after power loss on reprovisioned BlueField-3 cards. It does not prevent these interruptions. A future release could avoid both cycles with the `disablePowerOff` fix described above. Alternatively, Ironic could shut down each DPU’s Arm OS and confirm that all have stopped before cutting host power.
 
 Step 4 uses the standard Assisted installation flow. See [Adding hosts with Metal3 in the HyperShift Agent installation guide](https://github.com/openshift/hypershift/blob/main/docs/content/how-to/agent/create-agent-cluster.md#metal3) for the host setup and [Deploying hosted control planes on bare metal with the Agent platform](https://github.com/openshift/openshift-docs/blob/enterprise-4.22/hosted_control_planes/hcp-deploy/hcp-deploy-bm.adoc) for the OpenShift deployment guide.
+
+**Server reuse.** Reassigning a server to another tenant does not require reprovisioning its DPUs. The hub administrator keeps the server out of the installation pool until the previous tenant’s access has been revoked, the host has been sanitized, and the new tenant’s network and storage settings have been verified.
 
 ### When DPF requests a power cycle
 
