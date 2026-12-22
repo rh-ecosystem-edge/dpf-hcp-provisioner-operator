@@ -224,7 +224,7 @@ install_rhcos() {
     # keeps the image's XFS metadata UUID, so metadata left by a previous install
     # can pass as current during log recovery after a power loss.
     log "INFO: Discarding $BLOCK_DEVICE"
-    blkdiscard "$BLOCK_DEVICE" || log "WARN: blkdiscard on $BLOCK_DEVICE failed, continuing"
+    blkdiscard --force "$BLOCK_DEVICE" || log "WARN: blkdiscard on $BLOCK_DEVICE failed, continuing"
 
     coreos-installer install "$BLOCK_DEVICE" \
         --append-karg "$KERNEL_PARAMETERS" \
