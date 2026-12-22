@@ -10,9 +10,9 @@ Each x86 server joins its tenant’s **workload cluster**. All BlueField Arm nod
 
 ![The x86 server joins the workload cluster; the BlueField Arm joins the DPU cluster.](diagrams/cluster-layout-overview.png)
 
-Each server has two distinct management controllers: the **host BMC** manages the physical server, and the **DPU BMC** manages its BlueField card. The BlueField Arm also has its own network interface, `oob_net0`, for management traffic. These interfaces may share an out-of-band (OOB) network; they are not part of the x86 worker network.
+Each server has a **host BMC**, and each BlueField card has its own **DPU BMC**. Each BlueField Arm also has its own network interface, `oob_net0`, for management traffic. These interfaces may share an out-of-band (OOB) network; they are not part of the x86 worker network.
 
-The two hosted clusters have separate APIs, etcd and Nodes, but **the hub is a shared administrative and failure domain**. It holds both control planes and the hardware management credentials. A single hub does not mean a single physical node; it means the clusters share a management system. Separate hubs are an alternative where independent management domains are required.
+The two hosted clusters have separate APIs, etcd and Nodes, but **the hub is a shared administrative and failure domain**. It holds both control planes and the hardware management credentials. A single hub does not mean a single physical node; it means the clusters share a management system. For production, we recommend a highly available hub and highly available hosted control planes for both the DPU and workload clusters. Separate hubs are an alternative where independent management domains are required.
 
 ![The host joins a hosted workload cluster (an ACM ManagedCluster) or a standalone one (ACM registration optional); every BlueField Arm joins the shared DPU cluster, managed through DPF and not ACM. The hub belongs to the hub administrator.](diagrams/single-hub-cluster-layout.png)
 
@@ -29,9 +29,9 @@ The two hosted clusters have separate APIs, etcd and Nodes, but **the hub is a s
 
 The requirement is **which systems can communicate**, not how the site configures its switches. A worker VRF (a separate routing table) is one way to separate worker traffic from management traffic. **A VRF is not required.** The VLANs and routing domains in the [site diagrams](#example-site-layouts) are examples.
 
-- **Management network:** DPF reaches the DPU BMC; Metal3 reaches the host BMC; the BlueField Arm reaches the private DPU cluster API over `oob_net0`. The proposed host attribution controller also reads inventory from the host BMC. These management paths and credentials belong to management components, not to tenant workloads.
+- **Management network:** DPF connects to each DPU BMC over Redfish. The DPU BMC must also reach DPF’s BFB registry over HTTPS to download the BlueField bundle. Metal3 and the host inventory controller connect to the server BMC. The BlueField Arm reaches the private DPU cluster API over `oob_net0`.
 - **Workload network:** The x86 worker reaches its peers and the services its cluster needs through the BlueField data path. These include the workload cluster’s API, its published Ignition and Konnectivity endpoints, DNS, time services and image registries. Expose the workload endpoints without exposing unrelated hub routes. If multiple routes share one ingress address, allowing that address on port 443 alone does not enforce this boundary.
-- **Installation:** The [Assisted Installer discovery agent](https://github.com/openshift/assisted-installer-agent#contents) on the x86 host communicates with Assisted Service, not directly with the hub Kubernetes API. During installation, the hub administrator must make the required Assisted Service and image endpoints reachable from the host while keeping the hub Kubernetes API inaccessible to it. With Redfish virtual media, the host BMC fetches the discovery image over a separate connection. The site decides whether to keep installer endpoints accessible afterward.
+- **Installation:** With Redfish virtual media, the server BMC fetches the discovery image. Once booted, the x86 host needs access to Assisted Service and the image endpoints. If the discovery image runs the Ironic agent, the host also needs access to the Ironic API (TCP 6385 by default). Keep the hub Kubernetes API inaccessible to the host.
 
 The x86 host uses the BlueField for workload traffic. It must not be able to manage the BlueField or the server’s BMC, either over the network or through a local management interface. This applies during installation and normal operation.
 
@@ -41,7 +41,7 @@ Before installation, the hub administrator should disconnect or disable any unus
 
 - **DPU BMC:** The site assigns the BMC a management address through DHCP or static configuration before discovery. DPF discovers the BMC at that address; it does not assign it.
 - **BlueField Arm:** `oob_net0` has its own management address. The [zero-trust network profile](../internal/ignition/resources/common/files/oob_net0_zt.nmconnection) uses DHCP for IPv4. Without DHCP, the Arm needs a separate static address.
-- **x86 worker:** Host-Based Networking (HBN) on the DPU forwards traffic from the host’s high-speed interface. Enabling HBN alone does not assign the host an IP address. The site must provide DHCP on the workload network, directly or through a relay, or supply static host settings for both Assisted discovery and the installed RHCOS system.
+- **x86 worker:** Host-Based Networking (HBN) is optional. If used, it forwards host traffic but does not assign the worker an IP address. The site must provide DHCP on the workload network, directly or through a relay, or supply static host settings for both Assisted discovery and the installed RHCOS system.
 
 A separate enhancement will describe how to configure static addressing at sites without DHCP.
 
@@ -49,21 +49,84 @@ A separate enhancement will describe how to configure static addressing at sites
 
 The hub administrator creates the [`bmc-shared-password` Secret](https://github.com/NVIDIA/doca-platform/blob/public-main/docs/public/advanced-configuration/per-dpu-bmc-credentials.md#auto-discovery-dpudiscovery) in the DPF namespace. DPF uses this shared password to authenticate to each new **DPU BMC** over Redfish.
 
+Before creating any discovery resources, set `skipDPUNodeDiscovery: true` under `spec.provisioningController.installInterface.installViaRedfish` in `DPFOperatorConfig`. DPF then creates a `DPUDevice` for each card but leaves server grouping to the hub administrator.
+
 Create one [`DPUDiscovery`](https://github.com/NVIDIA/doca-platform/blob/public-main/docs/public/developer-guides/api/dpudiscovery.md) per reachable DPU BMC IPv4 range. Keep each range small and contiguous to avoid scanning unrelated addresses. For large ranges, use `spec.workers` to limit concurrent requests.
 
-DPF creates a `DPUDevice` for each discovered card. To have DPF also create `DPUNode` objects, set `skipDPUNodeDiscovery: false` in `DPFOperatorConfig`.
-
-Automatic discovery can create a separate `DPUNode` for each card. For servers with multiple cards, the hub administrator should group the server’s `DPUDevice` objects under one `DPUNode` so DPF can coordinate host reboots.
+Match each card’s serial number to the server inventory. Create **one `DPUNode` per server** and list all its `DPUDevice` objects in `spec.dpus`, even for a single-card server. Verify the list before provisioning. DPF coordinates reboots per `DPUNode`. Splitting a server’s cards across two objects can restart the server while another card is still installing.
 
 ## Getting hosts onto DPUs
 
-Two deployments take place on the same physical server. DPF deploys the **DPU**; the standard OpenShift Agent platform installs the **x86 worker**.
+Metal3 powers on the server first. Assisted discovery waits until the BlueFields can carry the x86 host’s installation traffic. The `InfraEnv` label on each `BareMetalHost` (BMH) controls when discovery starts.
 
-1. **Register the server.** The hub administrator creates a `BareMetalHost` on the hub with the **server's** BMC address and credentials. This tells Metal3 which server it manages. Defer booting the Assisted discovery image until the DPU data path and management boundary are in place. DPF can still request host power cycles while provisioning the card.
-2. **Deploy the DPU.** DPF provisions the BlueField through the **card's** BMC and deploys its networking services. The hub administrator handles DPF's requests for host power actions manually or configures DPF to run a reboot script. The Arm node joins `dpucluster`. The server's workload traffic uses the BlueField data path; the card's management traffic stays on the management network.
-3. **Install the hosted cluster’s x86 worker.** Metal3 boots the server with the Assisted discovery image for an `InfraEnv`. The host appears on the hub as an `Agent`. The Agent provider selects an approved, eligible Agent for a Machine requested by the workload cluster’s `NodePool` on the hub. Assisted installs RHCOS, and the x86 server joins the workload cluster as a worker.
+```mermaid
+---
+config:
+  sequence:
+    actorFontSize: 18
+    messageFontSize: 18
+    noteFontSize: 18
+    actorMargin: 18
+    width: 130
+    mirrorActors: false
+---
+sequenceDiagram
+    participant Admin as Hub admin
+    participant Metal as Metal3<br/>Ironic
+    participant DPF
+    participant Op as Provisioner<br/>operator
+    participant AI as Assisted<br/>HyperShift
 
-Step 3 is the standard Assisted installation flow, not a new DPF procedure. See [Adding hosts with Metal3 in the HyperShift Agent installation guide](https://github.com/openshift/hypershift/blob/main/docs/content/how-to/agent/create-agent-cluster.md#metal3) for the host setup and [Deploying hosted control planes on bare metal with the Agent platform](https://github.com/openshift/openshift-docs/blob/enterprise-4.22/hosted_control_planes/hcp-deploy/hcp-deploy-bm.adoc) for the OpenShift deployment guide.
+    Note over Admin,AI: 1. Register the server
+    Admin->>Metal: Create BMH<br/>without InfraEnv label
+    Metal->>Metal: Power on host
+
+    Note over Admin,AI: 2. Provision the cards
+    DPF-->>Admin: Discover one DPUDevice per card
+    Admin->>DPF: Create one DPUNode per host<br/>and set the reboot method
+    Admin->>DPF: Apply DPUDeployment<br/>and release the initial hold when set
+    DPF->>DPF: Provision cards
+    opt DPF requests a power cycle
+        DPF->>DPF: Confirm all Arms are off<br/>then cycle host power
+    end
+
+    rect rgba(80, 160, 220, 0.2)
+        Note over Admin,AI: 3. Discovery gate — wait for stable readiness
+        Metal-->>Op: BMH Available
+        DPF-->>Op: All DPUs Ready<br/>No hold or reboot pending
+        Op->>Op: Check network<br/>for installation
+        Op->>Metal: Add InfraEnv label to BMH
+    end
+
+    Note over Admin,AI: 4. Install the worker
+    AI->>Metal: Provide discovery image
+    Metal->>Metal: Boot image
+    Note over Metal,AI: The host registers as an Agent
+    AI->>AI: Match Agent<br/>to NodePool<br/>and install RHCOS
+    Metal->>Metal: Boot RHCOS
+    Note over Metal,AI: The worker joins the tenant cluster
+```
+
+Host installation and reprovisioning must not cut power to a running DPU. If a host power cycle is necessary, confirm that every Arm OS has shut down first. Do not automate discovery or reprovisioning until the site has verified that its boot process meets this requirement.
+
+**If the hub’s OpenShift release includes the [proposed Ironic Redfish boot fix](https://review.opendev.org/c/openstack/ironic/+/1021561),** we recommend setting `spec.disablePowerOff: true` when creating the BMH and leaving it enabled. Ironic can then warm-restart the host into discovery and the installed OS while the DPUs keep running. The discovery checks below still apply.
+
+1. **Register the server.** Create a `BareMetalHost` object on the hub with the server’s BMC address, credentials reference and boot MAC. Set `online: true`, `inspectionMode: disabled` and `automatedCleaningMode: disabled`. Use the BMH annotations `host.dpu.hcp.io/infra-env` and `host.dpu.hcp.io/dpu-node` to name the intended `InfraEnv` and `DPUNode`. Leave the `infraenvs.agent-install.openshift.io` label off. Metal3 can power on the server without booting the discovery image.
+2. **Provision the cards.** Verify the server’s `DPUDevice` list and set `spec.nodeRebootMethod` on its `DPUNode` before applying the `DPUDeployment`. For a new, unused server, the hub administrator releases the initial hold once DPF sets it. DPF provisions the cards through their BMCs. The Arm nodes join `dpucluster`. Complete any [DPF-requested power cycle](#when-dpf-requests-a-power-cycle) before discovery.
+3. **Start discovery for this server.** The `dpf-hcp-provisioner-operator` verifies that the BMH is `Available`, all expected DPUs are `Ready`, the network path is ready for installation traffic, and no DPF hold or reboot is pending. Once these conditions are stable, the operator adds the `InfraEnv` label to the BMH, triggering Assisted discovery.
+4. **Install the worker.** Metal3 boots the server from the discovery image. The host registers as an `Agent`. A matching `NodePool` selects the approved Agent, and Assisted installs RHCOS. Keep disruptive DPU maintenance on hold from discovery until the worker joins the tenant cluster, including while the Agent waits for a `NodePool`.
+
+**Power cycles during installation.** Without `disablePowerOff`, Ironic can cycle power to the DPUs twice: once to boot the discovery image and again to boot the installed RHCOS system. Each cycle interrupts the host’s network path while the DPUs restart. [PR #442](https://github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/pull/442) addresses the XFS corruption observed after power loss on reprovisioned BlueField-3 cards. It does not prevent these interruptions. A future release could avoid both cycles with the `disablePowerOff` fix described above. Alternatively, Ironic could shut down each DPU’s Arm OS and confirm that all have stopped before cutting host power.
+
+Step 4 uses the standard Assisted installation flow. See [Adding hosts with Metal3 in the HyperShift Agent installation guide](https://github.com/openshift/hypershift/blob/main/docs/content/how-to/agent/create-agent-cluster.md#metal3) for the host setup and [Deploying hosted control planes on bare metal with the Agent platform](https://github.com/openshift/openshift-docs/blob/enterprise-4.22/hosted_control_planes/hcp-deploy/hcp-deploy-bm.adoc) for the OpenShift deployment guide.
+
+### When DPF requests a power cycle
+
+With `nodeRebootMethod.script`, DPF runs the [reboot script](dpu-host-mapping.md#reboots) as a Job. Before cycling the server through its BMC, the script must confirm that every Arm OS has shut down. If any shutdown times out, the Job must fail without cutting power. The Job reports success only after verifying that the requested cycle completed. Assisted discovery still waits for the readiness checks above.
+
+Metal3 stays active with `online: true`. Even when `disablePowerOff` is enabled, a warm restart cannot satisfy a DPF `PowerCycle` request.
+
+**Open validation item:** Confirm that Metal3 does not restore host power before the DPF reboot script completes the required power-off interval. The warm-restart tests did not cover this case.
 
 ## Example site layouts
 

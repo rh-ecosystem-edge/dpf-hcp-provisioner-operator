@@ -1,18 +1,14 @@
 # DPU-to-host mapping
 
-**Proposal for the [single-hub zero-trust deployment](single-hub-zero-trust.md).**
+Updating a BlueField can interrupt network access for the x86 worker that uses it. Before starting a disruptive update, the hub administrator identifies the affected server and asks the tenant administrator to drain the worker. DPF knows the card, but the tenant administrator needs the cluster and Node names.
 
-A BlueField needs an update. Which server contains it, and which worker could lose network access? DPF identifies the card, but the tenant cluster administrator needs the cluster and Kubernetes Node names to drain the worker.
+In the [single-hub deployment](single-hub-zero-trust.md), the proposed `DPUHostMapping` connects those names. The hub administrator can look up a card on the ACM **DPUs** page or run `kubectl get dhm -A -o wide`. The mapping operator does not select workers for a NodePool, block provisioning, drain workers, release holds or reboot servers.
 
-The hub administrator can look up the card on the ACM **DPUs** page or run `kubectl get dhm -A -o wide`. Both read the same `DPUHostMapping` objects on the hub.
+## Reading a mapping
 
-## What the hub administrator sees
+The operator creates one `DPUHostMapping` per `DPUDevice`. The device owns the mapping and gives it its name and namespace. The **Mode** column shows `DPUDevice.status.dpuMode` (`nic` or `dpu`) even before provisioning. Mode does not affect matching.
 
-The operator creates one `DPUHostMapping` per physical card. Its `DPUDevice` owns the mapping and gives it its name and namespace. The card appears on the DPUs page before provisioning, and its mapping survives deletion and replacement of the `DPU` installation.
-
-The **Mode** column shows whether the card is in NIC or DPU mode, even before provisioning. The operator copies `DPUDevice.status.dpuMode` (`nic` or `dpu`) into the optional `DPUHostMapping.status.dpuMode` field. Mode does not affect host matching.
-
-Example of the proposed resource for a card that needs an update:
+In this example, a new BlueField bundle is available for a card in `server-1`. The tenant administrator must drain **`worker-3` in `tenant-a`**, not `dpu-node-7`.
 
 ```yaml
 apiVersion: provisioning.dpu.hcp.io/v1alpha1
@@ -23,13 +19,21 @@ metadata:
 spec:
   dpuDeviceName: mt25066004c7
 status:
+  # Card and current installation
   serial: MT25066004C7
   dpuMode: dpu
   dpuNodeName: dpu-node-7
   dpuName: dpu-node-7-mt25066004c7
+  dpuPhase: Ready
+  # Server and tenant worker
   host: server-1
+  bareMetalHostRef:
+    apiVersion: metal3.io/v1alpha1
+    kind: BareMetalHost
+    namespace: hardware
+    name: server-1
   cluster: tenant-a
-  node: worker-3
+  tenantNodeName: worker-3
   conditions:
     - type: Mapped
       status: "True"
@@ -41,56 +45,63 @@ status:
       reason: OutdatedBFB
       message: A new BlueField bundle is available
       lastTransitionTime: "2026-06-02T09:00:00Z"
+    - type: ProvisioningOnHold
+      status: "False"
+      reason: NoHold
+      message: ""
+      lastTransitionTime: "2026-06-01T12:00:00Z"
+    - type: RebootRequired
+      status: "False"
+      reason: NoRebootRequested
+      message: ""
+      lastTransitionTime: "2026-06-01T12:00:00Z"
 ```
 
-The card is in `server-1`. Before the update, the hub administrator asks the tenant cluster administrator to drain **`worker-3` in `tenant-a`**. `dpu-node-7` is the DPF object, not the worker to drain.
+`status.host` is the server’s display name. `status.bareMetalHostRef` identifies the matched `BareMetalHost` (BMH) by namespace and name. `status.cluster` and `status.tenantNodeName` identify the tenant cluster and its x86 worker.
 
-The mapping is informational. It does not affect NodePool selection, block provisioning, or authorize a reboot. The operator never drains workers, releases holds, or reboots servers.
+A `DPUDevice` represents the card. A `DPU` represents its current installation. Before installation and between deletion and replacement, `dpuName` and `dpuPhase` are absent. The mapping survives and the operator updates the installation details when the new `DPU` appears.
 
 ## How the operator finds the worker
 
-The operator resolves each `DPUDevice` independently. Automatic matching waits for `Ready=True` and a serial in `DPUDevice.status.serialNumber`. Until then, the card remains visible without an automatic drain target.
+1. **Server.** Once the `DPUDevice` is `Ready`, the operator matches `status.serialNumber` against the serials recorded on each BMH. Exactly one BMH must match. Discovering a card does not trigger a BMC scan.
+2. **Tenant.** The operator finds one Assisted Installer `Agent` in the BMH’s namespace with the label `agent-install.openshift.io/bmh=<BMH name>`. `Agent.spec.clusterDeploymentName.name` gives the tenant cluster name. `DPU.spec.cluster.name` identifies the DPU management cluster instead.
+3. **Worker.** The operator follows the Agent’s reference to an `AgentMachine`, checks that it refers back to the Agent, and reads the owning Cluster API `Machine`. Its `status.nodeRef.name` identifies the worker. ACM registration alone does not supply these records.
 
-1. **Find the server.** The operator matches the device’s observed serial directly against the hardware inventory cached in each `BareMetalHost` (BMH) annotation `host.dpu.hcp.io/hardware-serials`. Exactly one BMH must match. Discovering a new `DPUDevice` does not trigger another BMC scan.
-2. **Find the tenant.** The operator looks for one Assisted Installer `Agent` in the BMH’s namespace whose `agent-install.openshift.io/bmh` label names that BMH. `Agent.spec.clusterDeploymentName.name` gives the tenant name, regardless of the referenced namespace. `DPU.spec.cluster.name` identifies the DPU management cluster, not the tenant.
-3. **Find the worker.** The operator follows the Agent’s reference to an `AgentMachine`, checks that it refers back to the Agent, and reads the owning Cluster API `Machine`. Its `status.nodeRef.name` names the x86 worker. ACM registration alone does not supply these records.
+**Multiple cards.** Each card must match by its own serial. If only one of two serials appears in the inventory, only that card matches the server. If both match but belong to different `DPUNode` objects, both mappings still identify the server. Correct the grouping before maintenance: DPF needs all the server’s cards on one `DPUNode` to coordinate a reboot.
 
-**Two cards in one server.** If both serials match `hardware/server-1`, both mappings identify that server, even if the cards use different `DPUNode` objects. If only one serial matches, the other card stays `Unmapped`. Sharing a `DPUNode` is not evidence that two cards share a server.
-
-**Explicit Agent override.** The hub administrator can set `host.dpu.hcp.io/agent: <namespace>/<name>` on a `DPUNode`. For every device listed in `DPUNode.spec.dpus`, the operator uses that Agent without waiting for a serial or checking BMH inventory. It still checks the tenant and Machine links. A malformed value (`Invalid`) or missing Agent (`AgentMissing`) never falls back to automatic matching. The override leaves `bareMetalHostRef` empty and does not change the inventory.
+**Agent override.** The hub administrator can set `host.dpu.hcp.io/agent: <namespace>/<name>` on a `DPUNode`. The operator uses that Agent for every device in `spec.dpus`, bypassing the serial lookup but still checking the tenant and Machine links. `host` can come from the Agent’s BMH label, but `bareMetalHostRef` stays empty. An invalid override or missing Agent does not fall back to automatic matching.
 
 ## When the mapping is incomplete
 
-The operator sets `status.node` only when `Mapped=True` with reason `Synced`. If the mapping breaks, it clears the previous Node name but keeps known references for troubleshooting. `kubectl describe dhm` shows which link failed.
+`Mapped=True` (`Synced`) means the operator found the tenant cluster and worker through the links above or the Agent override. A server can have a known BMH and no tenant yet. If the worker link breaks, the operator clears `status.tenantNodeName` and retains known references. Run `kubectl describe dhm` to see the reason on the `Mapped` condition:
 
-- `Unmapped`: no BMH lists this serial. `Ambiguous`: multiple BMHs list it, or multiple Agents match the BMH. The operator does not choose between them.
-- `AgentMissing` or `AgentUnbound`: no Agent was found or it has no cluster assignment. This is normal for a new server. The console lists cards with no tenant under **Unattributed DPUs**.
-- `NodeJoining`: the Machine has no Node yet. `Invalid` indicates a broken reference or override.
+- `Mapped=False`, reason `Unmapped`: automatic matching requires a `DPUDevice` with `Ready=True`, a serial in `status.serialNumber`, and a BMH that lists that serial. If any of these is missing, the operator reports `Unmapped`.
+- Other `Mapped=False` reasons are `Ambiguous` (multiple matching hosts or Agents), `AgentMissing` (no matching Agent) and `Invalid` (a broken reference or invalid override).
+- `Mapped=Unknown` means the Agent has no cluster assignment (`AgentUnbound`) or the Machine has no Node yet (`NodeJoining`).
 
-**An empty Node does not mean the server is unused.** Before disruptive work, the hub administrator must identify the worker another way and arrange a drain, or independently confirm that the server is unused.
+The console groups cards without a tenant under **Unattributed DPUs**. An empty Node does not mean the server is unused. Before disruptive work, identify the worker another way and arrange a drain, or independently confirm that the server is unused.
 
 ## When to drain
 
-In zero-trust mode, DPF cannot drain the tenant’s worker. The hub administrator configures the `DPUDeployment` with `nodeEffect.hold: true` and the `OnDelete` strategy. Three conditions remain visible even if the mapping is incomplete:
+In zero-trust mode, DPF cannot drain the tenant’s worker. This deployment uses `OnDelete` and `nodeEffect.hold: true`.
 
-- **Provisioning — `ProvisioningOnHold`.** `True` means DPF is paused at the node-effect hold. The hub administrator confirms the drain before releasing the hold on the linked `DPUNodeMaintenance`. `False` does not mean a drain is unnecessary. A malformed hold annotation gives `Unknown` with reason `HoldError`.
-- **Upgrade — `ReprovisionPending`.** An outdated DPU does not enter a hold just because a new bundle or configuration is available. Drain **before deleting the existing `DPU`**. Deletion can interrupt traffic before the replacement reaches a hold. Likewise, drain before starting a service update that could interrupt traffic.
-- **External reboot — `RebootRequired`.** DPF is waiting for the hub administrator to perform the requested power action. Do not wait for this signal to drain: disruption may already have started.
+- **Reprovisioning.** `ReprovisionPending=True` means the installation is outdated. The tenant administrator drains the worker **before the hub administrator deletes the `DPU`**. Deletion can interrupt traffic before the replacement reaches a hold.
+- **Disruptive service update.** The tenant administrator drains the worker before the hub administrator applies a `DPUDeployment` change that can interrupt traffic. DPF can put the update on hold without deleting the `DPU`.
 
-When a `DPU` references the card through `spec.dpuDeviceName`, it supplies the provisioning phase and outdated status. Deleting it clears those details, not the card’s mapping.
+`ProvisioningOnHold=True` means DPF is waiting at the node-effect hold. The hub administrator confirms the drain before releasing the hold on the linked `DPUNodeMaintenance`. `False` does not mean a drain is unnecessary. A malformed hold annotation gives `Unknown` with reason `HoldError`.
 
-Holds and external reboot requests belong to a `DPUNode` and appear on each listed device’s mapping, even without a `DPU`. If no device mapping exists for that `DPUNode`, a temporary `node-<dpuNode>` mapping keeps the request or hold visible. Only an explicit Agent override can identify the worker in that case.
-
-A reboot affects the whole server. The hub administrator checks all affected cards, including those on other `DPUNode` objects. The tenant cluster administrator uncordons the worker only after maintenance is complete, the affected cards are ready, and the worker’s network path has been verified.
+Holds and external reboot requests belong to the `DPUNode`. They remain visible on its device mappings even when the tenant is unknown. If none of the listed devices exists, or every device is also listed by another `DPUNode`, a temporary `node-<dpuNode>` mapping shows any outstanding request or hold that needs attention. Only an explicit Agent override can identify the worker in that case.
 
 ## Reboots
 
-The hub administrator chooses one of two reboot methods on the `DPUNode`:
+The hub administrator selects a reboot method on the `DPUNode`:
 
-- **Manual (`external`):** The mapping shows `RebootRequired` while DPF waits. The hub administrator uses the site's tools to perform the operation specified in `DPUNode.status.rebootMethod`, then acknowledges completion to DPF.
-- **Scripted (`script`):** DPF runs the configured reboot script automatically. This project will provide a reference Redfish script that the hub administrator can adapt to the site's infrastructure.
+- **Manual (`external`):** `RebootRequired=True` means DPF is waiting for the operation in `DPUNode.status.rebootMethod`. Acknowledge it only after verifying completion. Do not wait for this request to drain the worker.
+- **Scripted (`script`):** DPF runs the configured script automatically. Before cycling chassis power, the script must confirm that every Arm OS on the server has shut down, including those on cards that are not being updated.
 
-In both cases, the tenant cluster administrator drains the worker before disruptive maintenance begins. The mapping operator does not perform or authorize reboots.
+The [proposed Ironic change](single-hub-zero-trust.md#getting-hosts-onto-dpus) would allow routine host restarts without interrupting DPU power. A DPF `PowerCycle` still requires a physical power cycle. For an example of how to shut down the Arms before a chassis power cycle, see [openshift-dpf #529](https://github.com/rh-ecosystem-edge/openshift-dpf/pull/529).
+
+The tenant administrator uncordons the worker only after maintenance is complete, all affected cards are ready and the worker’s network path has been verified.
 
 ## Hub access
 
@@ -100,11 +111,15 @@ The console watches mappings across namespaces. The hub administrator grants the
 
 ## Refreshing hardware inventory
 
-The operator reads the host BMC over Redfish using the BMH credentials. It caches the reported serials in `host.dpu.hcp.io/hardware-serials` and records the scan time and inputs in `host.dpu.hcp.io/hardware-serials-scan`.
+The proposed inventory controller reads the server BMC over Redfish using the BMH credentials. It writes two new BMH annotations: `host.dpu.hcp.io/hardware-serials` lists the serials, and `host.dpu.hcp.io/hardware-serials-scan` records the scan time and inputs.
 
-- **Automatic:** The operator scans the host on registration, when BMC settings change, and whenever Metal3 finishes an inspection or re-inspection.
-- **On demand:** The hub administrator removes `host.dpu.hcp.io/hardware-serials-scan` from the BMH. This triggers a read-only BMC scan without starting Metal3 inspection, rebooting the server, or reinstalling the OS. After moving a card, request this refresh on **both the old and new hosts**.
+The controller scans on registration, when BMC settings change and when Metal3 finishes an inspection. **Powering the server back on does not trigger a scan.** To refresh the inventory without rebooting or inspecting the host, remove the scan annotation:
 
-A temporarily empty scan retains the last known serials and reports `NotReady` as a Warning event on the `BareMetalHost` if DPU hardware may still be present. A failed BMC read is reported there too, once per distinct reason. Neither writes an error annotation: a failed read leaves the stored inventory untouched, and an empty read only refreshes the scan record. If inspection confirms no DPU hardware, the operator stops using the old serials for matching. An unreported move or a stale Agent label after BMH name reuse can identify the wrong worker.
+```sh
+oc annotate baremetalhost -n hardware server-1 host.dpu.hcp.io/hardware-serials-scan-
+```
 
-When replacing a server and its DPUs, the hub administrator removes the obsolete `DPUNode` and `DPUDevice` objects. Deleting a `DPUDevice` also removes its mapping.
+- **Replace a card.** After the BMC reports the new card, refresh the BMH as above. Register the replacement `DPUDevice`, update the server’s `DPUNode` to list the new device instead of the old one, and verify that the new serial matches the server. Retire the old device. If moving a card, refresh both servers.
+- **Replace a server and its cards.** Retire the old `DPUNode` and `DPUDevice` objects. Each device’s mapping is deleted with it. [Register the replacement server and its cards](single-hub-zero-trust.md#automatic-dpu-discovery). If reusing a BMH name, check for stale Agent labels before trusting the new mapping.
+
+A failed BMC read leaves the inventory unchanged. If a scan returns no serials but DPU hardware may still be present, the controller retains the last serials and reports a `NotReady` warning on the BMH. If inspection confirms no DPU hardware, the operator stops using the old serials for matching.
