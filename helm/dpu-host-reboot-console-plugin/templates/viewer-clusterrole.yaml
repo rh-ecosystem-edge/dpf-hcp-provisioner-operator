@@ -1,0 +1,15 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "dpu-host-reboot-console-plugin.name" . }}-viewer
+  labels:
+    {{- include "dpu-host-reboot-console-plugin.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - provisioning.dpu.hcp.io
+    resources:
+      - dpuhostmappings
+    verbs:
+      - get
+      - list
+      - watch

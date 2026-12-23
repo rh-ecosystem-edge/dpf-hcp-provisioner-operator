@@ -1,0 +1,11 @@
+DPU host reboot console plugin installed.
+
+The page watches DPUHostMapping objects (dpuhostmappings.provisioning.dpu.hcp.io)
+across all namespaces, so users need a cluster-wide grant. Bind the chart's
+viewer ClusterRole for the hub administrators who should see the page:
+
+  oc create clusterrolebinding dpu-host-mapping-viewers \
+    --clusterrole={{ include "dpu-host-reboot-console-plugin.name" . }}-viewer --group=<admins>
+
+See console-plugin/README.md ("Grant access") for why a namespaced RoleBinding
+is not enough and why the role must not be aggregated into view/admin.
