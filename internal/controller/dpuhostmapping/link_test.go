@@ -43,8 +43,8 @@ func TestResolveLinkExplicitAssociationDoesNotNeedDiscovery(t *testing.T) {
 	if entry.BMH == nil || entry.BMH.Name != testBMHName {
 		t.Fatalf("bmh = %#v, want the explicitly associated BMH", entry.BMH)
 	}
-	if entry.Host != testBMHName {
-		t.Fatalf("host = %q, want the BMH name", entry.Host)
+	if entryHostName(&entry) != testBMHName {
+		t.Fatalf("host = %q, want the BMH name", entryHostName(&entry))
 	}
 }
 
@@ -54,7 +54,7 @@ func TestResolveLinkExplicitAssociationWithMissingAgent(t *testing.T) {
 	fixture.omitAgent = true
 	fixture.bmhDPUNode = testDPUNodeName
 	entry := resolveOne(t, fixture)
-	if entry.Reason != ReasonAgentMissing || entry.Cluster != "" || entry.BMH == nil || entry.Host != testBMHName {
+	if entry.Reason != ReasonAgentMissing || entry.Cluster != "" || entry.BMH == nil || entryHostName(&entry) != testBMHName {
 		t.Fatalf("entry = %#v, want AgentMissing with the explicit BMH and no tenant", entry)
 	}
 }
@@ -101,7 +101,7 @@ func TestResolveLinkAgentUnbound(t *testing.T) {
 	if entry.Reason != ReasonAgentUnbound || entry.Cluster != "" {
 		t.Fatalf("entry = %#v, want AgentUnbound and no tenant", entry)
 	}
-	if entry.Host != testBMHName || entry.AgentMachine != nil {
+	if entryHostName(&entry) != testBMHName || entry.AgentMachine != nil {
 		t.Fatalf("entry = %#v, want host from the Agent label and no machine chain", entry)
 	}
 }

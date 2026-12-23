@@ -3,6 +3,9 @@ package dpuhostmapping
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strconv"
+	"time"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
@@ -16,20 +19,22 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func refKey(ref SourceRef) string { return ref.Namespace + "/" + ref.Name }
+func refKey(ref SourceRef) string { return ref.String() }
 
 // resolveCache lists shared inputs once per run. Agents are indexed by their
 // BMH label, BMH claims by DPUNode name, and firmware inventory by NIC serial.
 type resolveCache struct {
-	agents   *unstructured.UnstructuredList
-	byBMH    map[string][]unstructured.Unstructured
-	claims   map[string][]bmov1alpha1.BareMetalHost
-	firmware map[string][]bmov1alpha1.HostFirmwareComponents
-	// nodeNamespaces records every namespace a DPUNode name appears in. An
-	// annotation names only the DPUNode, so a name that is not unique cannot
-	// be resolved safely.
-	nodeNamespaces map[string]map[string]struct{}
+	agents *unstructured.UnstructuredList
+	byBMH  map[string][]unstructured.Unstructured
+	claims map[string][]bmov1alpha1.BareMetalHost
+	// nodeNamespaces maps a DPUNode name to its namespace, or to
+	// ambiguousNamespace when the name appears in more than one namespace. An
+	// annotation names only the DPUNode, so a name that is not unique cannot be
+	// resolved safely.
+	nodeNamespaces map[string]string
 }
+
+const ambiguousNamespace = "\x00"
 
 func (c *resolveCache) agentList(ctx context.Context, r *Reconciler) (*unstructured.UnstructuredList, error) {
 	if c.agents != nil {
@@ -54,11 +59,11 @@ func (c *resolveCache) agentsForBMH(ctx context.Context, r *Reconciler, bmh *bmo
 		c.byBMH = make(map[string][]unstructured.Unstructured, len(list.Items))
 		for i := range list.Items {
 			agent := &list.Items[i]
-			key := agent.GetNamespace() + "/" + agent.GetLabels()[agentBMHLabel]
+			key := refKey(SourceRef{Namespace: agent.GetNamespace(), Name: agent.GetLabels()[agentBMHLabel]})
 			c.byBMH[key] = append(c.byBMH[key], *agent)
 		}
 	}
-	return c.byBMH[bmh.Namespace+"/"+bmh.Name], nil
+	return c.byBMH[refKey(objectRef(bmh))], nil
 }
 
 // claimsForNode returns the BMHs whose explicit annotation names this
@@ -81,17 +86,10 @@ func (c *resolveCache) claimsForNode(ctx context.Context, r *Reconciler, node st
 // firmwareForSerial returns the HostFirmwareComponents whose NIC components
 // include the observed serial.
 func (c *resolveCache) firmwareForSerial(ctx context.Context, r *Reconciler, serial string) ([]bmov1alpha1.HostFirmwareComponents, error) {
-	if c.firmware == nil {
-		c.firmware = make(map[string][]bmov1alpha1.HostFirmwareComponents)
-	}
-	if hfcs, ok := c.firmware[serial]; ok {
-		return hfcs, nil
-	}
 	var hfcs bmov1alpha1.HostFirmwareComponentsList
 	if err := r.List(ctx, &hfcs, client.MatchingFields{hfcNICSerialIndexField: serial}); err != nil {
 		return nil, err
 	}
-	c.firmware[serial] = hfcs.Items
 	return hfcs.Items, nil
 }
 
@@ -112,13 +110,14 @@ func (r *Reconciler) resolveEntries(ctx context.Context) ([]HostMapEntry, error)
 	if err := r.List(ctx, &nodes); err != nil {
 		return nil, err
 	}
-	cache.nodeNamespaces = make(map[string]map[string]struct{}, len(nodes.Items))
+	cache.nodeNamespaces = make(map[string]string, len(nodes.Items))
 	for i := range nodes.Items {
-		name := nodes.Items[i].Name
-		if cache.nodeNamespaces[name] == nil {
-			cache.nodeNamespaces[name] = make(map[string]struct{})
+		node := &nodes.Items[i]
+		if namespace, seen := cache.nodeNamespaces[node.Name]; seen && namespace != node.Namespace {
+			cache.nodeNamespaces[node.Name] = ambiguousNamespace
+		} else if !seen {
+			cache.nodeNamespaces[node.Name] = node.Namespace
 		}
-		cache.nodeNamespaces[name][nodes.Items[i].Namespace] = struct{}{}
 	}
 	// The node-effect hold and the reboot request are read for every row, so a
 	// broken mapping never hides them.
@@ -130,26 +129,29 @@ func (r *Reconciler) resolveEntries(ctx context.Context) ([]HostMapEntry, error)
 	members := membershipIndex(nodes.Items)
 	installations := installationIndex(dpus.Items)
 	dpusByNode := dpusByNodeIndex(dpus.Items)
-	deviceExists := make(map[string]struct{}, len(devices.Items))
-	for i := range devices.Items {
-		deviceExists[refKey(objectRef(&devices.Items[i]))] = struct{}{}
-	}
 
 	entries := make([]HostMapEntry, 0, len(devices.Items))
-	// covered holds the DPUNodes whose signals a card row already shows.
-	covered := make(map[string]struct{}, len(nodes.Items))
 	for i := range devices.Items {
 		device := &devices.Items[i]
 		key := refKey(objectRef(device))
-		listing := members[key]
-		if len(listing) == 1 {
-			covered[refKey(objectRef(listing[0]))] = struct{}{}
-		}
-		entry, err := r.mapDevice(ctx, device, installations[key], listing, cache)
+		entry, err := r.mapDevice(ctx, device, installations[key], members[key], cache)
 		if err != nil {
 			return nil, err
 		}
 		entries = append(entries, entry)
+	}
+	// A card row represents its DPUNode and the DPU selected for that card.
+	// Temporary rows cover the DPUNodes and DPUs no card row shows.
+	coveredNodes := make(map[string]struct{}, len(nodes.Items))
+	representedDPUs := make(map[string]struct{}, len(entries))
+	for i := range entries {
+		if entries[i].DPUNode == nil {
+			continue
+		}
+		coveredNodes[refKey(*entries[i].DPUNode)] = struct{}{}
+		if entries[i].DPU != nil {
+			representedDPUs[refKey(*entries[i].DPU)] = struct{}{}
+		}
 	}
 	// HFC is per-card evidence. If cards that share a DPUNode resolve to
 	// different servers, none of those matches is trustworthy.
@@ -162,23 +164,24 @@ func (r *Reconciler) resolveEntries(ctx context.Context) ([]HostMapEntry, error)
 		node := &nodes.Items[i]
 		key := refKey(objectRef(node))
 		nodeDPUList := dpusByNode[key]
-		unrepresented := unrepresentedDPUs(nodeDPUList, deviceExists, members, installations)
+		unrepresented := make([]*provisioningv1alpha1.DPU, 0, len(nodeDPUList))
+		for _, dpu := range nodeDPUList {
+			if _, ok := representedDPUs[refKey(objectRef(dpu))]; !ok {
+				unrepresented = append(unrepresented, dpu)
+			}
+		}
 		if len(nodeDPUList) > 0 && len(unrepresented) == 0 {
 			// Every DPU's state is on a card row, and that row also carries
 			// the node's hold and reboot signals.
 			continue
 		}
 		if len(nodeDPUList) == 0 {
-			if _, ok := covered[key]; ok {
+			if _, ok := coveredNodes[key]; ok {
 				continue
 			}
 		}
 		dpu := mostSevereDPU(unrepresented, holds[key])
-		var dpuCreated *metav1.Time
-		if dpu != nil && !dpu.CreationTimestamp.IsZero() {
-			dpuCreated = &dpu.CreationTimestamp
-		}
-		if len(unrepresented) == 0 && !IsLiveRequest(node) && !holdNeedsRow(HoldOf(holds[key], dpuCreated)) {
+		if len(unrepresented) == 0 && !IsLiveRequest(node) && !holdNeedsRow(HoldOf(holds[key], dpuCreationTime(dpu))) {
 			continue
 		}
 		entry, err := r.mapNode(ctx, node, dpu, cache)
@@ -227,7 +230,7 @@ func rejectInconsistentHosts(entries []HostMapEntry) {
 			if entry.BMH == nil {
 				continue
 			}
-			entry.BMH, entry.Host = nil, ""
+			entry.BMH = nil
 			entry.Agent, entry.AgentMachine, entry.Machine = nil, nil, nil
 			entry.Node, entry.Cluster = "", ""
 			setEntryReason(entry, ReasonAmbiguous, fmt.Sprintf(
@@ -290,57 +293,12 @@ func dpusByNodeIndex(dpus []provisioningv1alpha1.DPU) map[string][]*provisioning
 	return byNode
 }
 
-// dpuRepresentedOnCard reports whether a card row shows this DPU's state: the
-// DPUDevice exists, only this DPUNode lists it, and the card row selected this
-// DPU rather than another DPU for the same device.
-func dpuRepresentedOnCard(
-	dpu *provisioningv1alpha1.DPU,
-	deviceExists map[string]struct{},
-	members map[string][]*provisioningv1alpha1.DPUNode,
-	installations map[string]*provisioningv1alpha1.DPU,
-) bool {
-	deviceKey := refKey(SourceRef{Namespace: dpu.Namespace, Name: dpu.Spec.DPUDeviceName})
-	if _, ok := deviceExists[deviceKey]; !ok {
-		return false
-	}
-	listing := members[deviceKey]
-	if len(listing) != 1 {
-		return false
-	}
-	nodeKey := refKey(SourceRef{Namespace: dpu.Namespace, Name: dpu.Spec.DPUNodeName})
-	if refKey(objectRef(listing[0])) != nodeKey {
-		return false
-	}
-	selected := installations[deviceKey]
-	return selected != nil && refKey(objectRef(selected)) == refKey(objectRef(dpu))
-}
-
-// unrepresentedDPUs returns the DPUs of a node whose state no card row shows.
-func unrepresentedDPUs(
-	dpus []*provisioningv1alpha1.DPU,
-	deviceExists map[string]struct{},
-	members map[string][]*provisioningv1alpha1.DPUNode,
-	installations map[string]*provisioningv1alpha1.DPU,
-) []*provisioningv1alpha1.DPU {
-	var out []*provisioningv1alpha1.DPU
-	for _, dpu := range dpus {
-		if !dpuRepresentedOnCard(dpu, deviceExists, members, installations) {
-			out = append(out, dpu)
-		}
-	}
-	return out
-}
-
 // dpuSeverity ranks the states a temporary row must not hide. A skipped hold
 // means the host may not have been drained; a failed reboot and an outdated
 // DPU follow. Ties use preferInstallation's order.
 func dpuSeverity(dpu *provisioningv1alpha1.DPU, maintenance *provisioningv1alpha1.DPUNodeMaintenance) int {
 	score := 0
-	var created *metav1.Time
-	if !dpu.CreationTimestamp.IsZero() {
-		created = &dpu.CreationTimestamp
-	}
-	if HoldOf(maintenance, created) == HoldSkipped {
+	if HoldOf(maintenance, dpuCreationTime(dpu)) == HoldSkipped {
 		score += 8
 	}
 	if dpu.Status.RebootStatus != nil && dpu.Status.RebootStatus.Phase == provisioningv1alpha1.RebootStatusFailed {
@@ -420,27 +378,9 @@ func applyHold(entry *HostMapEntry, holds map[string]*provisioningv1alpha1.DPUNo
 	// The object outlives this DPU's delete only when another requestor keeps
 	// it alive; otherwise the DPU's own requestor goes with the DPU.
 	if _, applied := NodeEffectAppliedAt(maintenance); applied && entry.DPU != nil {
-		for _, requestor := range maintenance.Spec.Requestor {
-			if requestor != entry.DPU.Name {
-				entry.HoldOutlivesDPU = true
-				break
-			}
-		}
+		entry.HoldOutlivesDPU = slices.ContainsFunc(
+			maintenance.Spec.Requestor, func(requestor string) bool { return requestor != entry.DPU.Name })
 	}
-}
-
-// hostLink is the effective mapping for one card: the objects that were
-// selected, the tenant, and the mapping health. A non-empty reason means the
-// mapping is incomplete; whatever refs were resolved are still populated.
-type hostLink struct {
-	bmh          *bmov1alpha1.BareMetalHost
-	agent        *unstructured.Unstructured
-	agentMachine *unstructured.Unstructured
-	machine      *unstructured.Unstructured
-	node         string
-	cluster      string
-	reason       string
-	detail       string
 }
 
 // mapDevice resolves one card. Its DPUNode, when exactly one lists it, gives
@@ -473,11 +413,9 @@ func (r *Reconciler) mapDevice(
 		node = listing[0]
 		applyNode(&entry, node)
 	}
-	link, err := r.resolveDeviceLink(ctx, device, observed, listing, cache)
-	if err != nil {
+	if err := r.resolveDeviceLink(ctx, &entry, device, observed, listing, cache); err != nil {
 		return HostMapEntry{}, err
 	}
-	applyLink(&entry, link)
 	finishEntry(&entry, node)
 	return entry, nil
 }
@@ -495,24 +433,16 @@ func (r *Reconciler) mapNode(ctx context.Context, node *provisioningv1alpha1.DPU
 	if err != nil {
 		return HostMapEntry{}, err
 	}
-	link := hostLink{
-		reason: ReasonUnmapped,
-		detail: "no BareMetalHost explicitly names this DPUNode",
-	}
 	switch claim.state {
+	case claimNone:
+		setEntryReason(&entry, ReasonUnmapped, "no BareMetalHost explicitly names this DPUNode")
 	case claimUnique:
-		link, err = r.linkForBMH(ctx, claim.bmh, cache)
-		if err != nil {
+		if err := r.linkForBMH(ctx, &entry, claim.bmh, cache); err != nil {
 			return HostMapEntry{}, err
 		}
 	case claimAmbiguous:
-		detail := claim.detail
-		if detail == "" {
-			detail = fmt.Sprintf("more than one BareMetalHost explicitly names DPUNode %s", node.Name)
-		}
-		link = hostLink{reason: ReasonAmbiguous, detail: detail}
+		setEntryReason(&entry, ReasonAmbiguous, claim.detail)
 	}
-	applyLink(&entry, link)
 	finishEntry(&entry, node)
 	return entry, nil
 }
@@ -527,20 +457,15 @@ func applyInstallation(entry *HostMapEntry, dpu *provisioningv1alpha1.DPU) {
 			entry.RebootFailureReason = "RebootFailed"
 		}
 	}
-	if !dpu.CreationTimestamp.IsZero() {
-		created := dpu.CreationTimestamp
-		entry.DPUCreated = &created
+	entry.DPUCreated = dpuCreationTime(dpu)
+	entry.Outdated = dpu.Status.Outdated
+}
+
+func dpuCreationTime(dpu *provisioningv1alpha1.DPU) *metav1.Time {
+	if dpu == nil || dpu.CreationTimestamp.IsZero() {
+		return nil
 	}
-	if outdated := dpu.Status.Outdated; outdated != nil {
-		entry.Outdated = &OutdatedSignal{
-			Reason:  outdated.Reason,
-			Message: outdated.Message,
-		}
-		if !outdated.TimeStamp.IsZero() {
-			since := outdated.TimeStamp
-			entry.Outdated.Since = &since
-		}
-	}
+	return &dpu.CreationTimestamp
 }
 
 func applyNode(entry *HostMapEntry, node *provisioningv1alpha1.DPUNode) {
@@ -555,34 +480,6 @@ func observedSerial(device *provisioningv1alpha1.DPUDevice) string {
 		return ""
 	}
 	return hostmapping.NormalizeSerial(*device.Status.SerialNumber)
-}
-
-func applyLink(entry *HostMapEntry, link hostLink) {
-	if link.bmh != nil {
-		ref := objectRef(link.bmh)
-		entry.BMH = &ref
-		entry.Host = link.bmh.Name
-	}
-	if link.agent != nil {
-		ref := objectRef(link.agent)
-		entry.Agent = &ref
-	}
-	if link.agentMachine != nil {
-		ref := objectRef(link.agentMachine)
-		entry.AgentMachine = &ref
-	}
-	if link.machine != nil {
-		ref := objectRef(link.machine)
-		entry.Machine = &ref
-	}
-	if entry.Host == "" && link.agent != nil {
-		entry.Host = link.agent.GetLabels()[agentBMHLabel]
-	}
-	entry.Node = link.node
-	entry.Cluster = link.cluster
-	if link.reason != "" {
-		setEntryReason(entry, link.reason, link.detail)
-	}
 }
 
 func finishEntry(entry *HostMapEntry, node *provisioningv1alpha1.DPUNode) {
@@ -640,7 +537,7 @@ type nodeClaim struct {
 // in more than one namespace is also ambiguous: the annotation carries no
 // namespace, so it cannot identify which node was meant.
 func (r *Reconciler) claimForNode(ctx context.Context, node *provisioningv1alpha1.DPUNode, cache *resolveCache) (nodeClaim, error) {
-	if len(cache.nodeNamespaces[node.Name]) > 1 {
+	if namespace, seen := cache.nodeNamespaces[node.Name]; seen && namespace == ambiguousNamespace {
 		return nodeClaim{
 			state:  claimAmbiguous,
 			detail: fmt.Sprintf("DPUNode name %s exists in more than one namespace", node.Name),
@@ -682,79 +579,133 @@ func (r *Reconciler) claimForNode(ctx context.Context, node *provisioningv1alpha
 // never fall back to firmware.
 func (r *Reconciler) resolveDeviceLink(
 	ctx context.Context,
+	entry *HostMapEntry,
 	device *provisioningv1alpha1.DPUDevice,
 	serial string,
 	listing []*provisioningv1alpha1.DPUNode,
 	cache *resolveCache,
-) (hostLink, error) {
+) error {
 	if len(listing) > 1 {
-		return hostLink{reason: ReasonAmbiguous, detail: fmt.Sprintf(
-			"%d DPUNodes list this card", len(listing))}, nil
+		setEntryReason(entry, ReasonAmbiguous, fmt.Sprintf("%d DPUNodes list this card", len(listing)))
+		return nil
 	}
 	if len(listing) == 1 {
 		claim, err := r.claimForNode(ctx, listing[0], cache)
 		if err != nil {
-			return hostLink{}, err
+			return err
 		}
 		switch claim.state {
 		case claimUnique:
-			return r.linkForBMH(ctx, claim.bmh, cache)
+			return r.linkForBMH(ctx, entry, claim.bmh, cache)
 		case claimAmbiguous:
-			detail := claim.detail
-			if detail == "" {
-				detail = fmt.Sprintf("more than one BareMetalHost explicitly names DPUNode %s", listing[0].Name)
-			}
-			return hostLink{reason: ReasonAmbiguous, detail: detail}, nil
+			setEntryReason(entry, ReasonAmbiguous, claim.detail)
+			return nil
 		}
 	}
 	if serial == "" || !meta.IsStatusConditionTrue(device.Status.Conditions, string(provisioningv1alpha1.ConditionDpuDeviceReady)) {
-		return hostLink{reason: ReasonUnmapped, detail: "waiting for the DPUDevice to be Ready with an observed serial"}, nil
+		setEntryReason(entry, ReasonUnmapped, "waiting for the DPUDevice to be Ready with an observed serial")
+		return nil
 	}
-	return r.lookupHost(ctx, serial, cache)
+	return r.lookupHost(ctx, entry, serial, cache)
 }
 
 // linkForBMH resolves BMH -> Agent -> tenant -> AgentMachine -> Machine ->
-// Node. It is the only path after an explicit association.
-func (r *Reconciler) linkForBMH(ctx context.Context, bmh *bmov1alpha1.BareMetalHost, cache *resolveCache) (hostLink, error) {
-	out := hostLink{bmh: bmh}
-	agent, reason, detail, err := r.agentForBMH(ctx, bmh, cache)
-	if err != nil {
-		return out, err
-	}
-	if agent == nil {
-		setLinkReason(&out, reason, detail)
-		return out, nil
-	}
-	if err := r.bindAgent(ctx, &out, agent); err != nil {
-		return out, err
-	}
-	return out, nil
-}
-
-// bindAgent attributes a resolved Agent: tenant first, then the machine chain.
-func (r *Reconciler) bindAgent(ctx context.Context, link *hostLink, agent *unstructured.Unstructured) error {
-	link.agent, link.agentMachine, link.machine, link.node = agent, nil, nil, ""
-	cluster, reason, detail := tenantForAgent(agent)
-	link.cluster = cluster
-	if reason != "" {
-		setLinkReason(link, reason, detail)
-		return nil
-	}
-	agentMachine, machine, node, reason, detail, err := r.machineChain(ctx, agent)
+// Node into entry. It is the only path after an explicit association and the
+// final step of the firmware fallback.
+func (r *Reconciler) linkForBMH(ctx context.Context, entry *HostMapEntry, bmh *bmov1alpha1.BareMetalHost, cache *resolveCache) error {
+	ref := objectRef(bmh)
+	entry.BMH = &ref
+	matches, err := cache.agentsForBMH(ctx, r, bmh)
 	if err != nil {
 		return err
 	}
-	link.agentMachine, link.machine, link.node = agentMachine, machine, node
-	if reason != "" {
-		setLinkReason(link, reason, detail)
+	switch len(matches) {
+	case 0:
+		setEntryReason(entry, ReasonAgentMissing, "no Agent is linked to the BareMetalHost")
+		return nil
+	case 1:
+		return r.bindAgent(ctx, entry, &matches[0])
+	default:
+		setEntryReason(entry, ReasonAmbiguous, "more than one Agent is linked to the BareMetalHost")
+		return nil
 	}
-	return nil
 }
 
-// setLinkReason records a resolution failure. Callers run only after the
-// previous step succeeded, so this assignment is the final state.
-func setLinkReason(link *hostLink, reason, detail string) {
-	link.reason, link.detail = reason, detail
+// bindAgent attributes a resolved Agent: tenant first, then the machine chain.
+func (r *Reconciler) bindAgent(ctx context.Context, entry *HostMapEntry, agent *unstructured.Unstructured) error {
+	agentRef := objectRef(agent)
+	entry.Agent, entry.AgentMachine, entry.Machine = &agentRef, nil, nil
+	entry.Node = ""
+	// The namespace is not checked. On HyperShift the Agent lives in
+	// HostedCluster.spec.platform.agent.agentNamespace, often a shared hardware
+	// namespace, while cluster-api-provider-agent copies the ClusterDeployment
+	// reference from the AgentCluster in the hosted control-plane namespace.
+	entry.Cluster = nestedString(agent.Object, "spec", "clusterDeploymentName", "name")
+	if entry.Cluster == "" {
+		setEntryReason(entry, ReasonAgentUnbound, "Agent is not bound to a cluster")
+		return nil
+	}
+	return r.bindMachine(ctx, entry, agent)
+}
+
+// bindMachine follows Agent -> AgentMachine -> Machine and verifies every
+// back-reference, including the owner UID, before trusting the node name.
+func (r *Reconciler) bindMachine(ctx context.Context, entry *HostMapEntry, agent *unstructured.Unstructured) error {
+	name := agent.GetLabels()[agentMachineRefLabel]
+	namespace := agent.GetAnnotations()[agentMachineRefNamespaceAnnotation]
+	if name == "" || namespace == "" {
+		setEntryReason(entry, ReasonInvalid, "Agent has no agentMachineRef")
+		return nil
+	}
+
+	agentMachine := newUnstructured(r.AgentMachineGVK)
+	if err := r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, agentMachine); err != nil {
+		if apierrors.IsNotFound(err) {
+			setEntryReason(entry, ReasonInvalid, fmt.Sprintf("AgentMachine %s/%s not found", namespace, name))
+			return nil
+		}
+		return err
+	}
+	agentRefName := nestedString(agentMachine.Object, "status", "agentRef", "name")
+	agentRefNamespace := nestedString(agentMachine.Object, "status", "agentRef", "namespace")
+	if agentRefName != agent.GetName() || (agentRefNamespace != "" && agentRefNamespace != agent.GetNamespace()) {
+		setEntryReason(entry, ReasonInvalid, "AgentMachine does not point back to the Agent")
+		return nil
+	}
+
+	machineName, machineUID := "", types.UID("")
+	for _, owner := range agentMachine.GetOwnerReferences() {
+		if owner.Kind != "Machine" {
+			continue
+		}
+		gv, err := schema.ParseGroupVersion(owner.APIVersion)
+		if err != nil || gv.Group != r.MachineGVK.Group {
+			continue
+		}
+		machineName, machineUID = owner.Name, owner.UID
+		break
+	}
+	if machineName == "" {
+		setEntryReason(entry, ReasonInvalid, "AgentMachine has no owning Machine")
+		return nil
+	}
+
+	machine := newUnstructured(r.MachineGVK)
+	if err := r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: machineName}, machine); err != nil {
+		if apierrors.IsNotFound(err) {
+			setEntryReason(entry, ReasonInvalid, fmt.Sprintf("Machine %s/%s not found", namespace, machineName))
+			return nil
+		}
+		return err
+	}
+	if machineUID != "" && machine.GetUID() != machineUID {
+		setEntryReason(entry, ReasonInvalid, "the Machine owner UID does not match")
+		return nil
+	}
+	agentMachineRef, machineRef := objectRef(agentMachine), objectRef(machine)
+	entry.AgentMachine, entry.Machine = &agentMachineRef, &machineRef
+	entry.Node = nestedString(machine.Object, "status", "nodeRef", "name")
+	return nil
 }
 
 // setEntryReason records a row state. An empty reason means healthy until
@@ -763,46 +714,59 @@ func setEntryReason(entry *HostMapEntry, reason, detail string) {
 	entry.Reason, entry.Detail = reason, detail
 }
 
-// tenantForAgent reads the tenant from the Agent: the ClusterDeployment name.
-// The namespace is not checked. On HyperShift the Agent lives in
-// HostedCluster.spec.platform.agent.agentNamespace, often a shared hardware
-// namespace, while cluster-api-provider-agent copies the ClusterDeployment
-// reference from the AgentCluster in the hosted control-plane namespace.
-func tenantForAgent(agent *unstructured.Unstructured) (cluster, reason, detail string) {
-	name := nestedString(agent.Object, "spec", "clusterDeploymentName", "name")
-	if name == "" {
-		return "", ReasonAgentUnbound, "Agent is not bound to a cluster"
-	}
-	return name, "", ""
-}
-
 // lookupHost resolves an observed card serial through HostFirmwareComponents
 // to a BMH, then the Agent chain. Only an exact normalized NIC serial match
 // counts; HFC cannot distinguish a serial from an Ironic resource ID.
-func (r *Reconciler) lookupHost(ctx context.Context, serial string, cache *resolveCache) (hostLink, error) {
-	var out hostLink
-	bmh, reason, detail, err := r.bmhForSerial(ctx, serial, cache)
+func (r *Reconciler) lookupHost(ctx context.Context, entry *HostMapEntry, serial string, cache *resolveCache) error {
+	if r.FirmwareGVK.Empty() {
+		setEntryReason(entry, ReasonUnmapped, "the HostFirmwareComponents API is not installed")
+		return nil
+	}
+	hfcs, err := cache.firmwareForSerial(ctx, r, serial)
 	if err != nil {
-		return out, err
+		return err
 	}
-	if bmh == nil {
-		setLinkReason(&out, reason, detail)
-		return out, nil
+	var matches []*bmov1alpha1.BareMetalHost
+	for i := range hfcs {
+		hfc := &hfcs[i]
+		if !hfc.DeletionTimestamp.IsZero() {
+			continue
+		}
+		bmh := &bmov1alpha1.BareMetalHost{}
+		if err := r.Get(ctx, types.NamespacedName{Namespace: hfc.Namespace, Name: hfc.Name}, bmh); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return err
+		}
+		if !bmh.DeletionTimestamp.IsZero() {
+			continue
+		}
+		if _, present := hostmapping.DPUNodeClaim(bmh.Annotations); present {
+			// An explicit association, valid or not, is never bypassed by
+			// firmware inventory.
+			continue
+		}
+		if !hfcOwnedByBMH(hfc, bmh) {
+			// The inventory belongs to a previous BMH with the same name.
+			continue
+		}
+		if !hostmapping.HasNICSerial(hfc.Status.Components, serial) {
+			// The index can be stale; verify the exact match.
+			continue
+		}
+		matches = append(matches, bmh)
 	}
-	out.bmh = bmh
-
-	agent, reason, detail, err := r.agentForBMH(ctx, bmh, cache)
-	if err != nil {
-		return out, err
+	switch len(matches) {
+	case 0:
+		setEntryReason(entry, ReasonUnmapped, "no BareMetalHost firmware inventory lists this serial")
+		return nil
+	case 1:
+		return r.linkForBMH(ctx, entry, matches[0], cache)
+	default:
+		setEntryReason(entry, ReasonAmbiguous, "more than one BareMetalHost firmware inventory lists this serial")
+		return nil
 	}
-	if agent == nil {
-		setLinkReason(&out, reason, detail)
-		return out, nil
-	}
-	if err := r.bindAgent(ctx, &out, agent); err != nil {
-		return out, err
-	}
-	return out, nil
 }
 
 // hfcOwnedByBMH reports whether hfc names this BMH as an owner. BMO creates
@@ -824,134 +788,203 @@ func hfcOwnedByBMH(hfc *bmov1alpha1.HostFirmwareComponents, bmh *bmov1alpha1.Bar
 	return false
 }
 
-// bmhForSerial matches the observed serial against HFC NIC components. Only a
-// live, unannotated BMH with a matching owner UID is evidence. A serial on
-// more than one host is never resolved by preference.
-func (r *Reconciler) bmhForSerial(ctx context.Context, serial string, cache *resolveCache) (*bmov1alpha1.BareMetalHost, string, string, error) {
-	if r.FirmwareGVK.Empty() {
-		return nil, ReasonUnmapped, "the HostFirmwareComponents API is not installed", nil
+func objectRef(obj client.Object) SourceRef {
+	return client.ObjectKeyFromObject(obj)
+}
+
+const (
+	// Mapping states, exposed as the Mapped condition reason. mappedCondition
+	// derives the condition status from the reason.
+	ReasonSynced       = "Synced"
+	ReasonUnmapped     = "Unmapped"
+	ReasonAmbiguous    = "Ambiguous"
+	ReasonAgentMissing = "AgentMissing"
+	ReasonAgentUnbound = "AgentUnbound"
+	ReasonInvalid      = "Invalid"
+	ReasonNodeJoining  = "NodeJoining"
+)
+
+// SourceRef names a namespaced object the resolver selected.
+type SourceRef = types.NamespacedName
+
+// HostMapEntry is one resolved row. The projector turns it into a
+// DPUHostMapping: Reason becomes the Mapped condition reason (and decides its
+// status), and RebootRequired/Since the RebootRequired condition.
+type HostMapEntry struct {
+	// Device is the card. It is nil only on a temporary DPUNode row.
+	Device    *SourceRef
+	DeviceUID types.UID
+	// DPUMode is the card mode DPF reports.
+	DPUMode string
+	// DPU is the installation that references the card; nil when there is
+	// none.
+	DPU *SourceRef
+	// DPUNode is the one DPUNode whose holds and requests apply to the row;
+	// nil when no DPUNode, or more than one, lists the card.
+	DPUNode    *SourceRef
+	DPUNodeUID types.UID
+	Serial     string
+	BMH        *SourceRef
+	Agent      *SourceRef
+	// AgentMachine and Machine are the tenant-side provisioning objects.
+	AgentMachine *SourceRef
+	Machine      *SourceRef
+	Node         string
+	// DPUPhase is DPF's phase for the DPU; empty when the card has no DPU.
+	DPUPhase string
+	// DPUCreated is the DPU's creation time; nil when the card has no DPU. It
+	// tells a DPU that DPF held from one created after the node effect was
+	// already applied.
+	DPUCreated *metav1.Time
+	// Cluster is the tenant; empty for an unattributed row.
+	Cluster string
+	// Reason is the mapping state.
+	Reason string
+	// Detail explains Reason in words.
+	Detail string
+	// RebootFailureReason is empty unless DPF reports a failed reboot.
+	RebootFailureReason string
+	RebootRequired      bool
+	// Since is DPF's own request time, when DPF records one.
+	Since *metav1.Time
+	// Hold is the node-effect hold state on the row's DPUNode. It is
+	// independent of the mapping: a held DPU with a broken mapping still
+	// reports the hold.
+	Hold HoldState
+	// HoldRef names the DPUNodeMaintenance the hold was read from.
+	HoldRef *SourceRef
+	// HoldValue is the raw hold annotation, kept for the HoldError message.
+	HoldValue string
+	// HoldOutlivesDPU reports that the hold object outlives this DPU: its node
+	// effect is already applied and another requestor keeps it. Deleting the
+	// DPU then lets its replacement skip the hold.
+	HoldOutlivesDPU bool
+	// Outdated reports that the DPU is overdue for reprovisioning.
+	Outdated *provisioningv1alpha1.DPUOutdated
+}
+
+func entryHostName(entry *HostMapEntry) string {
+	if entry.BMH == nil {
+		return ""
 	}
-	hfcs, err := cache.firmwareForSerial(ctx, r, serial)
-	if err != nil {
-		return nil, "", "", err
+	return entry.BMH.Name
+}
+
+const (
+	// NodeEffectHoldAnnotation arms and releases the node-effect hold on a
+	// DPUNodeMaintenance. DPF writes "true" when the annotation is absent and
+	// then waits until strconv.ParseBool reads false. A value that is already
+	// false when DPF first looks is never overwritten, so a pre-set false
+	// bypasses the hold; an unparsable value stops DPF with an error.
+	NodeEffectHoldAnnotation = "provisioning.dpu.nvidia.com/wait-for-external-nodeeffect"
+	// HoldSuffix names the DPUNodeMaintenance DPF creates for the node-effect
+	// hold: <dpuNode>-hold.
+	HoldSuffix = "-hold"
+
+	// conditionNodeEffectApplied is the DPUNodeMaintenance condition DPF sets
+	// once the node effect is applied. From then on DPF returns before reading
+	// the hold annotation.
+	conditionNodeEffectApplied = string(provisioningv1alpha1.ConditionNodeEffectApplied)
+
+	// skipSlack absorbs clock skew and second-granularity timestamps when the
+	// DPU creation time is compared with the applied time.
+	skipSlack = 5 * time.Second
+)
+
+// HoldState is the node-effect hold DPF has on one DPUNode, as DPF itself
+// evaluates it.
+type HoldState string
+
+const (
+	// HoldNone: no DPUNodeMaintenance for the hold exists.
+	HoldNone HoldState = ""
+	// HoldPending: DPF created the object but has not armed the hold yet.
+	HoldPending HoldState = "Pending"
+	// HoldArmed: the DPU is stopped before any disruptive step.
+	HoldArmed HoldState = "Armed"
+	// HoldReleased: the hold is released or the node effect is already applied;
+	// DPF may still be working.
+	HoldReleased HoldState = "Released"
+	// HoldDeleting: the object is being deleted. That does not release the
+	// hold: while requestors remain DPF parks the DPU.
+	HoldDeleting HoldState = "Deleting"
+	// HoldSkipped: the node effect was applied before this DPU existed, so DPF
+	// never held it.
+	HoldSkipped HoldState = "Skipped"
+	// HoldError: the annotation value cannot be parsed and DPF stops with an
+	// error.
+	HoldError HoldState = "Error"
+)
+
+// HoldOf evaluates the hold the way DPF does. dpuCreated is the creation time
+// of the row's DPU, or nil when the row has no DPU object.
+func HoldOf(maintenance *provisioningv1alpha1.DPUNodeMaintenance, dpuCreated *metav1.Time) HoldState {
+	if maintenance == nil {
+		return HoldNone
 	}
-	var matches []*bmov1alpha1.BareMetalHost
-	seen := make(map[types.UID]struct{}, len(hfcs))
-	for i := range hfcs {
-		hfc := &hfcs[i]
-		if !hfc.DeletionTimestamp.IsZero() {
-			continue
+	// The applied condition wins: from then on DPF ignores the hold, so a
+	// deletion started afterwards finishes on its own at Node Effect Removal
+	// and is not a stuck object.
+	if applied, ok := NodeEffectAppliedAt(maintenance); ok {
+		if dpuCreated != nil && !applied.IsZero() && dpuCreated.After(applied.Add(skipSlack)) {
+			return HoldSkipped
 		}
-		bmh := &bmov1alpha1.BareMetalHost{}
-		if err := r.Get(ctx, types.NamespacedName{Namespace: hfc.Namespace, Name: hfc.Name}, bmh); err != nil {
-			if apierrors.IsNotFound(err) {
-				continue
-			}
-			return nil, "", "", err
-		}
-		if !bmh.DeletionTimestamp.IsZero() {
-			continue
-		}
-		if _, present := hostmapping.DPUNodeClaim(bmh.Annotations); present {
-			// An explicit association, valid or not, is never bypassed by
-			// firmware inventory.
-			continue
-		}
-		if !hfcOwnedByBMH(hfc, bmh) {
-			// The inventory belongs to a previous BMH with the same name.
-			continue
-		}
-		if !hostmapping.HasNICSerial(hfc.Status.Components, serial) {
-			// The index can be stale; verify the exact match.
-			continue
-		}
-		if _, duplicate := seen[bmh.UID]; duplicate {
-			continue
-		}
-		seen[bmh.UID] = struct{}{}
-		matches = append(matches, bmh)
+		return HoldReleased
 	}
-	switch len(matches) {
-	case 0:
-		return nil, ReasonUnmapped, "no BareMetalHost firmware inventory lists this serial", nil
-	case 1:
-		return matches[0], "", "", nil
+	if !maintenance.DeletionTimestamp.IsZero() {
+		return HoldDeleting
+	}
+	value, ok := maintenance.Annotations[NodeEffectHoldAnnotation]
+	if !ok {
+		return HoldPending
+	}
+	hold, err := strconv.ParseBool(value)
+	switch {
+	case err != nil:
+		return HoldError
+	case hold:
+		return HoldArmed
 	default:
-		return nil, ReasonAmbiguous, "more than one BareMetalHost firmware inventory lists this serial", nil
+		return HoldReleased
 	}
 }
 
-func (r *Reconciler) agentForBMH(ctx context.Context, bmh *bmov1alpha1.BareMetalHost, cache *resolveCache) (*unstructured.Unstructured, string, string, error) {
-	matches, err := cache.agentsForBMH(ctx, r, bmh)
-	if err != nil {
-		return nil, "", "", err
+// NodeEffectAppliedAt reports whether DPF has applied the node effect of this
+// DPUNodeMaintenance and when the condition last changed.
+func NodeEffectAppliedAt(maintenance *provisioningv1alpha1.DPUNodeMaintenance) (metav1.Time, bool) {
+	if maintenance == nil {
+		return metav1.Time{}, false
 	}
-
-	switch len(matches) {
-	case 0:
-		return nil, ReasonAgentMissing, "no Agent is linked to the BareMetalHost", nil
-	case 1:
-		return &matches[0], "", "", nil
-	default:
-		return nil, ReasonAmbiguous, "more than one Agent is linked to the BareMetalHost", nil
+	condition := meta.FindStatusCondition(maintenance.Status.Conditions, conditionNodeEffectApplied)
+	if condition == nil || condition.Status != metav1.ConditionTrue {
+		return metav1.Time{}, false
 	}
+	return condition.LastTransitionTime, true
 }
 
-// machineChain follows Agent -> AgentMachine -> Machine and verifies every
-// back-reference, including the owner UID, before trusting the node name.
-func (r *Reconciler) machineChain(ctx context.Context, agent *unstructured.Unstructured) (
-	agentMachine, machine *unstructured.Unstructured, node, reason, detail string, err error,
-) {
-	agentMachineName := agent.GetLabels()[agentMachineRefLabel]
-	agentMachineNamespace := agent.GetAnnotations()[agentMachineRefNamespaceAnnotation]
-	if agentMachineName == "" || agentMachineNamespace == "" {
-		return nil, nil, "", ReasonInvalid, "Agent has no agentMachineRef", nil
-	}
-
-	agentMachine = newUnstructured(r.AgentMachineGVK)
-	err = r.Get(ctx, types.NamespacedName{Namespace: agentMachineNamespace, Name: agentMachineName}, agentMachine)
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, nil, "", ReasonInvalid, fmt.Sprintf("AgentMachine %s/%s not found", agentMachineNamespace, agentMachineName), nil
-		}
-		return nil, nil, "", "", "", err
-	}
-	agentRefName := nestedString(agentMachine.Object, "status", "agentRef", "name")
-	agentRefNamespace := nestedString(agentMachine.Object, "status", "agentRef", "namespace")
-	if agentRefName != agent.GetName() || (agentRefNamespace != "" && agentRefNamespace != agent.GetNamespace()) {
-		return nil, nil, "", ReasonInvalid, "AgentMachine does not point back to the Agent", nil
-	}
-
-	machineName, machineUID := "", types.UID("")
-	for _, owner := range agentMachine.GetOwnerReferences() {
-		if owner.Kind != "Machine" {
-			continue
-		}
-		gv, parseErr := schema.ParseGroupVersion(owner.APIVersion)
-		if parseErr != nil || gv.Group != r.MachineGVK.Group {
-			continue
-		}
-		machineName = owner.Name
-		machineUID = owner.UID
-		break
-	}
-	if machineName == "" {
-		return nil, nil, "", ReasonInvalid, "AgentMachine has no owning Machine", nil
-	}
-
-	machine = newUnstructured(r.MachineGVK)
-	if err := r.Get(ctx, types.NamespacedName{Namespace: agentMachineNamespace, Name: machineName}, machine); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, nil, "", ReasonInvalid, fmt.Sprintf("Machine %s/%s not found", agentMachineNamespace, machineName), nil
-		}
-		return nil, nil, "", "", "", err
-	}
-	if machineUID != "" && machine.GetUID() != machineUID {
-		return nil, nil, "", ReasonInvalid, "the Machine owner UID does not match", nil
-	}
-	return agentMachine, machine, nestedString(machine.Object, "status", "nodeRef", "name"), "", "", nil
+// HoldMaintenanceName is the DPUNodeMaintenance DPF creates for the hold.
+func HoldMaintenanceName(dpuNode string) string {
+	return dpuNode + HoldSuffix
 }
 
-func objectRef(obj metav1.Object) SourceRef {
-	return SourceRef{Namespace: obj.GetNamespace(), Name: obj.GetName()}
+// ReasonWaitForExternalReboot is the DPUNode RebootInProgress=True reason DPF
+// sets while it waits for an external reboot. The pinned DPF sets it together
+// with the DPUNode annotation; its LastTransitionTime is DPF's request time.
+const ReasonWaitForExternalReboot = "WaitForExternalReboot"
+
+// IsLiveRequest reports whether a DPUNode currently asks for an external host
+// reboot. DPF signals this with the external method plus the annotation on the
+// DPUNode; the documented recovery flow is a manual power cycle followed by
+// removing that annotation. DPF also sets RebootInProgress=True with reason
+// WaitForExternalReboot, but the annotation is what the recovery flow removes,
+// so it alone decides.
+func IsLiveRequest(node *provisioningv1alpha1.DPUNode) bool {
+	if node == nil || !node.DeletionTimestamp.IsZero() {
+		return false
+	}
+	if node.Spec.NodeRebootMethod == nil || node.Spec.NodeRebootMethod.External == nil {
+		return false
+	}
+	_, ok := node.Annotations[provisioningv1alpha1.DPUNodeExternalRebootRequiredAnnotation]
+	return ok
 }

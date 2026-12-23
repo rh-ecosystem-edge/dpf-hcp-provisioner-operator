@@ -361,7 +361,7 @@ func TestProjectNodeRowNameCollidesWithADevice(t *testing.T) {
 	if card == nil || card.Spec.DPUDeviceName != testNodeRowName {
 		t.Fatalf("row %s = %#v, want the card row", testNodeRowName, card)
 	}
-	alternate := nodeRowAlternateName(testDPUNodeName)
+	alternate := nodeRowAlternateNameForAttempt(testDPUNodeName, 1)
 	if alternate == testNodeRowName || len(validation.IsDNS1123Subdomain(alternate)) != 0 {
 		t.Fatalf("alternate = %q, want a distinct valid name", alternate)
 	}
@@ -390,7 +390,7 @@ func TestProjectNodeRowKeepsItsNameWithoutACollision(t *testing.T) {
 	fixture.omitDevice = true
 	r, c := newReconciler(t, fixtureObjects(fixture)...)
 	reconcileProjection(t, r)
-	if findProjection(t, c, testNodeRowName) == nil || findProjection(t, c, nodeRowAlternateName(testDPUNodeName)) != nil {
+	if findProjection(t, c, testNodeRowName) == nil || findProjection(t, c, nodeRowAlternateNameForAttempt(testDPUNodeName, 1)) != nil {
 		t.Fatalf("projections = %#v, want only %s", managedProjections(t, c), testNodeRowName)
 	}
 }
@@ -427,12 +427,12 @@ func TestProjectNodeRowNameDoubleCollision(t *testing.T) {
 	fixture := defaultFixture()
 	fixture.omitDevice = true
 	first := testDevice(testNodeRowName, fixture)
-	second := testDevice(nodeRowAlternateName(testDPUNodeName), fixture)
+	second := testDevice(nodeRowAlternateNameForAttempt(testDPUNodeName, 1), fixture)
 	r, c := newReconciler(t, append(fixtureObjects(fixture), first, second)...)
 	reconcileProjection(t, r)
 
 	third := nodeRowAlternateNameForAttempt(testDPUNodeName, 2)
-	if third == testNodeRowName || third == nodeRowAlternateName(testDPUNodeName) {
+	if third == testNodeRowName || third == nodeRowAlternateNameForAttempt(testDPUNodeName, 1) {
 		t.Fatalf("third name = %q, want a distinct name", third)
 	}
 	row := findProjection(t, c, third)

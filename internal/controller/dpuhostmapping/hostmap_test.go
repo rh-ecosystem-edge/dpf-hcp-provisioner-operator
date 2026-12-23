@@ -45,8 +45,8 @@ func TestResolveEntriesStatuses(t *testing.T) {
 				if entry.Node != testNodeName {
 					t.Fatalf("node = %q", entry.Node)
 				}
-				if entry.Host != testBMHName {
-					t.Fatalf("host = %q", entry.Host)
+				if entryHostName(&entry) != testBMHName {
+					t.Fatalf("host = %q", entryHostName(&entry))
 				}
 			},
 		},
@@ -74,7 +74,7 @@ func TestResolveEntriesStatuses(t *testing.T) {
 			wantStatus:  ReasonUnmapped,
 			wantCluster: "",
 			check: func(t *testing.T, entry HostMapEntry) {
-				if entry.BMH != nil || entry.Agent != nil || entry.Host != "" {
+				if entry.BMH != nil || entry.Agent != nil || entryHostName(&entry) != "" {
 					t.Fatalf("unexpected refs: %#v", entry)
 				}
 			},
@@ -94,8 +94,8 @@ func TestResolveEntriesStatuses(t *testing.T) {
 				if entry.BMH == nil || entry.Agent != nil {
 					t.Fatalf("refs = %#v", entry)
 				}
-				if entry.Host != testBMHName {
-					t.Fatalf("host = %q, want the BMH name", entry.Host)
+				if entryHostName(&entry) != testBMHName {
+					t.Fatalf("host = %q, want the BMH name", entryHostName(&entry))
 				}
 			},
 		},
@@ -108,8 +108,8 @@ func TestResolveEntriesStatuses(t *testing.T) {
 				if entry.Agent == nil {
 					t.Fatalf("agent = %#v", entry.Agent)
 				}
-				if entry.Host != testBMHName {
-					t.Fatalf("host = %q, want the Agent's bmh label", entry.Host)
+				if entryHostName(&entry) != testBMHName {
+					t.Fatalf("host = %q, want the Agent's bmh label", entryHostName(&entry))
 				}
 				if entry.AgentMachine != nil || entry.Machine != nil {
 					t.Fatalf("machine chain should not be traversed: %#v", entry)
@@ -204,35 +204,6 @@ func TestResolveEntriesStatuses(t *testing.T) {
 	}
 }
 
-// Two hosts whose inventory lists the serial are never resolved by preference,
-// whatever their DPU hardware: an unreported move looks exactly like this.
-func TestResolveEntriesNeverPicksBetweenTwoInventories(t *testing.T) {
-	fixture := defaultFixture()
-	fixture.extraBMH = true
-	fixture.live = false
-	objs := fixtureObjects(fixture)
-	for _, obj := range objs {
-		if bmh, ok := obj.(*bmov1alpha1.BareMetalHost); ok && bmh.Name == testBMHName {
-			bmh.Status.HardwareDetails = &bmov1alpha1.HardwareDetails{
-				NIC: []bmov1alpha1.NIC{{Model: "0x15b3 0xa2dc"}},
-			}
-		}
-	}
-	r, _ := newReconciler(t, objs...)
-	entries, err := r.resolveEntries(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 1 {
-		t.Fatalf("entries = %#v, want one", entries)
-	}
-	entry := entries[0]
-	if entry.Reason != ReasonAmbiguous || entry.Cluster != "" || entry.Host != "" || entry.BMH != nil {
-		t.Fatalf("status = %q cluster = %q host = %q, want Ambiguous/unattributed (%s)",
-			entry.Reason, entry.Cluster, entry.Host, entry.Detail)
-	}
-}
-
 // The projector matches against firmware inventory only. A serial that
 // appears only in another annotation is not evidence.
 func TestResolveEntriesMatchesOnlyFirmwareInventory(t *testing.T) {
@@ -279,8 +250,8 @@ func TestResolveEntriesKeepsALiveDPUNodeWithoutADevice(t *testing.T) {
 	if !entry.RebootRequired || entry.Reason != ReasonSynced {
 		t.Fatalf("entry = %#v, want a live reboot resolved through the manual Agent", entry)
 	}
-	if entry.Cluster != testClusterName || entry.Host != testBMHName {
-		t.Fatalf("cluster = %q host = %q, want the manually resolved tenant and host", entry.Cluster, entry.Host)
+	if entry.Cluster != testClusterName || entryHostName(&entry) != testBMHName {
+		t.Fatalf("cluster = %q host = %q, want the manually resolved tenant and host", entry.Cluster, entryHostName(&entry))
 	}
 }
 

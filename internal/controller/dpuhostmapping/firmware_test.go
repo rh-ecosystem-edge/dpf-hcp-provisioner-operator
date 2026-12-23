@@ -61,7 +61,7 @@ func TestResolveEntriesDuplicateExplicitClaimsAreAmbiguous(t *testing.T) {
 		t.Fatalf("entries = %#v, want one", entries)
 	}
 	entry := entries[0]
-	if entry.Reason != ReasonAmbiguous || entry.BMH != nil || entry.Host != "" || entry.Cluster != "" {
+	if entry.Reason != ReasonAmbiguous || entry.BMH != nil || entryHostName(&entry) != "" || entry.Cluster != "" {
 		t.Fatalf("entry = %#v, want Ambiguous with no host", entry)
 	}
 }
@@ -73,7 +73,7 @@ func TestResolveEntriesAnnotatedBMHIsNotUsedForFirmwareFallback(t *testing.T) {
 	// another node. Neither the claim nor the inventory may resolve this card.
 	fixture.bmhDPUNode = "another-node"
 	entry := resolveOne(t, fixture)
-	if entry.Reason != ReasonUnmapped || entry.BMH != nil || entry.Host != "" {
+	if entry.Reason != ReasonUnmapped || entry.BMH != nil || entryHostName(&entry) != "" {
 		t.Fatalf("entry = %#v, want Unmapped", entry)
 	}
 }
@@ -124,7 +124,7 @@ func TestResolveEntriesHFCArrivesLateAndDisappears(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Reason != ReasonUnmapped || entries[0].BMH != nil || entries[0].Host != "" {
+	if len(entries) != 1 || entries[0].Reason != ReasonUnmapped || entries[0].BMH != nil || entryHostName(&entries[0]) != "" {
 		t.Fatalf("entries = %#v, want the stale host cleared after HFC deletion", entries)
 	}
 }
@@ -287,7 +287,7 @@ func TestResolveEntriesAgentChurnClearsTheWorker(t *testing.T) {
 	if len(entries) != 1 || entries[0].Reason != ReasonAgentMissing || entries[0].Node != "" || entries[0].Cluster != "" {
 		t.Fatalf("entries = %#v, want AgentMissing and a cleared worker", entries)
 	}
-	if entries[0].BMH == nil || entries[0].Host != testBMHName {
+	if entries[0].BMH == nil || entryHostName(&entries[0]) != testBMHName {
 		t.Fatalf("entries = %#v, want the known host retained", entries)
 	}
 }

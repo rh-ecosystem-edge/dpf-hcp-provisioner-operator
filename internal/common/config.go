@@ -25,6 +25,7 @@ import (
 	provisioningv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -64,7 +65,7 @@ func LoadOperatorConfigFromCR(ctx context.Context, c client.Client) (*OperatorCo
 		DPUServicesImagePullSecret: configCR.Spec.DPUServicesImagePullSecret,
 		OVSHugepagesSize:           configCR.Spec.OVSHugepagesSize,
 		OVSHugepagesAmount:         configCR.Spec.OVSHugepagesAmount,
-		DPUHostMappingEnabled:      DPUHostMappingEnabledInSpec(&configCR.Spec),
+		DPUHostMappingEnabled:      ptr.Deref(configCR.Spec.DPUHostMappingEnabled, true),
 	}
 
 	logger.V(1).Info("Operator config loaded from CR",
@@ -87,12 +88,6 @@ func DPUHostMappingEnabled(ctx context.Context, c client.Client) (bool, error) {
 		return false, err
 	}
 	return cfg == nil || cfg.DPUHostMappingEnabled, nil
-}
-
-// DPUHostMappingEnabledInSpec is the effective DPU host mapping flag of a
-// config spec: unset means enabled; only an explicit false disables it.
-func DPUHostMappingEnabledInSpec(spec *provisioningv1alpha1.DPFHCPProvisionerConfigSpec) bool {
-	return spec.DPUHostMappingEnabled == nil || *spec.DPUHostMappingEnabled
 }
 
 // GetSingletonDPFOperatorConfig returns the single DPFOperatorConfig in the cluster.

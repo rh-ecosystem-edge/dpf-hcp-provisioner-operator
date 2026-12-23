@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
@@ -20,7 +21,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 const (
@@ -54,8 +54,6 @@ type desiredMapping struct {
 // failure on one row does not stop the others; the errors are returned
 // together and the run is retried.
 func (r *Reconciler) project(ctx context.Context, entries []HostMapEntry) error {
-	logger := log.FromContext(ctx)
-
 	// Card rows are placed first: they own their DPUDevice's name. A temporary
 	// DPUNode row whose node-<dpunode> name a device already has takes a stable
 	// alternate name, so its hold or reboot request is not dropped.
@@ -80,10 +78,6 @@ func (r *Reconciler) project(ctx context.Context, entries []HostMapEntry) error 
 						break
 					}
 				}
-			}
-			if _, duplicate := desired[key]; duplicate {
-				logger.Info("two rows resolve to one DPUHostMapping name; keeping the first", "mapping", key)
-				continue
 			}
 			desired[key] = desiredMapping{obj: obj, entry: entry}
 		}
@@ -205,12 +199,6 @@ func nodeRowName(dpuNode string) string {
 	return strings.TrimRight(name[:200], ".-") + "-" + hex.EncodeToString(sum[:8])
 }
 
-// nodeRowAlternateName is the first alternate name of a temporary row whose
-// DPUNode name a DPUDevice already has.
-func nodeRowAlternateName(dpuNode string) string {
-	return nodeRowAlternateNameForAttempt(dpuNode, 1)
-}
-
 // nodeRowAlternateNameForAttempt derives a stable alternate name. Attempt 1
 // is the plain hash; later attempts append -N, so DPUDevices can occupy any
 // number of candidate names without hiding the temporary row.
@@ -286,7 +274,7 @@ func (r *Reconciler) projectionStatus(
 		DPUMode:          entry.DPUMode,
 		DPUNodeName:      refName(entry.DPUNode),
 		DPUName:          refName(entry.DPU),
-		Host:             entry.Host,
+		Host:             entryHostName(entry),
 		TenantNodeName:   node,
 		DPUPhase:         entry.DPUPhase,
 		BareMetalHostRef: mappedRef(bmhGVK, entry.BMH),
@@ -336,7 +324,7 @@ func mappedCondition(entry *HostMapEntry, generation int64) metav1.Condition {
 	}
 	message := entry.Detail
 	if message == "" && entry.Reason == ReasonSynced {
-		message = fmt.Sprintf("host %s is node %s in cluster %s", entry.Host, entry.Node, entry.Cluster)
+		message = fmt.Sprintf("host %s is node %s in cluster %s", entryHostName(entry), entry.Node, entry.Cluster)
 	}
 	return metav1.Condition{
 		Type:               operatorv1alpha1.DPUHostMappingConditionMapped,
@@ -509,11 +497,11 @@ func holdName(ref *SourceRef) string {
 }
 
 // outdatedReasons are DPF's drift codes the API publishes as they are.
-var outdatedReasons = map[string]struct{}{
-	operatorv1alpha1.DPUHostMappingReasonOutdatedBFB:               {},
-	operatorv1alpha1.DPUHostMappingReasonOutdatedDPUFlavor:         {},
-	operatorv1alpha1.DPUHostMappingReasonOutdatedSecureBoot:        {},
-	operatorv1alpha1.DPUHostMappingReasonOutdatedBlueFieldSoftware: {},
+var outdatedReasons = []string{
+	operatorv1alpha1.DPUHostMappingReasonOutdatedBFB,
+	operatorv1alpha1.DPUHostMappingReasonOutdatedDPUFlavor,
+	operatorv1alpha1.DPUHostMappingReasonOutdatedSecureBoot,
+	operatorv1alpha1.DPUHostMappingReasonOutdatedBlueFieldSoftware,
 }
 
 // reprovisionCondition reports an outdated DPU. Under OnDelete nothing happens
@@ -530,7 +518,7 @@ func reprovisionCondition(entry *HostMapEntry, generation int64) metav1.Conditio
 		}
 	}
 	reason := entry.Outdated.Reason
-	if _, ok := outdatedReasons[reason]; !ok {
+	if !slices.Contains(outdatedReasons, reason) {
 		reason = operatorv1alpha1.DPUHostMappingReasonOutdated
 	}
 	message := entry.Outdated.Message
@@ -552,8 +540,8 @@ func reprovisionCondition(entry *HostMapEntry, generation int64) metav1.Conditio
 		Message:            message,
 		ObservedGeneration: generation,
 	}
-	if entry.Outdated.Since != nil {
-		condition.LastTransitionTime = entry.Outdated.Since.Rfc3339Copy()
+	if !entry.Outdated.TimeStamp.IsZero() {
+		condition.LastTransitionTime = entry.Outdated.TimeStamp.Rfc3339Copy()
 	}
 	return condition
 }

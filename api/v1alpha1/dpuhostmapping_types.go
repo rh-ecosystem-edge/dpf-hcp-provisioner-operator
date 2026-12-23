@@ -16,7 +16,10 @@ limitations under the License.
 
 package v1alpha1
 
-import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+import (
+	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
 
 // DPUHostMapping condition types and the reasons the operator sets on
 // RebootRequired. The Mapped condition reason is the specific mapping state:
@@ -85,11 +88,11 @@ const (
 	// DPUHostMappingReasonOutdated is the ReprovisionPending=True reason when
 	// DPF reports a drift code this API does not list.
 	DPUHostMappingReasonOutdated = "Outdated"
-	// The ReprovisionPending=True reasons copied from DPF's drift codes.
-	DPUHostMappingReasonOutdatedBFB               = "OutdatedBFB"
-	DPUHostMappingReasonOutdatedDPUFlavor         = "OutdatedDPUFlavor"
-	DPUHostMappingReasonOutdatedSecureBoot        = "OutdatedSecureBoot"
-	DPUHostMappingReasonOutdatedBlueFieldSoftware = "OutdatedBlueFieldSoftware"
+	// The ReprovisionPending=True reasons are DPF's drift codes.
+	DPUHostMappingReasonOutdatedBFB               = provisioningv1alpha1.DPUOutdatedReasonBFB
+	DPUHostMappingReasonOutdatedDPUFlavor         = provisioningv1alpha1.DPUOutdatedReasonDPUFlavor
+	DPUHostMappingReasonOutdatedSecureBoot        = provisioningv1alpha1.DPUOutdatedReasonSecureBoot
+	DPUHostMappingReasonOutdatedBlueFieldSoftware = provisioningv1alpha1.DPUOutdatedReasonBlueFieldSoftware
 )
 
 // MappedObjectReference identifies an object the mapping resolved to.

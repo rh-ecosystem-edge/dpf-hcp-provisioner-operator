@@ -41,16 +41,14 @@ var (
 )
 
 type hostFixture struct {
-	bmhName      string
-	nodeName     string
-	serial       string
-	agentName    string
-	machineName  string
-	mcName       string
-	nodeRef      string
-	agentCluster string
-	dpuCluster   string
-	extraBMH     bool
+	bmhName     string
+	nodeName    string
+	serial      string
+	agentName   string
+	machineName string
+	mcName      string
+	nodeRef     string
+	extraBMH    bool
 	// unlisted leaves the device out of the DPUNode's spec.dpus.
 	unlisted      bool
 	live          bool
@@ -70,9 +68,6 @@ type hostFixture struct {
 	staleDPURebooted time.Time
 	// shadowNode adds a same-named DPUNode in another namespace.
 	shadowNode bool
-	// agentBMC sets the Agent inventory BMC address; the mapping no longer
-	// consults it, and a test keeps it as a negative control.
-	agentBMC string
 	// agentUnbound leaves the Agent without a cluster binding.
 	agentUnbound bool
 	// ownerUID overrides the Machine owner UID (default machine-uid).
@@ -88,8 +83,6 @@ type hostFixture struct {
 	omitObservedSerial bool
 	// dpuMode sets DPUDevice.status.dpuMode (default dpu).
 	dpuMode string
-	// agentBMHLabel overrides the Agent's agent-install.openshift.io/bmh label.
-	agentBMHLabel string
 	// bmhDPUNode sets the explicit host.dpu.hcp.io/dpu-node annotation on the BMH.
 	bmhDPUNode string
 	// bmhAnnotationPresent forces the annotation to exist even when empty.
@@ -240,7 +233,6 @@ func fixtureObjects(f hostFixture) []client.Object {
 				DPUNodeName:   f.nodeName,
 				DPUDeviceName: device,
 				SerialNumber:  f.serial,
-				Cluster:       provisioningv1alpha1.K8sCluster{Name: f.dpuCluster},
 			},
 			Status: func() provisioningv1alpha1.DPUStatus {
 				status := provisioningv1alpha1.DPUStatus{Phase: provisioningv1alpha1.DPUPhase(f.dpuPhase)}
@@ -306,17 +298,11 @@ func fixtureObjects(f hostFixture) []client.Object {
 	}
 
 	if !f.omitAgent {
-		cluster := f.agentCluster
-		if cluster == "" {
-			cluster = f.mcName
-		}
+		cluster := f.mcName
 		if f.agentUnbound {
 			cluster = ""
 		}
 		bmhLabel := f.bmhName
-		if f.agentBMHLabel != "" {
-			bmhLabel = f.agentBMHLabel
-		}
 		metadata := map[string]any{
 			"name":      f.agentName,
 			"namespace": f.hostNamespace,
@@ -337,11 +323,6 @@ func fixtureObjects(f hostFixture) []client.Object {
 			"spec": map[string]any{
 				"clusterDeploymentName": binding,
 			},
-		}
-		if f.agentBMC != "" {
-			agent["status"] = map[string]any{
-				"inventory": map[string]any{"bmcAddress": f.agentBMC},
-			}
 		}
 		objs = append(objs, &unstructured.Unstructured{Object: agent})
 	}
@@ -737,87 +718,6 @@ func holdMaintenance(node, value string) *provisioningv1alpha1.DPUNodeMaintenanc
 			Annotations: annotations,
 		},
 		Spec: provisioningv1alpha1.DPUNodeMaintenanceSpec{DPUNodeName: node},
-	}
-}
-
-func TestProjectProvisioningOnHold(t *testing.T) {
-	observed := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
-	for _, test := range []struct {
-		name        string
-		maintenance *provisioningv1alpha1.DPUNodeMaintenance
-		wantStatus  metav1.ConditionStatus
-		wantReason  string
-	}{
-		{
-			name:        "armed hold",
-			maintenance: holdMaintenance(testDPUNodeName, "true"),
-			wantStatus:  metav1.ConditionTrue,
-			wantReason:  operatorv1alpha1.DPUHostMappingReasonNodeEffectHold,
-		},
-		{
-			name:        "released hold",
-			maintenance: holdMaintenance(testDPUNodeName, "false"),
-			wantStatus:  metav1.ConditionFalse,
-			wantReason:  operatorv1alpha1.DPUHostMappingReasonHoldReleased,
-		},
-		{
-			name:        "object exists but the gates have not armed it",
-			maintenance: holdMaintenance(testDPUNodeName, ""),
-			wantStatus:  metav1.ConditionFalse,
-			wantReason:  operatorv1alpha1.DPUHostMappingReasonHoldPending,
-		},
-		{
-			name:        "malformed hold is not a confirmed pause",
-			maintenance: holdMaintenance(testDPUNodeName, "maybe"),
-			wantStatus:  metav1.ConditionUnknown,
-			wantReason:  operatorv1alpha1.DPUHostMappingReasonHoldError,
-		},
-		{
-			name:        "no maintenance object",
-			maintenance: nil,
-			wantStatus:  metav1.ConditionFalse,
-			wantReason:  operatorv1alpha1.DPUHostMappingReasonNoHold,
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			objs := fixtureObjects(defaultFixture())
-			if test.maintenance != nil {
-				objs = append(objs, test.maintenance)
-			}
-			r, c := newReconciler(t, objs...)
-			r.Now = func() time.Time { return observed }
-			reconcileProjection(t, r)
-
-			projection := findProjection(t, c, testDeviceName)
-			drain := condition(t, projection, operatorv1alpha1.DPUHostMappingConditionProvisioningOnHold)
-			if drain.Status != test.wantStatus || drain.Reason != test.wantReason {
-				t.Fatalf("ProvisioningOnHold = %s/%s, want %s/%s", drain.Status, drain.Reason, test.wantStatus, test.wantReason)
-			}
-			// The object is linked whenever it exists, whatever the annotation
-			// says, so the page can point a person at it.
-			if test.maintenance == nil {
-				if projection.Status.HoldRef != nil {
-					t.Fatalf("HoldRef = %#v, want none", projection.Status.HoldRef)
-				}
-			} else if projection.Status.HoldRef == nil ||
-				projection.Status.HoldRef.Name != test.maintenance.Name ||
-				projection.Status.HoldRef.Namespace != test.maintenance.Namespace ||
-				projection.Status.HoldRef.Kind != provisioningv1alpha1.DPUNodeMaintenanceKind {
-				t.Fatalf("HoldRef = %#v, want %s/%s", projection.Status.HoldRef, test.maintenance.Namespace, test.maintenance.Name)
-			}
-			if test.wantStatus == metav1.ConditionTrue {
-				if !drain.LastTransitionTime.Time.Equal(observed) {
-					t.Fatalf("ProvisioningOnHold time = %s, want the observed %s", drain.LastTransitionTime.UTC(), observed)
-				}
-				// An unchanged hold keeps the first time.
-				r.Now = func() time.Time { return observed.Add(time.Hour) }
-				reconcileProjection(t, r)
-				again := condition(t, findProjection(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionProvisioningOnHold)
-				if !again.LastTransitionTime.Time.Equal(observed) {
-					t.Fatalf("ProvisioningOnHold time moved to %s", again.LastTransitionTime.UTC())
-				}
-			}
-		})
 	}
 }
 

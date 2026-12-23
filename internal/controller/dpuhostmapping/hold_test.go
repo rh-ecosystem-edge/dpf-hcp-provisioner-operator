@@ -8,6 +8,7 @@ import (
 
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	operatorv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
+	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/hostmapping"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -123,6 +124,7 @@ func withDPU(objs []client.Object, edit func(*provisioningv1alpha1.DPU)) []clien
 }
 
 func TestProjectEveryHoldState(t *testing.T) {
+	observed := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
 	for _, test := range []struct {
 		name        string
 		maintenance *provisioningv1alpha1.DPUNodeMaintenance
@@ -156,6 +158,7 @@ func TestProjectEveryHoldState(t *testing.T) {
 				objs = append(objs, test.maintenance)
 			}
 			r, c := newReconciler(t, objs...)
+			r.Now = func() time.Time { return observed }
 			reconcileProjection(t, r)
 
 			obj := findProjection(t, c, testDeviceName)
@@ -168,6 +171,21 @@ func TestProjectEveryHoldState(t *testing.T) {
 			}
 			if (test.maintenance != nil) != (obj.Status.HoldRef != nil) {
 				t.Fatalf("HoldRef = %#v, want it set exactly when the object exists", obj.Status.HoldRef)
+			}
+			if test.maintenance != nil && (obj.Status.HoldRef.Name != test.maintenance.Name ||
+				obj.Status.HoldRef.Namespace != test.maintenance.Namespace ||
+				obj.Status.HoldRef.Kind != provisioningv1alpha1.DPUNodeMaintenanceKind) {
+				t.Fatalf("HoldRef = %#v, want %s/%s", obj.Status.HoldRef, test.maintenance.Namespace, test.maintenance.Name)
+			}
+			if !drain.LastTransitionTime.Time.Equal(observed) {
+				t.Fatalf("ProvisioningOnHold time = %s, want the observed %s", drain.LastTransitionTime.UTC(), observed)
+			}
+			// An unchanged hold keeps the first time.
+			r.Now = func() time.Time { return observed.Add(time.Hour) }
+			reconcileProjection(t, r)
+			again := condition(t, findProjection(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionProvisioningOnHold)
+			if !again.LastTransitionTime.Time.Equal(observed) {
+				t.Fatalf("ProvisioningOnHold time moved to %s", again.LastTransitionTime.UTC())
 			}
 		})
 	}
@@ -817,4 +835,114 @@ func TestProjectNodeRowPicksMostSevereUnrepresentedDPU(t *testing.T) {
 	if hold := condition(t, row, operatorv1alpha1.DPUHostMappingConditionProvisioningOnHold); hold.Reason != operatorv1alpha1.DPUHostMappingReasonHoldSkipped {
 		t.Fatalf("hold = %s/%s, want HoldSkipped", hold.Status, hold.Reason)
 	}
+}
+
+const testNodeName = "e8-9e-49-91-b1-3e"
+
+func testLiveNode(name, device, since string) provisioningv1alpha1.DPUNode {
+	ts, err := time.Parse(time.RFC3339, since)
+	if err != nil {
+		panic(err)
+	}
+	return provisioningv1alpha1.DPUNode{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: "dpf-operator-system",
+			UID:       types.UID("uid-" + name),
+			Annotations: map[string]string{
+				provisioningv1alpha1.DPUNodeExternalRebootRequiredAnnotation: "",
+			},
+		},
+		Spec: provisioningv1alpha1.DPUNodeSpec{
+			NodeRebootMethod: &provisioningv1alpha1.NodeRebootMethod{
+				External: &provisioningv1alpha1.External{},
+			},
+			DPUs: []provisioningv1alpha1.DPURef{{Name: device}},
+		},
+		Status: provisioningv1alpha1.DPUNodeStatus{
+			Conditions: []metav1.Condition{{
+				Type:               string(provisioningv1alpha1.DPUNodeConditionRebootInProgress),
+				Status:             metav1.ConditionTrue,
+				Reason:             ReasonWaitForExternalReboot,
+				LastTransitionTime: metav1.NewTime(ts),
+			}},
+		},
+	}
+}
+
+func TestNormalizeSerial(t *testing.T) {
+	if got := hostmapping.NormalizeSerial("  mt2536600emj "); got != testSerial {
+		t.Fatalf("hostmapping.NormalizeSerial() = %q, want MT2536600EMJ", got)
+	}
+}
+
+func TestIsLiveRequest(t *testing.T) {
+	live := testLiveNode("dpu-node-worker-1", "mt2536600emj", "2026-12-02T10:00:00Z")
+	// The annotation alone decides; the condition DPF sets with it is
+	// descriptive and must not gate the signal.
+	live.Status.Conditions = nil
+
+	script := live.DeepCopy()
+	script.Spec.NodeRebootMethod = &provisioningv1alpha1.NodeRebootMethod{
+		Script: &provisioningv1alpha1.Script{Name: "custom-reboot-script"},
+	}
+	noAnnotation := live.DeepCopy()
+	noAnnotation.Annotations = nil
+	falseCondition := live.DeepCopy()
+	falseCondition.Status.Conditions = []metav1.Condition{{
+		Type:   string(provisioningv1alpha1.DPUNodeConditionRebootInProgress),
+		Status: metav1.ConditionFalse,
+		Reason: ReasonWaitForExternalReboot,
+	}}
+	deleting := live.DeepCopy()
+	now := metav1.Now()
+	deleting.DeletionTimestamp = &now
+
+	tests := []struct {
+		name string
+		node *provisioningv1alpha1.DPUNode
+		want bool
+	}{
+		{name: "nil", node: nil, want: false},
+		{name: "annotation without a condition", node: &live, want: true},
+		{name: "descriptive condition does not gate", node: falseCondition, want: true},
+		{name: "script method", node: script, want: false},
+		{name: "missing DPF annotation", node: noAnnotation, want: false},
+		{name: "deleting", node: deleting, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsLiveRequest(tt.node); got != tt.want {
+				t.Fatalf("IsLiveRequest() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestLiveSince(t *testing.T) {
+	live := testLiveNode("dpu-node-worker-1", "mt2536600emj", "2026-12-02T10:00:00Z")
+	if _, ok := liveSince(&live); !ok {
+		t.Fatal("liveSince() = false for the DPF wait condition")
+	}
+
+	idle := live.DeepCopy()
+	idle.Status.Conditions[0].Status = metav1.ConditionFalse
+	if _, ok := liveSince(idle); ok {
+		t.Fatal("liveSince() used the idle DPUNode condition")
+	}
+
+	wrongReason := live.DeepCopy()
+	wrongReason.Status.Conditions[0].Reason = "DPUNodeRebootInProgress"
+	if _, ok := liveSince(wrongReason); ok {
+		t.Fatal("liveSince() used an unrelated condition reason")
+	}
+}
+
+func mustParse(t *testing.T, value string) time.Time {
+	t.Helper()
+	ts, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ts
 }
