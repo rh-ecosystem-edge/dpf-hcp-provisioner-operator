@@ -44,6 +44,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
+	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	dpuservicev1alpha1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	operatorv1alpha1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	dpuprovisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
@@ -56,6 +57,7 @@ import (
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/bfocplookup"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/csrapproval"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/dpucluster"
+	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/dpuhostmapping"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/dpuservicetemplate"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/finalizer"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/hostedcluster"
@@ -84,6 +86,7 @@ func init() {
 	utilruntime.Must(hyperv1.AddToScheme(scheme))
 	utilruntime.Must(metallbv1beta1.AddToScheme(scheme))
 	utilruntime.Must(configv1.Install(scheme))
+	utilruntime.Must(bmov1alpha1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
@@ -218,6 +221,16 @@ func main() {
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "4ebdb3db.dpu.hcp.io",
+		// The projector reads Agent, AgentMachine and Machine as unstructured
+		// objects. Without this the client bypasses the informers it already
+		// runs and calls the apiserver on every reconcile.
+		NewClient: func(config *rest.Config, options crclient.Options) (crclient.Client, error) {
+			if options.Cache == nil {
+				options.Cache = &crclient.CacheOptions{}
+			}
+			options.Cache.Unstructured = true
+			return crclient.New(config, options)
+		},
 		Cache: cache.Options{
 			ByObject: map[crclient.Object]cache.ByObject{
 				&corev1.ConfigMap{}: {
@@ -361,6 +374,32 @@ func main() {
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "DPUServiceTemplate")
 		os.Exit(1)
+	}
+	if apis, supported, err := dpuhostmapping.DiscoverAPIs(mgr.GetRESTMapper()); err != nil {
+		setupLog.Error(err, "unable to discover DPU host mapping APIs")
+		os.Exit(1)
+	} else if supported {
+		firmwareGVK, firmwareServed, err := dpuhostmapping.DiscoverFirmwareAPI(mgr.GetRESTMapper())
+		if err != nil {
+			setupLog.Error(err, "unable to discover HostFirmwareComponents API")
+			os.Exit(1)
+		}
+		setupLog.Info("DPU host mapping APIs selected",
+			"machine", apis.Machine.String(),
+			"agentMachine", apis.AgentMachine.String(),
+			"hostFirmwareComponents", firmwareServed)
+		dpuHostMappingReconciler := &dpuhostmapping.Reconciler{
+			Client:          client,
+			MachineGVK:      apis.Machine,
+			AgentMachineGVK: apis.AgentMachine,
+			FirmwareGVK:     firmwareGVK,
+		}
+		if err := dpuHostMappingReconciler.SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "DPUHostMapping")
+			os.Exit(1)
+		}
+	} else {
+		setupLog.Info("DPU host mapping APIs not found; controller disabled")
 	}
 	// +kubebuilder:scaffold:builder
 

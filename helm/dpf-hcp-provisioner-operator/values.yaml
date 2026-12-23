@@ -50,6 +50,7 @@ provisionerConfig: {}
   # Example overrides (uncomment to customize):
   # blueFieldOCPLayerRepo: "quay.io/<user>/bluefield-ocp-layer"
   # disableMetalLB: true  # Set to true for cloud platforms (AWS, Azure, GCP) with native LoadBalancer support
+  # dpuHostMappingEnabled: false  # Disable the DPU host mapping projection
 
 # Leader election configuration
 leaderElection:
