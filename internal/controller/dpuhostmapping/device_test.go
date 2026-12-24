@@ -98,7 +98,7 @@ func TestProjectClearsAStaleNode(t *testing.T) {
 	}
 
 	// The Machine loses its Node: the chain resolves up to the Machine.
-	machine := newUnstructured(testMachineGVK)
+	machine := newUnstructured(machineGVK)
 	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testTenantNamespace, Name: fixture.machineName}, machine); err != nil {
 		t.Fatal(err)
 	}

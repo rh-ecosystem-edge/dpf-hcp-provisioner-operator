@@ -13,7 +13,7 @@ spec:
     singular: machine
   scope: Namespaced
   versions:
-    - name: v1beta2
+    - name: v1beta1
       served: true
       storage: true
       schema:

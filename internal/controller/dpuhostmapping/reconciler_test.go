@@ -19,58 +19,48 @@ func testMapper(gvks ...schema.GroupVersionKind) meta.RESTMapper {
 	return mapper
 }
 
-func baseAPIs() []schema.GroupVersionKind {
-	return append([]schema.GroupVersionKind(nil), requiredGVKs...)
-}
-
-func TestDiscoverAPIs(t *testing.T) {
-	machineV1 := schema.GroupVersionKind{Group: "cluster.x-k8s.io", Version: "v1beta1", Kind: "Machine"}
-	machineV2 := schema.GroupVersionKind{Group: "cluster.x-k8s.io", Version: "v1beta2", Kind: "Machine"}
-	agentMachineNew := schema.GroupVersionKind{Group: "capi-provider.agent-install.openshift.io", Version: "v1beta1", Kind: "AgentMachine"}
-	agentMachineOld := schema.GroupVersionKind{Group: "infrastructure.cluster.x-k8s.io", Version: "v1beta1", Kind: "AgentMachine"}
-
+func TestRequiredAPIsServed(t *testing.T) {
 	tests := []struct {
 		name      string
 		mapper    meta.RESTMapper
-		want      APIs
 		supported bool
+		wantErr   bool
 	}{
 		{
-			name:      "prefers v1beta2 and the new agent group",
-			mapper:    testMapper(append(baseAPIs(), machineV1, machineV2, agentMachineOld, agentMachineNew)...),
-			want:      APIs{Machine: machineV2, AgentMachine: agentMachineNew},
-			supported: true,
-		},
-		{
-			name:      "falls back to v1beta1 and the old agent group",
-			mapper:    testMapper(append(baseAPIs(), machineV1, agentMachineOld)...),
-			want:      APIs{Machine: machineV1, AgentMachine: agentMachineOld},
+			name:      "all baseline APIs",
+			mapper:    testMapper(requiredGVKs...),
 			supported: true,
 		},
 		{
 			name:   "missing machine",
-			mapper: testMapper(append(baseAPIs(), agentMachineNew)...),
+			mapper: testMapper(bmhGVK, agentGVK, agentMachineGVK),
 		},
 		{
 			name:   "missing agentmachine",
-			mapper: testMapper(append(baseAPIs(), machineV2)...),
+			mapper: testMapper(bmhGVK, agentGVK, machineGVK),
 		},
 		{
 			name:   "missing agent",
-			mapper: testMapper(requiredGVKs[0], machineV2, agentMachineNew),
+			mapper: testMapper(bmhGVK, machineGVK, agentMachineGVK),
+		},
+		{
+			name:   "missing BMH",
+			mapper: testMapper(agentGVK, machineGVK, agentMachineGVK),
+		},
+		{
+			name:    "discovery failure",
+			mapper:  failingRESTMapper{},
+			wantErr: true,
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			apis, supported, err := DiscoverAPIs(test.mapper)
-			if err != nil {
-				t.Fatal(err)
+			supported, err := RequiredAPIsServed(test.mapper)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, test.wantErr)
 			}
 			if supported != test.supported {
 				t.Fatalf("supported = %v, want %v", supported, test.supported)
-			}
-			if apis != test.want {
-				t.Fatalf("APIs = %#v, want %#v", apis, test.want)
 			}
 		})
 	}

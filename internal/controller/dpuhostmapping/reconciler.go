@@ -2,7 +2,6 @@ package dpuhostmapping
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
@@ -31,9 +30,18 @@ const (
 	agentMachineRefNamespaceAnnotation = "agentMachineRefNamespace"
 )
 
-var agentGVK = schema.GroupVersionKind{
-	Group: "agent-install.openshift.io", Version: "v1beta1", Kind: "Agent",
-}
+var (
+	agentGVK = schema.GroupVersionKind{
+		Group: "agent-install.openshift.io", Version: "v1beta1", Kind: "Agent",
+	}
+	// machineGVK and agentMachineGVK are the 4.22 baseline APIs.
+	machineGVK = schema.GroupVersionKind{
+		Group: "cluster.x-k8s.io", Version: "v1beta1", Kind: "Machine",
+	}
+	agentMachineGVK = schema.GroupVersionKind{
+		Group: "capi-provider.agent-install.openshift.io", Version: "v1beta1", Kind: "AgentMachine",
+	}
+)
 
 // projectorKey is the single queue key every watched event maps to. The
 // projector recomputes the whole row set from the cache; the queue coalesces.
@@ -42,10 +50,6 @@ var projectorKey = types.NamespacedName{Name: "dpuhostmapping"}
 // Reconciler projects every card-to-host row into a DPUHostMapping object.
 type Reconciler struct {
 	client.Client
-	// MachineGVK and AgentMachineGVK are the served versions DiscoverAPIs
-	// selected at startup. Both are required.
-	MachineGVK      schema.GroupVersionKind
-	AgentMachineGVK schema.GroupVersionKind
 	// FirmwareGVK is the served HostFirmwareComponents version. It is empty
 	// when the optional API is not installed, which disables the serial
 	// fallback. Explicit BMH associations work without it.
@@ -167,9 +171,6 @@ func projectionWatchPredicate() predicate.Funcs {
 // change maps to one queue key, including our own CRs so a deleted or edited
 // projection is rebuilt.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if r.MachineGVK.Empty() || r.AgentMachineGVK.Empty() {
-		return errors.New("dpuhostmapping: MachineGVK and AgentMachineGVK must be set from DiscoverAPIs")
-	}
 	if err := mgr.GetFieldIndexer().IndexField(
 		context.Background(), &bmov1alpha1.BareMetalHost{}, bmhDPUNodeIndexField, bmhDPUNodeIndex,
 	); err != nil {
@@ -197,8 +198,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&provisioningv1alpha1.DPUNodeMaintenance{}, enqueue).
 		Watches(&bmov1alpha1.BareMetalHost{}, enqueue).
 		Watches(newUnstructured(agentGVK), enqueue).
-		Watches(newUnstructured(r.AgentMachineGVK), enqueue).
-		Watches(newUnstructured(r.MachineGVK), enqueue).
+		Watches(newUnstructured(agentMachineGVK), enqueue).
+		Watches(newUnstructured(machineGVK), enqueue).
 		// Our own rows are watched so a deleted or edited projection is rebuilt.
 		// The predicate ignores status-only writes, which the projector itself
 		// makes, but keeps metadata edits so labels and owner references heal.
@@ -214,51 +215,22 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return controller.Named("dpuhostmapping").Complete(r)
 }
 
-// APIs are the served API versions the projector will use.
-type APIs struct {
-	Machine      schema.GroupVersionKind
-	AgentMachine schema.GroupVersionKind
-}
-
 var (
 	// firmwareComponentsGVK is optional. The explicit BMH association works
 	// without it; it only enables the serial fallback.
 	firmwareComponentsGVK = bmov1alpha1.GroupVersion.WithKind("HostFirmwareComponents")
-	machineCandidates     = []schema.GroupVersionKind{
-		{Group: "cluster.x-k8s.io", Version: "v1beta2", Kind: "Machine"},
-		{Group: "cluster.x-k8s.io", Version: "v1beta1", Kind: "Machine"},
-	}
-	agentMachineCandidates = []schema.GroupVersionKind{
-		{Group: "capi-provider.agent-install.openshift.io", Version: "v1beta1", Kind: "AgentMachine"},
-		{Group: "infrastructure.cluster.x-k8s.io", Version: "v1beta1", Kind: "AgentMachine"},
-	}
-	requiredGVKs = []schema.GroupVersionKind{bmhGVK, agentGVK}
+	requiredGVKs          = []schema.GroupVersionKind{bmhGVK, agentGVK, machineGVK, agentMachineGVK}
 )
 
-// DiscoverAPIs selects the Machine and AgentMachine versions served by the
-// cluster. It prefers CAPI v1beta2 over v1beta1 and the agent provider's
-// capi-provider.agent-install.openshift.io group over the older
-// infrastructure.cluster.x-k8s.io group.
-func DiscoverAPIs(mapper meta.RESTMapper) (APIs, bool, error) {
+// RequiredAPIsServed reports whether the 4.22 baseline APIs are installed.
+func RequiredAPIsServed(mapper meta.RESTMapper) (bool, error) {
 	for _, gvk := range requiredGVKs {
 		served, err := hostmapping.IsServed(mapper, gvk)
-		if err != nil {
-			return APIs{}, false, err
-		}
-		if !served {
-			return APIs{}, false, nil
+		if err != nil || !served {
+			return false, err
 		}
 	}
-
-	machine, ok, err := firstServed(mapper, machineCandidates)
-	if err != nil || !ok {
-		return APIs{}, false, err
-	}
-	agentMachine, ok, err := firstServed(mapper, agentMachineCandidates)
-	if err != nil || !ok {
-		return APIs{}, false, err
-	}
-	return APIs{Machine: machine, AgentMachine: agentMachine}, true, nil
+	return true, nil
 }
 
 // DiscoverFirmwareAPI reports whether the optional HostFirmwareComponents

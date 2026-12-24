@@ -531,7 +531,7 @@ func (r *Reconciler) bindMachine(ctx context.Context, entry *HostMapEntry, agent
 		return nil
 	}
 
-	agentMachine := newUnstructured(r.AgentMachineGVK)
+	agentMachine := newUnstructured(agentMachineGVK)
 	if err := r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, agentMachine); err != nil {
 		if apierrors.IsNotFound(err) {
 			setEntryReason(entry, ReasonInvalid, fmt.Sprintf("AgentMachine %s/%s not found", namespace, name))
@@ -552,7 +552,7 @@ func (r *Reconciler) bindMachine(ctx context.Context, entry *HostMapEntry, agent
 			continue
 		}
 		gv, err := schema.ParseGroupVersion(owner.APIVersion)
-		if err != nil || gv.Group != r.MachineGVK.Group {
+		if err != nil || gv.Group != machineGVK.Group {
 			continue
 		}
 		machineName, machineUID = owner.Name, owner.UID
@@ -563,7 +563,7 @@ func (r *Reconciler) bindMachine(ctx context.Context, entry *HostMapEntry, agent
 		return nil
 	}
 
-	machine := newUnstructured(r.MachineGVK)
+	machine := newUnstructured(machineGVK)
 	if err := r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: machineName}, machine); err != nil {
 		if apierrors.IsNotFound(err) {
 			setEntryReason(entry, ReasonInvalid, fmt.Sprintf("Machine %s/%s not found", namespace, machineName))

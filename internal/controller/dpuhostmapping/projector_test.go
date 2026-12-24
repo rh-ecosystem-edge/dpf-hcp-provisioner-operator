@@ -31,14 +31,6 @@ const (
 	testTenantNamespace = "clusters-tenant"
 )
 
-// The served versions the test reconciler uses, as DiscoverAPIs would select.
-var (
-	testAgentMachineGVK = schema.GroupVersionKind{
-		Group: "capi-provider.agent-install.openshift.io", Version: "v1beta1", Kind: "AgentMachine",
-	}
-	testMachineGVK = schema.GroupVersionKind{Group: "cluster.x-k8s.io", Version: "v1beta2", Kind: "Machine"}
-)
-
 type hostFixture struct {
 	bmhName     string
 	nodeName    string
@@ -332,8 +324,8 @@ func fixtureObjects(f hostFixture) []client.Object {
 			ownerUID = "machine-uid"
 		}
 		objs = append(objs, &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": testAgentMachineGVK.GroupVersion().String(),
-			"kind":       testAgentMachineGVK.Kind,
+			"apiVersion": agentMachineGVK.GroupVersion().String(),
+			"kind":       agentMachineGVK.Kind,
 			"metadata": map[string]any{
 				"name":      f.machineName,
 				"namespace": f.machineNamespace,
@@ -358,8 +350,8 @@ func fixtureObjects(f hostFixture) []client.Object {
 			status["nodeRef"] = map[string]any{"name": f.nodeRef}
 		}
 		objs = append(objs, &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": testMachineGVK.GroupVersion().String(),
-			"kind":       testMachineGVK.Kind,
+			"apiVersion": machineGVK.GroupVersion().String(),
+			"kind":       machineGVK.Kind,
 			"metadata": map[string]any{
 				"name":      f.machineName,
 				"namespace": f.machineNamespace,
@@ -415,7 +407,7 @@ func newReconcilerWithInterceptor(t *testing.T, funcs interceptor.Funcs, objs ..
 			t.Fatal(err)
 		}
 	}
-	for _, gvk := range []schema.GroupVersionKind{agentGVK, testAgentMachineGVK, testMachineGVK} {
+	for _, gvk := range []schema.GroupVersionKind{agentGVK, agentMachineGVK, machineGVK} {
 		scheme.AddKnownTypeWithName(gvk, &unstructured.Unstructured{})
 		scheme.AddKnownTypeWithName(gvk.GroupVersion().WithKind(gvk.Kind+"List"), &unstructured.UnstructuredList{})
 	}
@@ -430,10 +422,8 @@ func newReconcilerWithInterceptor(t *testing.T, funcs interceptor.Funcs, objs ..
 		WithInterceptorFuncs(funcs).
 		Build()
 	return &Reconciler{
-		Client:          c,
-		MachineGVK:      testMachineGVK,
-		AgentMachineGVK: testAgentMachineGVK,
-		FirmwareGVK:     firmwareComponentsGVK,
+		Client:      c,
+		FirmwareGVK: firmwareComponentsGVK,
 	}, c
 }
 
@@ -460,7 +450,7 @@ const (
 	testDPUName       = "dpu-node-worker-1-mt2536600emj"
 	testDPUNodeName   = "dpu-node-worker-1"
 	testFixtureSince  = "2026-12-02T10:00:00Z"
-	testMachineAPIVer = "cluster.x-k8s.io/v1beta2"
+	testMachineAPIVer = "cluster.x-k8s.io/v1beta1"
 )
 
 func findProjection(t *testing.T, c client.Client, name string) *operatorv1alpha1.DPUHostMapping {
@@ -579,7 +569,7 @@ func TestMappedConditionStatusFollowsTheReason(t *testing.T) {
 
 // Only a Synced mapping publishes a drain target, whatever the resolver kept.
 func TestProjectionStatusPublishesNodeOnlyWhenSynced(t *testing.T) {
-	r := &Reconciler{MachineGVK: testMachineGVK, AgentMachineGVK: testAgentMachineGVK}
+	r := &Reconciler{}
 	for _, reason := range []string{ReasonSynced, ReasonInvalid, ReasonAmbiguous, ReasonNodeJoining} {
 		t.Run(reason, func(t *testing.T) {
 			status := r.projectionStatus(&HostMapEntry{Reason: reason, Node: testNodeName}, nil, 1)

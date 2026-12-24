@@ -70,7 +70,7 @@ var (
 	hrAgentMachineGVK = schema.GroupVersionKind{
 		Group: "capi-provider.agent-install.openshift.io", Version: "v1beta1", Kind: "AgentMachine",
 	}
-	hrMachineGVK = schema.GroupVersionKind{Group: "cluster.x-k8s.io", Version: "v1beta2", Kind: "Machine"}
+	hrMachineGVK = schema.GroupVersionKind{Group: "cluster.x-k8s.io", Version: "v1beta1", Kind: "Machine"}
 )
 
 func hrNewUnstructured(gvk schema.GroupVersionKind, ns, name string) *unstructured.Unstructured {

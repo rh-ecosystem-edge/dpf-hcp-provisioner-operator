@@ -222,8 +222,8 @@ func (r *Reconciler) projectionStatus(
 		DPUPhase:         entry.DPUPhase,
 		BareMetalHostRef: mappedRef(bmhGVK, entry.BMH),
 		AgentRef:         mappedRef(agentGVK, entry.Agent),
-		AgentMachineRef:  mappedRef(r.AgentMachineGVK, entry.AgentMachine),
-		MachineRef:       mappedRef(r.MachineGVK, entry.Machine),
+		AgentMachineRef:  mappedRef(agentMachineGVK, entry.AgentMachine),
+		MachineRef:       mappedRef(machineGVK, entry.Machine),
 		HoldRef:          mappedRef(provisioningv1alpha1.DPUNodeMaintenanceGroupVersionKind, entry.HoldRef),
 		Conditions: []metav1.Condition{
 			withTransition(mappedCondition(entry, generation), current, now),
