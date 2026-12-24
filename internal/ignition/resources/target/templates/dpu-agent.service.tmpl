@@ -24,7 +24,8 @@ ExecStart=/usr/local/bin/dpu-agent \
   --skip-start-kubelet \
   --skip-ovs-raw-script \{{if .SkipNodeLabeling }}
   --skip-node-labeling \{{end }}
-  --kubeadm-secret-name=unused{{- if .ZeroTrust }} \
+  --kubeadm-secret-name=unused{{- if .LegacyAgentFlavor }} \
+  --dpuflavor=/etc/dpf/dpuflavor.yaml{{- end }}{{- if .ZeroTrust }} \
   --zero-trust-mode{{- end }}{{- if .BootstrapKubeconfig }} \
   --bootstrap-kubeconfig=/var/lib/dpf/dpuagent/bootstrap-kubeconfig{{- end }}
 Restart=on-failure
