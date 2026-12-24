@@ -14,7 +14,7 @@ permission) shows the page alert.
 Tenant attribution is strict: it comes only from an Agent. DPUs with no Agent
 (or an Agent not bound to a cluster) appear in the **Unattributed** section with
 their BMH when it is known. A hub administrator can set
-`host.dpu.hcp.io/dpu-node: <dpu-node>` on a BMH to associate the server
+`host.dpu.hcp.io/dpu-node: <namespace>/<dpu-node>` on a BMH to associate the server
 explicitly. Without that annotation, the operator matches the card serial
 against Metal3 firmware inventory. A BMH with the annotation is never used as
 a firmware fallback.
@@ -28,8 +28,7 @@ worker. An unknown mapping appears as Joining.
 
 `ProvisioningOnHold`, `ReprovisionPending`, `RebootRequired` and `RebootFailed`
 remain visible independently of mapping status. A malformed hold is an error,
-not a confirmed pause. A temporary mapping preserves a hold or external reboot
-request when no card mapping covers the `DPUNode`.
+not a confirmed pause. A `DPUNode` with no `DPUDevice` has no mapping.
 
 Alerts group cards only when they reference the same BMH namespace and name.
 Without a BMH reference each row counts separately.

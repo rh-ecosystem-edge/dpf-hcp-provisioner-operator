@@ -11,7 +11,7 @@ import {
 import type { DPUHostMapping, HostMapEntry, MappingCondition } from './hostmap';
 
 describe('rowFallbackID', () => {
-  it('prefers the device', () => {
+  it('uses the device as the stable identity', () => {
     expect(
       rowFallbackID({
         dpuDevice: { namespace: 'dpf', name: 'mt1' },
@@ -23,27 +23,7 @@ describe('rowFallbackID', () => {
     ).toBe('dpuDevice:dpf/mt1');
   });
 
-  it('falls back to the DPU installation', () => {
-    expect(
-      rowFallbackID({
-        dpu: { namespace: 'dpf', name: 'dpu-1' },
-        cluster: '',
-        bucket: 'Mapped',
-      }),
-    ).toBe('dpu:dpf/dpu-1');
-  });
-
-  it('falls back to the DPUNode', () => {
-    expect(
-      rowFallbackID({
-        dpuNode: { namespace: 'dpf', name: 'node-1' },
-        cluster: '',
-        bucket: 'Unresolved',
-      }),
-    ).toBe('dpuNode:dpf/node-1');
-  });
-
-  it('returns empty when the row has no identity', () => {
+  it('returns empty when the row has no device', () => {
     expect(rowFallbackID({ cluster: '', bucket: 'Mapped' })).toBe('');
   });
 });
@@ -169,12 +149,10 @@ describe('rowFromMapping', () => {
     expect(row?.bucket).toBe('Joining');
   });
 
-  it('builds a DPUNode-only fallback row', () => {
-    // A live DPUNode with no device mapping keeps its hold or reboot request
-    // visible through a temporary node-<dpunode> row.
+  it('drops a mapping without a DPUDevice', () => {
     const row = rowFromMapping({
       metadata: { namespace: 'dpf-operator-system', name: 'node-dpu-node-worker-1' },
-      spec: { dpuNodeName: 'dpu-node-worker-1' },
+      spec: {},
       status: {
         dpuNodeName: 'dpu-node-worker-1',
         conditions: [
@@ -183,20 +161,7 @@ describe('rowFromMapping', () => {
         ],
       },
     });
-    expect(row?.dpuDevice).toBeUndefined();
-    expect(row?.dpu).toBeUndefined();
-    expect(row?.dpuNode?.name).toBe('dpu-node-worker-1');
-    expect(row?.rebootRequired).toBe(true);
-    expect(row?.bucket).toBe('Unresolved');
-  });
-
-  it.each(['a', 'b'])('identifies temporary row %s before status is written', (name) => {
-    const row = rowFromMapping({
-      metadata: { namespace: 'dpf', name: `node-${name}` },
-      spec: { dpuNodeName: name },
-    });
-    expect(row && rowFallbackID(row)).toBe(`dpuNode:dpf/${name}`);
-    expect(row?.bucket).toBe('Joining');
+    expect(row).toBeNull();
   });
 
   it.each<MappingCondition | undefined>([
@@ -423,11 +388,6 @@ describe('hostGroups', () => {
     const labels = hostGroups(rows).map((group) => group.label);
     expect(labels).toContain('server-1');
     expect(labels).toContain('device mt1');
-  });
-
-  it('labels a DPUNode-only row by its DPUNode, not as a known host', () => {
-    const [group] = hostGroups([entry({ dpuNode: device('dpu-node-a') })]);
-    expect(group.label).toBe('DPUNode dpu-node-a');
   });
 
   it('labels a known group without a host name by its BMH and takes the first tenant', () => {

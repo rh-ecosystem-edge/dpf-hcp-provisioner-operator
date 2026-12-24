@@ -17,8 +17,8 @@ export const BUCKET = {
   unresolved: 'Unresolved',
 } as const;
 
-// HostMapEntry is the page's row model: one row per card (or per live DPUNode
-// with no card yet), built from a DPUHostMapping by rowFromMapping.
+// HostMapEntry is the page's row model: one row per card, built from a
+// DPUHostMapping by rowFromMapping.
 export type HostMapEntry = {
   // The DPUDevice: the card the row is about, and its stable identity.
   dpuDevice?: SourceRef;
@@ -60,19 +60,10 @@ export type HostMapEntry = {
 };
 
 // Stable identity for a live row when there is no BMH or worker Node: the
-// card when present, otherwise the DPU installation, otherwise the DPUNode.
-// Kind-prefixed so same-named objects cannot collide.
+// card. Kind-prefixed so same-named objects cannot collide.
 export function rowFallbackID(entry: HostMapEntry): string {
-  if (entry.dpuDevice) {
-    return `dpuDevice:${entry.dpuDevice.namespace}/${entry.dpuDevice.name}`;
-  }
-  if (entry.dpu) {
-    return `dpu:${entry.dpu.namespace}/${entry.dpu.name}`;
-  }
-  if (entry.dpuNode) {
-    return `dpuNode:${entry.dpuNode.namespace}/${entry.dpuNode.name}`;
-  }
-  return '';
+  const device = entry.dpuDevice;
+  return device ? `dpuDevice:${device.namespace}/${device.name}` : '';
 }
 
 // MappedObjectReference is a typed reference in DPUHostMapping.status.
@@ -91,12 +82,11 @@ export type MappingCondition = {
 
 // DPUHostMapping is the operator's object (provisioning.dpu.hcp.io/v1alpha1).
 // One per card: its DPUDevice owns it and gives it name and namespace, so the
-// card stays visible across reinstalls. spec names the card (or, as a
-// fallback for a live DPUNode with no card, the DPUNode); status carries the
-// resolution and the optional DPU installation.
+// card stays visible across reinstalls. spec names the card; status carries
+// the resolution and the optional DPU installation.
 export type DPUHostMapping = {
   metadata?: { name?: string; namespace?: string };
-  spec?: { dpuDeviceName?: string; dpuNodeName?: string };
+  spec?: { dpuDeviceName?: string };
   status?: {
     cluster?: string;
     serial?: string;
@@ -244,19 +234,15 @@ export function mappingProblem(row: HostMapEntry): string {
   return row.reason ? `${row.bucket}: ${row.reason}` : row.bucket;
 }
 
-// rowFromMapping turns a DPUHostMapping into a page row. An object that names
-// neither a card (spec.dpuDeviceName) nor a DPUNode (spec.dpuNodeName, the
-// temporary fallback for a live DPUNode with no card) has no identity and is
-// dropped.
+// rowFromMapping turns a DPUHostMapping into a page row. An object that does
+// not name its card or namespace has no identity and is dropped.
 export function rowFromMapping(mapping: DPUHostMapping): HostMapEntry | null {
   const namespace = mapping.metadata?.namespace;
-  const { dpuDeviceName, dpuNodeName } = mapping.spec ?? {};
-  if (!namespace || (!dpuDeviceName && !dpuNodeName)) {
+  const dpuDeviceName = mapping.spec?.dpuDeviceName;
+  if (!namespace || !dpuDeviceName) {
     return null;
   }
   const status = mapping.status ?? {};
-  // Temporary mappings have an identity before the first status update.
-  const nodeName = dpuNodeName ?? status.dpuNodeName;
   const mapped = findCondition(mapping, CONDITION_MAPPED);
   const reboot = findCondition(mapping, CONDITION_REBOOT_REQUIRED);
   const rebootRequired = reboot?.status === 'True';
@@ -265,9 +251,9 @@ export function rowFromMapping(mapping: DPUHostMapping): HostMapEntry | null {
   const reprovision = findCondition(mapping, CONDITION_REPROVISION_PENDING);
   const reprovisionPending = reprovision?.status === 'True';
   const row: HostMapEntry = {
-    dpuDevice: dpuDeviceName ? { namespace, name: dpuDeviceName } : undefined,
+    dpuDevice: { namespace, name: dpuDeviceName },
     dpu: status.dpuName ? { namespace, name: status.dpuName } : undefined,
-    dpuNode: nodeName ? { namespace, name: nodeName } : undefined,
+    dpuNode: status.dpuNodeName ? { namespace, name: status.dpuNodeName } : undefined,
     dpuMode: status.dpuMode,
     serial: status.serial,
     bmh: status.bareMetalHostRef,
@@ -304,8 +290,7 @@ export type HostGroup = {
   key: string;
   rows: HostMapEntry[];
   // The server's display name when the group resolved a BareMetalHost;
-  // otherwise the card or DPUNode the group is about, never a host it did
-  // not resolve.
+  // otherwise the card the group is about, never a host it did not resolve.
   label: string;
   // The first non-empty tenant among the rows: one card can resolve the
   // Agent while a sibling does not.
@@ -316,9 +301,8 @@ export type HostGroup = {
 // BareMetalHost proves a shared server: cards that resolve the same BMH —
 // namespaced, since two clusters can reuse a host name — are one server,
 // whatever DPUNodes they sit on. Sharing a DPUNode alone never merges rows,
-// and a row that resolves no BMH stands alone under its own device (or
-// fallback) identity, labeled by that card or DPUNode rather than as a
-// known host.
+// and a row that resolves no BMH stands alone under its own device identity,
+// labeled by that card rather than as a known host.
 export function hostGroups(rows: HostMapEntry[]): HostGroup[] {
   const grouped = new Map<string, HostMapEntry[]>();
   rows.forEach((row, index) => {
@@ -335,7 +319,6 @@ export function hostGroups(rows: HostMapEntry[]): HostGroup[] {
     const label = groupRows[0].bmh
       ? pick((row) => row.host) || pick((row) => row.bmh?.name)
       : pick((row) => (row.dpuDevice ? `device ${row.dpuDevice.name}` : undefined)) ||
-        pick((row) => (row.dpuNode ? `DPUNode ${row.dpuNode.name}` : undefined)) ||
         'unknown card';
     return {
       key,

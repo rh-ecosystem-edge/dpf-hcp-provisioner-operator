@@ -134,16 +134,6 @@ const withoutAgent = (row: HostMapEntry): HostMapEntry => ({
   reason: 'Unmapped',
 });
 
-// A live DPUNode with no card.
-const nodeOnly = (name: string): HostMapEntry => ({
-  ...withoutAgent(mapReboot),
-  dpuDevice: undefined,
-  dpu: undefined,
-  dpuNode: { namespace: NS, name },
-  serial: undefined,
-  dpuMode: undefined,
-});
-
 // The first (attributed) table. Filter options repeat the State texts, so
 // label assertions are scoped to the table.
 const mapTable = () => within(screen.getAllByLabelText('DPU host mapping')[0]);
@@ -402,11 +392,6 @@ describe('HostRebootsPage', () => {
         withoutAgent(mapReboot),
         withoutAgent(mapRebootSibling),
       ],
-      banner: '2 hosts require a reboot (2 not attributed)',
-    },
-    {
-      name: 'two DPUNodes without a card as two hosts',
-      unattributedRows: [nodeOnly('dpu-node-a'), nodeOnly('dpu-node-b')],
       banner: '2 hosts require a reboot (2 not attributed)',
     },
     {
