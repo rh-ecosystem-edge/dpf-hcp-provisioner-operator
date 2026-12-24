@@ -1,0 +1,24 @@
+[Unit]
+Description=Verify and repair the container image store after an unclean shutdown
+Documentation=https://github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator
+RequiresMountsFor=/var/lib/containers /var/lib/crio
+After=local-fs.target crio-wipe.service
+# Node IP configuration and the first-boot MCD pull also use Podman storage.
+Before=nodeip-configuration.service machine-config-daemon-pull.service
+Before=crio.service kubelet-dependencies.target kubelet.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Record the attempt before running it. A failed or interrupted check must
+# not be retried after crio or its early consumers have started, since a
+# standalone check can unmount layers on exit. /run is tmpfs, so the
+# marker only blocks retries in this boot. Remove it to force a retry.
+ExecStartPre=/bin/sh -c 'test ! -e /run/dpu-image-store-check.done || { echo "Image store check already ran this boot" >&2; exit 1; }'
+ExecStartPre=/usr/bin/touch /run/dpu-image-store-check.done
+ExecStart=/usr/local/bin/dpu-image-store-check.sh
+TimeoutStartSec=900
+
+[Install]
+# WantedBy, not RequiredBy: a failed check must never keep the runtime down.
+WantedBy=kubelet-dependencies.target crio.service nodeip-configuration.service machine-config-daemon-pull.service
