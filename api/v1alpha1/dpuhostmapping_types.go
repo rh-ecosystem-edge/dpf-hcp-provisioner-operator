@@ -107,22 +107,14 @@ type MappedObjectReference struct {
 	Name string `json:"name"`
 }
 
-// DPUHostMappingSpec names the one DPF object this mapping describes, in the
+// DPUHostMappingSpec names the DPUDevice this mapping describes, in the
 // mapping's namespace. The operator sets the spec when it creates the object;
 // it never changes.
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec is immutable"
-// +kubebuilder:validation:XValidation:rule="has(self.dpuDeviceName) != has(self.dpuNodeName)",message="exactly one of dpuDeviceName or dpuNodeName is required"
 type DPUHostMappingSpec struct {
 	// DPUDeviceName is the physical card this mapping describes.
 	// +kubebuilder:validation:MinLength=1
-	// +optional
-	DPUDeviceName string `json:"dpuDeviceName,omitempty"`
-	// DPUNodeName is set instead of DPUDeviceName on a temporary mapping that
-	// keeps a DPUNode's hold or reboot request visible while no card mapping
-	// exists for that DPUNode.
-	// +kubebuilder:validation:MinLength=1
-	// +optional
-	DPUNodeName string `json:"dpuNodeName,omitempty"`
+	DPUDeviceName string `json:"dpuDeviceName"`
 }
 
 // DPUHostMappingStatus is the host, tenant and node the card resolves to.
@@ -211,11 +203,7 @@ type DPUHostMappingStatus struct {
 // serves. It is informational: it never authorizes a drain, a hold release or
 // a reboot. The operator owns it: it lives next to its DPUDevice, has the
 // device's name, and is owned by the device, so it survives replacement of
-// the DPU and goes away with the device. A DPUNode with a hold or reboot
-// request but no card mapping gets a temporary node-<dpunode> mapping, owned
-// by the DPUNode. If a DPUDevice already has that name, the temporary mapping
-// is named node-<hash of the DPUNode name> instead; spec.dpuNodeName always
-// names its DPUNode.
+// the DPU and goes away with the device.
 type DPUHostMapping struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

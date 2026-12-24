@@ -93,9 +93,9 @@ func (c *resolveCache) firmwareForSerial(ctx context.Context, r *Reconciler, ser
 	return hfcs.Items, nil
 }
 
-// resolveEntries resolves every card (DPUDevice) once, then adds a temporary
-// row for each DPUNode whose hold or reboot request no card row shows. Entries
-// with an empty Cluster have no tenant and are projected as unattributed rows.
+// resolveEntries resolves every card (DPUDevice) once. A DPUNode without a
+// DPUDevice has no row. Entries with an empty Cluster have no tenant and are
+// projected as unattributed rows.
 func (r *Reconciler) resolveEntries(ctx context.Context) ([]HostMapEntry, error) {
 	cache := &resolveCache{}
 	var devices provisioningv1alpha1.DPUDeviceList
@@ -128,7 +128,6 @@ func (r *Reconciler) resolveEntries(ctx context.Context) ([]HostMapEntry, error)
 	holds := holdIndex(maintenances.Items)
 	members := membershipIndex(nodes.Items)
 	installations := installationIndex(dpus.Items)
-	dpusByNode := dpusByNodeIndex(dpus.Items)
 
 	entries := make([]HostMapEntry, 0, len(devices.Items))
 	for i := range devices.Items {
@@ -140,56 +139,9 @@ func (r *Reconciler) resolveEntries(ctx context.Context) ([]HostMapEntry, error)
 		}
 		entries = append(entries, entry)
 	}
-	// A card row represents its DPUNode and the DPU selected for that card.
-	// Temporary rows cover the DPUNodes and DPUs no card row shows.
-	coveredNodes := make(map[string]struct{}, len(nodes.Items))
-	representedDPUs := make(map[string]struct{}, len(entries))
-	for i := range entries {
-		if entries[i].DPUNode == nil {
-			continue
-		}
-		coveredNodes[refKey(*entries[i].DPUNode)] = struct{}{}
-		if entries[i].DPU != nil {
-			representedDPUs[refKey(*entries[i].DPU)] = struct{}{}
-		}
-	}
 	// HFC is per-card evidence. If cards that share a DPUNode resolve to
 	// different servers, none of those matches is trustworthy.
 	rejectInconsistentHosts(entries)
-	// A request or a hold that needs a person must stay visible even when no
-	// card row carries it: the DPUNode lists no existing device, or its device
-	// is listed by another DPUNode too. Without a card serial it can only be
-	// attributed through the explicit BMH association.
-	for i := range nodes.Items {
-		node := &nodes.Items[i]
-		key := refKey(objectRef(node))
-		nodeDPUList := dpusByNode[key]
-		unrepresented := make([]*provisioningv1alpha1.DPU, 0, len(nodeDPUList))
-		for _, dpu := range nodeDPUList {
-			if _, ok := representedDPUs[refKey(objectRef(dpu))]; !ok {
-				unrepresented = append(unrepresented, dpu)
-			}
-		}
-		if len(nodeDPUList) > 0 && len(unrepresented) == 0 {
-			// Every DPU's state is on a card row, and that row also carries
-			// the node's hold and reboot signals.
-			continue
-		}
-		if len(nodeDPUList) == 0 {
-			if _, ok := coveredNodes[key]; ok {
-				continue
-			}
-		}
-		dpu := mostSevereDPU(unrepresented, holds[key])
-		if len(unrepresented) == 0 && !IsLiveRequest(node) && !holdNeedsRow(HoldOf(holds[key], dpuCreationTime(dpu))) {
-			continue
-		}
-		entry, err := r.mapNode(ctx, node, dpu, cache)
-		if err != nil {
-			return nil, err
-		}
-		entries = append(entries, entry)
-	}
 	for i := range entries {
 		applyHold(&entries[i], holds)
 	}
@@ -279,52 +231,6 @@ func installationIndex(dpus []provisioningv1alpha1.DPU) map[string]*provisioning
 	return installations
 }
 
-// dpusByNodeIndex groups DPUs by namespace and spec.dpuNodeName.
-func dpusByNodeIndex(dpus []provisioningv1alpha1.DPU) map[string][]*provisioningv1alpha1.DPU {
-	byNode := make(map[string][]*provisioningv1alpha1.DPU, len(dpus))
-	for i := range dpus {
-		dpu := &dpus[i]
-		if dpu.Spec.DPUNodeName == "" {
-			continue
-		}
-		key := refKey(SourceRef{Namespace: dpu.Namespace, Name: dpu.Spec.DPUNodeName})
-		byNode[key] = append(byNode[key], dpu)
-	}
-	return byNode
-}
-
-// dpuSeverity ranks the states a temporary row must not hide. A skipped hold
-// means the host may not have been drained; a failed reboot and an outdated
-// DPU follow. Ties use preferInstallation's order.
-func dpuSeverity(dpu *provisioningv1alpha1.DPU, maintenance *provisioningv1alpha1.DPUNodeMaintenance) int {
-	score := 0
-	if HoldOf(maintenance, dpuCreationTime(dpu)) == HoldSkipped {
-		score += 8
-	}
-	if dpu.Status.RebootStatus != nil && dpu.Status.RebootStatus.Phase == provisioningv1alpha1.RebootStatusFailed {
-		score += 4
-	}
-	if dpu.Status.Outdated != nil {
-		score += 2
-	}
-	if dpu.Status.Phase == provisioningv1alpha1.DPUError {
-		score++
-	}
-	return score
-}
-
-func mostSevereDPU(dpus []*provisioningv1alpha1.DPU, maintenance *provisioningv1alpha1.DPUNodeMaintenance) *provisioningv1alpha1.DPU {
-	var picked *provisioningv1alpha1.DPU
-	best := -1
-	for _, dpu := range dpus {
-		score := dpuSeverity(dpu, maintenance)
-		if picked == nil || score > best || (score == best && preferInstallation(dpu, picked)) {
-			picked, best = dpu, score
-		}
-	}
-	return picked
-}
-
 // preferInstallation reports whether candidate should replace current: a DPU
 // not being deleted wins, then the newer creation time, then the smaller name.
 func preferInstallation(candidate, current *provisioningv1alpha1.DPU) bool {
@@ -335,12 +241,6 @@ func preferInstallation(candidate, current *provisioningv1alpha1.DPU) bool {
 		return current.CreationTimestamp.Before(&candidate.CreationTimestamp)
 	}
 	return candidate.Name < current.Name
-}
-
-// holdNeedsRow reports a hold state that needs a person even when the DPUNode
-// has no DPU object, so the node-<dpunode> row must exist to show it.
-func holdNeedsRow(state HoldState) bool {
-	return state == HoldArmed || state == HoldDeleting || state == HoldError || state == HoldSkipped
 }
 
 // holdIndex maps a DPUNode to the DPUNodeMaintenance DPF uses for its hold.
@@ -420,33 +320,6 @@ func (r *Reconciler) mapDevice(
 	return entry, nil
 }
 
-// mapNode builds the temporary row of a DPUNode no card row covers. Only a
-// unique explicit BMH association can attribute it; firmware inventory is
-// never used for a row without a card.
-func (r *Reconciler) mapNode(ctx context.Context, node *provisioningv1alpha1.DPUNode, dpu *provisioningv1alpha1.DPU, cache *resolveCache) (HostMapEntry, error) {
-	entry := HostMapEntry{}
-	applyNode(&entry, node)
-	if dpu != nil {
-		applyInstallation(&entry, dpu)
-	}
-	claim, err := r.claimForNode(ctx, node, cache)
-	if err != nil {
-		return HostMapEntry{}, err
-	}
-	switch claim.state {
-	case claimNone:
-		setEntryReason(&entry, ReasonUnmapped, "no BareMetalHost explicitly names this DPUNode")
-	case claimUnique:
-		if err := r.linkForBMH(ctx, &entry, claim.bmh, cache); err != nil {
-			return HostMapEntry{}, err
-		}
-	case claimAmbiguous:
-		setEntryReason(&entry, ReasonAmbiguous, claim.detail)
-	}
-	finishEntry(&entry, node)
-	return entry, nil
-}
-
 func applyInstallation(entry *HostMapEntry, dpu *provisioningv1alpha1.DPU) {
 	ref := objectRef(dpu)
 	entry.DPU = &ref
@@ -470,7 +343,7 @@ func dpuCreationTime(dpu *provisioningv1alpha1.DPU) *metav1.Time {
 
 func applyNode(entry *HostMapEntry, node *provisioningv1alpha1.DPUNode) {
 	ref := objectRef(node)
-	entry.DPUNode, entry.DPUNodeUID = &ref, node.UID
+	entry.DPUNode = &ref
 }
 
 // observedSerial is the serial DPF read from the card, normalized. The spec
@@ -811,7 +684,7 @@ type SourceRef = types.NamespacedName
 // DPUHostMapping: Reason becomes the Mapped condition reason (and decides its
 // status), and RebootRequired/Since the RebootRequired condition.
 type HostMapEntry struct {
-	// Device is the card. It is nil only on a temporary DPUNode row.
+	// Device is the card this row represents.
 	Device    *SourceRef
 	DeviceUID types.UID
 	// DPUMode is the card mode DPF reports.
@@ -821,11 +694,10 @@ type HostMapEntry struct {
 	DPU *SourceRef
 	// DPUNode is the one DPUNode whose holds and requests apply to the row;
 	// nil when no DPUNode, or more than one, lists the card.
-	DPUNode    *SourceRef
-	DPUNodeUID types.UID
-	Serial     string
-	BMH        *SourceRef
-	Agent      *SourceRef
+	DPUNode *SourceRef
+	Serial  string
+	BMH     *SourceRef
+	Agent   *SourceRef
 	// AgentMachine and Machine are the tenant-side provisioning objects.
 	AgentMachine *SourceRef
 	Machine      *SourceRef

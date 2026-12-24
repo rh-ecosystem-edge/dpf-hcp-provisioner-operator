@@ -18,20 +18,18 @@ package controller
 
 import (
 	"context"
-	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	provisioningv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
 )
 
 // The DPUHostMapping projector relies on these API server guarantees: the
-// spec is immutable, a row names exactly one source, and status is written only
+// spec is immutable, a row names its DPUDevice, and status is written only
 // through the status subresource.
 var _ = Describe("DPUHostMapping CRD Schema Validation", func() {
 	ctx := context.Background()
@@ -47,40 +45,10 @@ var _ = Describe("DPUHostMapping CRD Schema Validation", func() {
 		Expect(k8sClient.DeleteAllOf(ctx, &provisioningv1alpha1.DPUHostMapping{}, client.InNamespace("default"))).To(Succeed())
 	})
 
-	It("rejects a mapping that names neither a DPUDevice nor a DPUNode", func() {
-		err := k8sClient.Create(ctx, newMapping("no-source", provisioningv1alpha1.DPUHostMappingSpec{}))
+	It("rejects an empty DPUDevice name", func() {
+		err := k8sClient.Create(ctx, newMapping("empty-device", provisioningv1alpha1.DPUHostMappingSpec{}))
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "got %v", err)
-		Expect(err.Error()).To(ContainSubstring("exactly one of dpuDeviceName or dpuNodeName is required"))
-	})
-
-	It("rejects a mapping that names both a DPUDevice and a DPUNode", func() {
-		err := k8sClient.Create(ctx, newMapping("both", provisioningv1alpha1.DPUHostMappingSpec{
-			DPUDeviceName: "mt25066004c7", DPUNodeName: "dpu-node-1",
-		}))
-		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "got %v", err)
-		Expect(err.Error()).To(ContainSubstring("exactly one of dpuDeviceName or dpuNodeName is required"))
-	})
-
-	// The typed client drops an empty string through omitempty, so the request
-	// is sent unstructured to carry the explicit "" to the API server.
-	for _, field := range []string{"dpuDeviceName", "dpuNodeName"} {
-		It("rejects an explicitly empty "+field, func() {
-			obj := &unstructured.Unstructured{Object: map[string]any{
-				"apiVersion": provisioningv1alpha1.GroupVersion.String(),
-				"kind":       "DPUHostMapping",
-				"metadata":   map[string]any{"name": "empty-" + strings.ToLower(field), "namespace": "default"},
-				"spec":       map[string]any{field: ""},
-			}}
-			err := k8sClient.Create(ctx, obj)
-			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "got %v", err)
-			Expect(err.Error()).To(ContainSubstring("spec." + field))
-		})
-	}
-
-	It("accepts a DPUNode-only mapping", func() {
-		Expect(k8sClient.Create(ctx, newMapping("node-dpu-node-1", provisioningv1alpha1.DPUHostMappingSpec{
-			DPUNodeName: "dpu-node-1",
-		}))).To(Succeed())
+		Expect(err.Error()).To(ContainSubstring("spec.dpuDeviceName"))
 	})
 
 	It("rejects a spec change", func() {

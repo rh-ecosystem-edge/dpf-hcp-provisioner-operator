@@ -18,7 +18,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -460,7 +459,6 @@ const (
 	testDeviceUID     = types.UID("device-uid-" + testDeviceName)
 	testDPUName       = "dpu-node-worker-1-mt2536600emj"
 	testDPUNodeName   = "dpu-node-worker-1"
-	testNodeRowName   = "node-dpu-node-worker-1"
 	testFixtureSince  = "2026-12-02T10:00:00Z"
 	testMachineAPIVer = "cluster.x-k8s.io/v1beta2"
 )
@@ -866,31 +864,9 @@ func TestProjectUnattributedRow(t *testing.T) {
 	}
 }
 
-func TestProjectNodeOnlyRow(t *testing.T) {
-	fixture := defaultFixture()
-	fixture.omitDevice = true
-	r, c := newReconciler(t, fixtureObjects(fixture)...)
-	reconcileProjection(t, r)
-
-	obj := findProjection(t, c, testNodeRowName)
-	if obj == nil {
-		t.Fatalf("projections = %#v, want the node-only row", managedProjections(t, c))
-	}
-	if obj.Spec != (operatorv1alpha1.DPUHostMappingSpec{DPUNodeName: testDPUNodeName}) {
-		t.Fatalf("spec = %#v, want a DPUNode-only row", obj.Spec)
-	}
-	if obj.Status.DPUNodeName != testDPUNodeName || obj.Status.TenantNodeName != "" {
-		t.Fatalf("status = %#v, want the DPUNode and no drain target", obj.Status)
-	}
-	if len(obj.OwnerReferences) != 1 || obj.OwnerReferences[0].Kind != provisioningv1alpha1.DPUNodeKind ||
-		obj.OwnerReferences[0].UID != types.UID("dpunode-uid") {
-		t.Fatalf("ownerReferences = %#v, want the DPUNode", obj.OwnerReferences)
-	}
-}
-
 // Automatic matching needs only the device's observed serial. A device no
 // DPUNode lists still names its server and worker; it just carries no DPUNode
-// signals, and the DPUNode's own request stays visible on a temporary row.
+// signals.
 func TestProjectDeviceWithoutADPUNode(t *testing.T) {
 	fixture := defaultFixture()
 	fixture.unlisted = true
@@ -913,9 +889,16 @@ func TestProjectDeviceWithoutADPUNode(t *testing.T) {
 	if reboot := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionRebootRequired); reboot.Status != metav1.ConditionFalse {
 		t.Fatalf("RebootRequired = %s, want False: no DPUNode lists this device", reboot.Status)
 	}
-	row := findProjection(t, c, testNodeRowName)
-	if row == nil || condition(t, row, operatorv1alpha1.DPUHostMappingConditionRebootRequired).Status != metav1.ConditionTrue {
-		t.Fatalf("node row = %#v, want the DPUNode request kept visible", row)
+}
+
+func TestProjectNoRowWithoutADevice(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.omitDevice = true
+	r, c := newReconciler(t, fixtureObjects(fixture)...)
+	reconcileProjection(t, r)
+
+	if rows := managedProjections(t, c); len(rows) != 0 {
+		t.Fatalf("projections = %#v, want none without a DPUDevice", rows)
 	}
 }
 
@@ -999,7 +982,7 @@ func TestProjectRecreatesARowWhoseSpecChanged(t *testing.T) {
 	// The spec is immutable on the cluster; a changed identity is a delete and
 	// a create, not an update.
 	wrong := staleMapping(testDPFNamespace, testDeviceName)
-	wrong.Spec = operatorv1alpha1.DPUHostMappingSpec{DPUNodeName: "dpu-node-worker-9"}
+	wrong.Spec = operatorv1alpha1.DPUHostMappingSpec{DPUDeviceName: "another-device"}
 	objs := append(fixtureObjects(defaultFixture()), wrong)
 	r, c := newReconciler(t, objs...)
 
@@ -1009,7 +992,7 @@ func TestProjectRecreatesARowWhoseSpecChanged(t *testing.T) {
 	}
 	reconcileProjection(t, r)
 	obj := findProjection(t, c, testDeviceName)
-	if obj == nil || obj.Spec.DPUDeviceName != testDeviceName || obj.Spec.DPUNodeName != "" {
+	if obj == nil || obj.Spec.DPUDeviceName != testDeviceName {
 		t.Fatalf("row = %#v, want it recreated with the current spec", obj)
 	}
 }
@@ -1070,16 +1053,6 @@ func TestProjectKeepsGoingPastAFailedRow(t *testing.T) {
 	}
 	if findProjection(t, c, "dpu-node-worker-9-old") != nil {
 		t.Fatal("a failed create stopped the stale row from being deleted")
-	}
-}
-
-func TestNodeRowNameIsAValidName(t *testing.T) {
-	if got := nodeRowName("dpu-node-worker-1"); got != testNodeRowName {
-		t.Fatalf("nodeRowName = %q, want %q", got, testNodeRowName)
-	}
-	long := nodeRowName(strings.Repeat("a", 300))
-	if errs := validation.IsDNS1123Subdomain(long); len(errs) != 0 {
-		t.Fatalf("nodeRowName(long) = %q: %v", long, errs)
 	}
 }
 

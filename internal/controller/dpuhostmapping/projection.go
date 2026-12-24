@@ -29,12 +29,6 @@ const (
 
 	unattributedLabel = "unattributed"
 
-	// nodeRowPrefix names the temporary row of a DPUNode that no card row
-	// covers. Card rows take the DPUDevice name, which DPF derives from the
-	// serial, so the prefix normally keeps the two apart; project handles a
-	// device that has the name anyway.
-	nodeRowPrefix = "node-"
-
 	rebootRequestedMessage = "DPF is waiting for an external reboot of this host: power-cycle it, " +
 		"then remove the " + provisioningv1alpha1.DPUNodeExternalRebootRequiredAnnotation +
 		" annotation from the DPUNode"
@@ -54,33 +48,11 @@ type desiredMapping struct {
 // failure on one row does not stop the others; the errors are returned
 // together and the run is retried.
 func (r *Reconciler) project(ctx context.Context, entries []HostMapEntry) error {
-	// Card rows are placed first: they own their DPUDevice's name. A temporary
-	// DPUNode row whose node-<dpunode> name a device already has takes a stable
-	// alternate name, so its hold or reboot request is not dropped.
 	desired := make(map[types.NamespacedName]desiredMapping, len(entries))
-	for _, cards := range []bool{true, false} {
-		for i := range entries {
-			entry := &entries[i]
-			if (entry.Device != nil) != cards {
-				continue
-			}
-			obj := projectionObject(entry)
-			key := client.ObjectKeyFromObject(&obj)
-			if !cards {
-				// A DPUDevice can occupy the plain name and any number of
-				// alternates. Keep deriving until the row has a free name.
-				for attempt := 0; ; attempt++ {
-					if attempt > 0 {
-						obj.Name = nodeRowAlternateNameForAttempt(entry.DPUNode.Name, attempt)
-						key = client.ObjectKeyFromObject(&obj)
-					}
-					if _, taken := desired[key]; !taken {
-						break
-					}
-				}
-			}
-			desired[key] = desiredMapping{obj: obj, entry: entry}
-		}
+	for i := range entries {
+		entry := &entries[i]
+		obj := projectionObject(entry)
+		desired[client.ObjectKeyFromObject(&obj)] = desiredMapping{obj: obj, entry: entry}
 	}
 
 	var list operatorv1alpha1.DPUHostMappingList
@@ -172,43 +144,14 @@ func mergeLabels(current, want map[string]string) map[string]string {
 
 // projectionObject places a card row next to its DPUDevice, under the
 // device's name and owned by it: deleting the DPU keeps the row, deleting the
-// device garbage-collects it. A temporary DPUNode row gets node-<dpunode>,
-// owned by the DPUNode; project renames it when a device has that name. Every
-// row has a device or a DPUNode.
+// device garbage-collects it.
 func projectionObject(entry *HostMapEntry) operatorv1alpha1.DPUHostMapping {
 	var obj operatorv1alpha1.DPUHostMapping
-	if entry.Device != nil {
-		obj.Namespace, obj.Name = entry.Device.Namespace, entry.Device.Name
-		obj.Spec.DPUDeviceName = entry.Device.Name
-		obj.OwnerReferences = ownerReferences(provisioningv1alpha1.DPUDeviceGroupVersionKind, entry.Device.Name, entry.DeviceUID)
-	} else {
-		obj.Namespace, obj.Name = entry.DPUNode.Namespace, nodeRowName(entry.DPUNode.Name)
-		obj.Spec.DPUNodeName = entry.DPUNode.Name
-		obj.OwnerReferences = ownerReferences(provisioningv1alpha1.DPUNodeGroupVersionKind, entry.DPUNode.Name, entry.DPUNodeUID)
-	}
+	obj.Namespace, obj.Name = entry.Device.Namespace, entry.Device.Name
+	obj.Spec.DPUDeviceName = entry.Device.Name
+	obj.OwnerReferences = ownerReferences(provisioningv1alpha1.DPUDeviceGroupVersionKind, entry.Device.Name, entry.DeviceUID)
 	obj.Labels = projectionLabels(entry)
 	return obj
-}
-
-func nodeRowName(dpuNode string) string {
-	name := nodeRowPrefix + dpuNode
-	if len(name) <= validation.DNS1123SubdomainMaxLength {
-		return name
-	}
-	sum := sha256.Sum256([]byte(name))
-	return strings.TrimRight(name[:200], ".-") + "-" + hex.EncodeToString(sum[:8])
-}
-
-// nodeRowAlternateNameForAttempt derives a stable alternate name. Attempt 1
-// is the plain hash; later attempts append -N, so DPUDevices can occupy any
-// number of candidate names without hiding the temporary row.
-func nodeRowAlternateNameForAttempt(dpuNode string, attempt int) string {
-	sum := sha256.Sum256([]byte(dpuNode))
-	suffix := hex.EncodeToString(sum[:8])
-	if attempt > 1 {
-		suffix = fmt.Sprintf("%s-%d", suffix, attempt)
-	}
-	return nodeRowPrefix + suffix
 }
 
 // ownerReferences links the row to its source without blockOwnerDeletion,

@@ -324,8 +324,9 @@ func TestHFCNICSerialIndex(t *testing.T) {
 }
 
 // A BMH annotation names only a DPUNode, not a namespace. A same-named
-// DPUNode in another namespace makes the claim ambiguous for both the card
-// and the temporary maintenance row instead of mapping both to one worker.
+// DPUNode in another namespace makes the claim ambiguous instead of mapping
+// the card to one worker. The shadow DPUNode has no DPUDevice, so it gets no
+// row of its own.
 func TestResolveEntriesShadowDPUNodeMakesExplicitClaimAmbiguous(t *testing.T) {
 	fixture := defaultFixture()
 	fixture.bmhDPUNode = testDPUNodeName
@@ -335,20 +336,11 @@ func TestResolveEntriesShadowDPUNodeMakesExplicitClaimAmbiguous(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var card, shadow *HostMapEntry
-	for i := range entries {
-		entry := &entries[i]
-		switch {
-		case entry.Device != nil:
-			card = entry
-		case entry.DPUNode != nil && entry.DPUNode.Namespace == "other":
-			shadow = entry
-		}
+	if len(entries) != 1 {
+		t.Fatalf("entries = %#v, want only the card row", entries)
 	}
-	if card == nil || card.Reason != ReasonAmbiguous || card.BMH != nil || card.Node != "" {
+	card := entries[0]
+	if card.Device == nil || card.Reason != ReasonAmbiguous || card.BMH != nil || card.Node != "" {
 		t.Fatalf("card = %#v, want Ambiguous with no host or worker", card)
-	}
-	if shadow == nil || shadow.Reason != ReasonAmbiguous || shadow.BMH != nil || shadow.Node != "" {
-		t.Fatalf("shadow row = %#v, want Ambiguous with no host or worker", shadow)
 	}
 }

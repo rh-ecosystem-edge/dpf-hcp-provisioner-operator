@@ -10,7 +10,6 @@ import (
 	operatorv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -50,8 +49,7 @@ func TestProjectNICModeCardBeforeProvisioning(t *testing.T) {
 }
 
 // A device listed by two DPUNodes has no single DPUNode. The membership is
-// ambiguous, so the card is not attributed; each DPUNode's own signals stay
-// visible on its temporary row instead of being merged or lost.
+// ambiguous, so the card is not attributed. No DPUNode-only rows are created.
 func TestProjectDeviceListedByTwoDPUNodes(t *testing.T) {
 	r, c := newReconciler(t, append(fixtureObjects(defaultFixture()), secondNodeListing())...)
 	reconcileProjection(t, r)
@@ -66,18 +64,14 @@ func TestProjectDeviceListedByTwoDPUNodes(t *testing.T) {
 	if obj.Status.DPUNodeName != "" || obj.Status.TenantNodeName != "" || obj.Status.BareMetalHostRef != nil {
 		t.Fatalf("status = %#v, want no DPUNode, worker or host", obj.Status)
 	}
-	for _, name := range []string{testNodeRowName, nodeRowName(secondDPUNodeName)} {
-		row := findProjection(t, c, name)
-		if row == nil || condition(t, row, operatorv1alpha1.DPUHostMappingConditionRebootRequired).Status != metav1.ConditionTrue {
-			t.Fatalf("row %s = %#v, want the DPUNode request visible", name, row)
-		}
+	if rows := managedProjections(t, c); len(rows) != 1 {
+		t.Fatalf("projections = %#v, want only the card row", rows)
 	}
 }
 
 // An explicit association on one of two DPUNodes that list the device cannot
 // be applied to the card without guessing, and it never falls back to
-// firmware inventory. The DPUNode with the claim still resolves its own
-// temporary row.
+// firmware inventory.
 func TestProjectExplicitAssociationOnADeviceListedByTwoDPUNodesIsAmbiguous(t *testing.T) {
 	fixture := defaultFixture()
 	fixture.bmhDPUNode = testDPUNodeName
@@ -89,10 +83,6 @@ func TestProjectExplicitAssociationOnADeviceListedByTwoDPUNodesIsAmbiguous(t *te
 	if mapped.Reason != ReasonAmbiguous || obj.Status.TenantNodeName != "" || obj.Status.BareMetalHostRef != nil {
 		t.Fatalf("Mapped = %s, node %q, BMH %v; want Ambiguous with no drain target and no fallback",
 			mapped.Reason, obj.Status.TenantNodeName, obj.Status.BareMetalHostRef)
-	}
-	row := findProjection(t, c, testNodeRowName)
-	if row == nil || row.Status.TenantNodeName != testNodeName {
-		t.Fatalf("node row = %#v, want the explicit association's worker", row)
 	}
 }
 
@@ -166,31 +156,7 @@ func TestProjectMappingFollowsTheDeviceNotTheDPU(t *testing.T) {
 	deleteObject(t, c, &provisioningv1alpha1.DPUDevice{ObjectMeta: metav1.ObjectMeta{Namespace: testDPFNamespace, Name: testDeviceName}})
 	reconcileProjection(t, r)
 	if rows := managedProjections(t, c); len(rows) != 0 {
-		t.Fatalf("projections = %#v, want none once the device is gone and the DPUNode is idle", rows)
-	}
-}
-
-// The temporary row exists only while the DPUNode has no device row, and the
-// card's row then carries the DPUNode's request.
-func TestProjectTemporaryRowGivesWayToTheDevice(t *testing.T) {
-	fixture := defaultFixture()
-	fixture.omitDevice = true
-	r, c := newReconciler(t, fixtureObjects(fixture)...)
-	reconcileProjection(t, r)
-	if findProjection(t, c, testNodeRowName) == nil {
-		t.Fatalf("projections = %#v, want the temporary row", managedProjections(t, c))
-	}
-
-	if err := c.Create(context.Background(), testDevice(testDeviceName, defaultFixture())); err != nil {
-		t.Fatal(err)
-	}
-	reconcileProjection(t, r)
-	if findProjection(t, c, testNodeRowName) != nil {
-		t.Fatal("the temporary row survived once the device row exists")
-	}
-	obj := findProjection(t, c, testDeviceName)
-	if obj == nil || condition(t, obj, operatorv1alpha1.DPUHostMappingConditionRebootRequired).Status != metav1.ConditionTrue {
-		t.Fatalf("row = %#v, want the card row with the DPUNode request", obj)
+		t.Fatalf("projections = %#v, want none once the device is gone", rows)
 	}
 }
 
@@ -205,9 +171,6 @@ func TestProjectHoldOnACardWithoutADPU(t *testing.T) {
 	hold := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionProvisioningOnHold)
 	if hold.Status != metav1.ConditionTrue || hold.Reason != operatorv1alpha1.DPUHostMappingReasonNodeEffectHold {
 		t.Fatalf("ProvisioningOnHold = %s/%s, want True/NodeEffectHold", hold.Status, hold.Reason)
-	}
-	if findProjection(t, c, testNodeRowName) != nil {
-		t.Fatal("a temporary row duplicates the card row")
 	}
 }
 
@@ -347,56 +310,7 @@ func TestProjectDeviceNotReadyClearsTheAutomaticTarget(t *testing.T) {
 	}
 }
 
-// A DPUDevice may carry the name a temporary DPUNode row would take. The card
-// keeps its own name and the DPUNode's request moves to a stable alternate
-// name instead of being dropped.
-func TestProjectNodeRowNameCollidesWithADevice(t *testing.T) {
-	fixture := defaultFixture()
-	fixture.omitDevice = true
-	clash := testDevice(testNodeRowName, fixture)
-	r, c := newReconciler(t, append(fixtureObjects(fixture), clash)...)
-	reconcileProjection(t, r)
-
-	card := findProjection(t, c, testNodeRowName)
-	if card == nil || card.Spec.DPUDeviceName != testNodeRowName {
-		t.Fatalf("row %s = %#v, want the card row", testNodeRowName, card)
-	}
-	alternate := nodeRowAlternateNameForAttempt(testDPUNodeName, 1)
-	if alternate == testNodeRowName || len(validation.IsDNS1123Subdomain(alternate)) != 0 {
-		t.Fatalf("alternate = %q, want a distinct valid name", alternate)
-	}
-	row := findProjection(t, c, alternate)
-	if row == nil || row.Spec.DPUNodeName != testDPUNodeName ||
-		condition(t, row, operatorv1alpha1.DPUHostMappingConditionRebootRequired).Status != metav1.ConditionTrue {
-		t.Fatalf("row %s = %#v, want the DPUNode request visible", alternate, row)
-	}
-	if rows := managedProjections(t, c); len(rows) != 2 {
-		t.Fatalf("projections = %d, want the card and the DPUNode row", len(rows))
-	}
-
-	// Idempotent: nothing is rewritten while the collision stays.
-	versions := map[string]string{card.Name: card.ResourceVersion, row.Name: row.ResourceVersion}
-	reconcileProjection(t, r)
-	for name, version := range versions {
-		if got := findProjection(t, c, name); got == nil || got.ResourceVersion != version {
-			t.Fatalf("row %s rewritten or lost on an unchanged run: %#v", name, got)
-		}
-	}
-}
-
-// Without a collision the DPUNode row keeps its plain name.
-func TestProjectNodeRowKeepsItsNameWithoutACollision(t *testing.T) {
-	fixture := defaultFixture()
-	fixture.omitDevice = true
-	r, c := newReconciler(t, fixtureObjects(fixture)...)
-	reconcileProjection(t, r)
-	if findProjection(t, c, testNodeRowName) == nil || findProjection(t, c, nodeRowAlternateNameForAttempt(testDPUNodeName, 1)) != nil {
-		t.Fatalf("projections = %#v, want only %s", managedProjections(t, c), testNodeRowName)
-	}
-}
-
-// A DPUNode that lists one device twice is still that device's only DPUNode:
-// the card carries the request once, and no temporary row repeats it.
+// A DPUNode that lists one device twice still has only that device's card row.
 func TestProjectDeviceListedTwiceBySameDPUNode(t *testing.T) {
 	objs := fixtureObjects(defaultFixture())
 	for _, obj := range objs {
@@ -418,31 +332,5 @@ func TestProjectDeviceListedTwiceBySameDPUNode(t *testing.T) {
 	if condition(t, obj, operatorv1alpha1.DPUHostMappingConditionRebootRequired).Status != metav1.ConditionTrue ||
 		condition(t, obj, operatorv1alpha1.DPUHostMappingConditionProvisioningOnHold).Status != metav1.ConditionTrue {
 		t.Fatalf("conditions = %#v, want the request and the hold on the card", obj.Status.Conditions)
-	}
-}
-
-// DPUDevices can occupy both the plain temporary-row name and the first
-// alternate. The row must keep deriving names until one is free.
-func TestProjectNodeRowNameDoubleCollision(t *testing.T) {
-	fixture := defaultFixture()
-	fixture.omitDevice = true
-	first := testDevice(testNodeRowName, fixture)
-	second := testDevice(nodeRowAlternateNameForAttempt(testDPUNodeName, 1), fixture)
-	r, c := newReconciler(t, append(fixtureObjects(fixture), first, second)...)
-	reconcileProjection(t, r)
-
-	third := nodeRowAlternateNameForAttempt(testDPUNodeName, 2)
-	if third == testNodeRowName || third == nodeRowAlternateNameForAttempt(testDPUNodeName, 1) {
-		t.Fatalf("third name = %q, want a distinct name", third)
-	}
-	row := findProjection(t, c, third)
-	if row == nil || row.Spec.DPUNodeName != testDPUNodeName {
-		t.Fatalf("row %s = %#v, want the DPUNode request", third, row)
-	}
-	if condition(t, row, operatorv1alpha1.DPUHostMappingConditionRebootRequired).Status != metav1.ConditionTrue {
-		t.Fatalf("row = %#v, want the reboot request visible", row)
-	}
-	if rows := managedProjections(t, c); len(rows) != 3 {
-		t.Fatalf("projections = %d, want two cards and the DPUNode row", len(rows))
 	}
 }

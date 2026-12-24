@@ -98,7 +98,7 @@ In zero-trust mode, DPF cannot drain the tenant’s worker. This deployment uses
 
 `ProvisioningOnHold=True` means DPF is waiting at the node-effect hold. The hub administrator confirms the drain before releasing the hold on the linked `DPUNodeMaintenance`. `False` does not mean a drain is unnecessary. A malformed hold annotation gives `Unknown` with reason `HoldError`.
 
-Holds and external reboot requests belong to the `DPUNode`. They remain visible on its device mappings even when the tenant is unknown. If none of the listed devices exists, or every device is also listed by another `DPUNode`, a temporary `node-<dpuNode>` mapping shows any outstanding request or hold that needs attention. Use only a unique explicit BMH reference for this temporary mapping.
+Holds and external reboot requests belong to the `DPUNode`. They remain visible on its device mappings even when the tenant is unknown. A `DPUNode` with no `DPUDevice` has no mapping.
 
 ## Reboots
 
