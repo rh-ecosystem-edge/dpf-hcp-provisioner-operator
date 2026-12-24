@@ -123,8 +123,10 @@ func fixtureObjects(f hostFixture) []client.Object {
 
 	if !f.omitBMH {
 		annotations := map[string]string{}
-		if f.bmhDPUNode != "" || f.bmhAnnotationPresent {
-			annotations[hostmapping.BMHDPUNodeAnnotation] = f.bmhDPUNode
+		if f.bmhDPUNode != "" {
+			annotations[hostmapping.BMHDPUNodeAnnotation] = testDPFNamespace + "/" + f.bmhDPUNode
+		} else if f.bmhAnnotationPresent {
+			annotations[hostmapping.BMHDPUNodeAnnotation] = ""
 		}
 		bmh := &bmov1alpha1.BareMetalHost{
 			ObjectMeta: metav1.ObjectMeta{

@@ -23,19 +23,13 @@ import (
 func refKey(ref SourceRef) string { return ref.String() }
 
 // resolveCache lists shared inputs once per run. Agents are indexed by their
-// BMH label, BMH claims by DPUNode name, and firmware inventory by NIC serial.
+// BMH label, BMH claims by DPUNode namespace/name, and firmware inventory by
+// NIC serial.
 type resolveCache struct {
 	agents *unstructured.UnstructuredList
 	byBMH  map[string][]unstructured.Unstructured
 	claims map[string][]bmov1alpha1.BareMetalHost
-	// nodeNamespaces maps a DPUNode name to its namespace, or to
-	// ambiguousNamespace when the name appears in more than one namespace. An
-	// annotation names only the DPUNode, so a name that is not unique cannot be
-	// resolved safely.
-	nodeNamespaces map[string]string
 }
-
-const ambiguousNamespace = "\x00"
 
 func (c *resolveCache) agentList(ctx context.Context, r *Reconciler) (*unstructured.UnstructuredList, error) {
 	if c.agents != nil {
@@ -68,19 +62,20 @@ func (c *resolveCache) agentsForBMH(ctx context.Context, r *Reconciler, bmh *bmo
 }
 
 // claimsForNode returns the BMHs whose explicit annotation names this
-// DPUNode. The index only contains present, non-empty annotations.
-func (c *resolveCache) claimsForNode(ctx context.Context, r *Reconciler, node string) ([]bmov1alpha1.BareMetalHost, error) {
+// DPUNode. The index only contains present, valid namespace/name claims.
+func (c *resolveCache) claimsForNode(ctx context.Context, r *Reconciler, node *provisioningv1alpha1.DPUNode) ([]bmov1alpha1.BareMetalHost, error) {
 	if c.claims == nil {
 		c.claims = make(map[string][]bmov1alpha1.BareMetalHost)
 	}
-	if bmhs, ok := c.claims[node]; ok {
+	key := refKey(objectRef(node))
+	if bmhs, ok := c.claims[key]; ok {
 		return bmhs, nil
 	}
 	var bmhs bmov1alpha1.BareMetalHostList
-	if err := r.List(ctx, &bmhs, client.MatchingFields{bmhDPUNodeIndexField: node}); err != nil {
+	if err := r.List(ctx, &bmhs, client.MatchingFields{bmhDPUNodeIndexField: key}); err != nil {
 		return nil, err
 	}
-	c.claims[node] = bmhs.Items
+	c.claims[key] = bmhs.Items
 	return bmhs.Items, nil
 }
 
@@ -110,15 +105,6 @@ func (r *Reconciler) resolveEntries(ctx context.Context) ([]operatorv1alpha1.DPU
 	var nodes provisioningv1alpha1.DPUNodeList
 	if err := r.List(ctx, &nodes); err != nil {
 		return nil, err
-	}
-	cache.nodeNamespaces = make(map[string]string, len(nodes.Items))
-	for i := range nodes.Items {
-		node := &nodes.Items[i]
-		if namespace, seen := cache.nodeNamespaces[node.Name]; seen && namespace != node.Namespace {
-			cache.nodeNamespaces[node.Name] = ambiguousNamespace
-		} else if !seen {
-			cache.nodeNamespaces[node.Name] = node.Namespace
-		}
 	}
 	// The node-effect hold and the reboot request are read for every row, so a
 	// broken mapping never hides them.
@@ -402,18 +388,9 @@ type nodeClaim struct {
 }
 
 // claimForNode resolves the explicit BMH association for one DPUNode. A
-// deleted BMH is not a claim; a present annotation on a live BMH is, and a
-// second live claimant makes the node ambiguous. A DPUNode name that exists
-// in more than one namespace is also ambiguous: the annotation carries no
-// namespace, so it cannot identify which node was meant.
+// deleted BMH is not a claim; a second live claimant makes the node ambiguous.
 func (r *Reconciler) claimForNode(ctx context.Context, node *provisioningv1alpha1.DPUNode, cache *resolveCache) (nodeClaim, error) {
-	if namespace, seen := cache.nodeNamespaces[node.Name]; seen && namespace == ambiguousNamespace {
-		return nodeClaim{
-			state:  claimAmbiguous,
-			detail: fmt.Sprintf("DPUNode name %s exists in more than one namespace", node.Name),
-		}, nil
-	}
-	bmhs, err := cache.claimsForNode(ctx, r, node.Name)
+	bmhs, err := cache.claimsForNode(ctx, r, node)
 	if err != nil {
 		return nodeClaim{}, err
 	}
@@ -421,10 +398,6 @@ func (r *Reconciler) claimForNode(ctx context.Context, node *provisioningv1alpha
 	for i := range bmhs {
 		bmh := &bmhs[i]
 		if !bmh.DeletionTimestamp.IsZero() {
-			continue
-		}
-		name, present := hostmapping.DPUNodeClaim(bmh.Annotations)
-		if !present || name != node.Name {
 			continue
 		}
 		matches = append(matches, bmh)
@@ -646,7 +619,7 @@ func (r *Reconciler) lookupHost(ctx context.Context, obj *operatorv1alpha1.DPUHo
 		if !bmh.DeletionTimestamp.IsZero() {
 			continue
 		}
-		if _, present := hostmapping.DPUNodeClaim(bmh.Annotations); present {
+		if _, _, present := hostmapping.DPUNodeClaim(bmh.Annotations); present {
 			// An explicit association, valid or not, is never bypassed by
 			// firmware inventory.
 			continue

@@ -52,10 +52,11 @@ func TestIsServed(t *testing.T) {
 
 func TestDPUNodeClaim(t *testing.T) {
 	tests := []struct {
-		name        string
-		annotations map[string]string
-		wantName    string
-		wantPresent bool
+		name          string
+		annotations   map[string]string
+		wantNamespace string
+		wantName      string
+		wantPresent   bool
 	}{
 		{name: "no annotations", annotations: nil},
 		{name: "unrelated annotation", annotations: map[string]string{"example.com/other": "dpu-node-7"}},
@@ -70,23 +71,36 @@ func TestDPUNodeClaim(t *testing.T) {
 			wantPresent: true,
 		},
 		{
-			name:        "explicit claim",
+			name:        "name without namespace is invalid",
 			annotations: map[string]string{BMHDPUNodeAnnotation: "dpu-node-7"},
-			wantName:    "dpu-node-7",
 			wantPresent: true,
 		},
 		{
-			name:        "surrounding whitespace is not part of the name",
-			annotations: map[string]string{BMHDPUNodeAnnotation: "  dpu-node-7\t"},
-			wantName:    "dpu-node-7",
+			name:          "explicit claim",
+			annotations:   map[string]string{BMHDPUNodeAnnotation: "dpf-operator-system/dpu-node-7"},
+			wantNamespace: "dpf-operator-system",
+			wantName:      "dpu-node-7",
+			wantPresent:   true,
+		},
+		{
+			name:          "surrounding whitespace is not part of the name",
+			annotations:   map[string]string{BMHDPUNodeAnnotation: "  dpf-operator-system/dpu-node-7\t"},
+			wantNamespace: "dpf-operator-system",
+			wantName:      "dpu-node-7",
+			wantPresent:   true,
+		},
+		{
+			name:        "an extra path element is invalid",
+			annotations: map[string]string{BMHDPUNodeAnnotation: "dpf-operator-system/dpu-node-7/extra"},
 			wantPresent: true,
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			name, present := DPUNodeClaim(test.annotations)
-			if name != test.wantName || present != test.wantPresent {
-				t.Fatalf("DPUNodeClaim() = %q, %v, want %q, %v", name, present, test.wantName, test.wantPresent)
+			namespace, name, present := DPUNodeClaim(test.annotations)
+			if namespace != test.wantNamespace || name != test.wantName || present != test.wantPresent {
+				t.Fatalf("DPUNodeClaim() = %q, %q, %v, want %q, %q, %v",
+					namespace, name, present, test.wantNamespace, test.wantName, test.wantPresent)
 			}
 		})
 	}

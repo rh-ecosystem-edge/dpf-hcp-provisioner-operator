@@ -117,9 +117,9 @@ func nestedString(obj map[string]any, fields ...string) string {
 }
 
 const (
-	// bmhDPUNodeIndexField indexes BMHs by the DPUNode name in their explicit
-	// host.dpu.hcp.io/dpu-node annotation. BMHs with an absent or empty
-	// annotation are not indexed.
+	// bmhDPUNodeIndexField indexes BMHs by the DPUNode namespace/name in their
+	// explicit host.dpu.hcp.io/dpu-node annotation. BMHs with an absent or
+	// malformed annotation are not indexed.
 	bmhDPUNodeIndexField = "dpuhostmapping-bmh-dpu-node"
 	// hfcNICSerialIndexField indexes HostFirmwareComponents by every
 	// normalized NIC serial in status.components.
@@ -131,11 +131,11 @@ func bmhDPUNodeIndex(o client.Object) []string {
 	if !ok {
 		return nil
 	}
-	name, present := hostmapping.DPUNodeClaim(bmh.Annotations)
-	if !present || name == "" {
+	namespace, name, present := hostmapping.DPUNodeClaim(bmh.Annotations)
+	if !present || namespace == "" || name == "" {
 		return nil
 	}
-	return []string{name}
+	return []string{refKey(SourceRef{Namespace: namespace, Name: name})}
 }
 
 func hfcNICSerialIndex(o client.Object) []string {

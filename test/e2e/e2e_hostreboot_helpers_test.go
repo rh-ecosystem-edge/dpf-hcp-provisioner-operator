@@ -181,7 +181,7 @@ func hrCreateBMH() {
 func hrSetBMHDPUNode(node string) {
 	value := "null"
 	if node != "" {
-		value = fmt.Sprintf("%q", node)
+		value = fmt.Sprintf("%q", hrDPFNS+"/"+node)
 	}
 	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%s}}}`, hostmapping.BMHDPUNodeAnnotation, value)
 	bmh := &bmov1alpha1.BareMetalHost{ObjectMeta: metav1.ObjectMeta{Name: hrBMHName, Namespace: hrTenantNS}}

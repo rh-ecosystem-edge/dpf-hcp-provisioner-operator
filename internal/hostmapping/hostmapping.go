@@ -14,9 +14,8 @@ import (
 
 const (
 	// BMHDPUNodeAnnotation is the explicit server association on a
-	// BareMetalHost. Its value is the name of the DPUNode in the DPF namespace.
-	// A present but empty value is invalid; it never enables the firmware
-	// inventory fallback.
+	// BareMetalHost. Its value is <namespace>/<name> of the DPUNode. A present
+	// but malformed value is invalid; it never enables the firmware fallback.
 	BMHDPUNodeAnnotation = "host.dpu.hcp.io/dpu-node"
 )
 
@@ -28,14 +27,23 @@ func NormalizeSerial(s string) string {
 
 // DPUNodeClaim reads the explicit association from a BMH. present reports
 // whether the annotation exists at all, so a caller can tell an absent
-// annotation (firmware fallback allowed) from a present but empty one
-// (invalid, no fallback). The returned name is trimmed.
-func DPUNodeClaim(annotations map[string]string) (name string, present bool) {
+// annotation (firmware fallback allowed) from a present but malformed one
+// (invalid, no fallback). The value must be <namespace>/<name>.
+func DPUNodeClaim(annotations map[string]string) (namespace, name string, present bool) {
 	value, present := annotations[BMHDPUNodeAnnotation]
 	if !present {
-		return "", false
+		return "", "", false
 	}
-	return strings.TrimSpace(value), true
+	value = strings.TrimSpace(value)
+	if strings.Count(value, "/") != 1 {
+		return "", "", true
+	}
+	namespace, name, _ = strings.Cut(value, "/")
+	namespace, name = strings.TrimSpace(namespace), strings.TrimSpace(name)
+	if namespace == "" || name == "" {
+		return "", "", true
+	}
+	return namespace, name, true
 }
 
 // NICSerials returns the normalized serials of the NIC firmware components.

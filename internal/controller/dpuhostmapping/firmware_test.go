@@ -41,7 +41,7 @@ func claimingBMH(name, namespace, node string, uid types.UID) *bmov1alpha1.BareM
 			Namespace: namespace,
 			UID:       uid,
 			Annotations: map[string]string{
-				hostmapping.BMHDPUNodeAnnotation: node,
+				hostmapping.BMHDPUNodeAnnotation: testDPFNamespace + "/" + node,
 			},
 		},
 	}
@@ -282,9 +282,9 @@ func TestBMHDPUNodeIndex(t *testing.T) {
 	if got := bmhDPUNodeIndex(bmh); got != nil {
 		t.Fatalf("empty annotation indexed as %q", got)
 	}
-	bmh.Annotations[hostmapping.BMHDPUNodeAnnotation] = "dpu-node-7"
-	if got := bmhDPUNodeIndex(bmh); len(got) != 1 || got[0] != "dpu-node-7" {
-		t.Fatalf("index = %q, want the node name", got)
+	bmh.Annotations[hostmapping.BMHDPUNodeAnnotation] = "dpf-operator-system/dpu-node-7"
+	if got := bmhDPUNodeIndex(bmh); len(got) != 1 || got[0] != "dpf-operator-system/dpu-node-7" {
+		t.Fatalf("index = %q, want the node namespace/name", got)
 	}
 }
 
@@ -304,11 +304,10 @@ func TestHFCNICSerialIndex(t *testing.T) {
 	}
 }
 
-// A BMH annotation names only a DPUNode, not a namespace. A same-named
-// DPUNode in another namespace makes the claim ambiguous instead of mapping
-// the card to one worker. The shadow DPUNode has no DPUDevice, so it gets no
-// row of its own.
-func TestResolveEntriesShadowDPUNodeMakesExplicitClaimAmbiguous(t *testing.T) {
+// The annotation names a DPUNode namespace and name, so a same-named DPUNode
+// in another namespace does not affect the claim. The shadow DPUNode has no
+// DPUDevice, so it gets no row of its own.
+func TestResolveEntriesSameNamedDPUNodeInAnotherNamespaceIsIgnored(t *testing.T) {
 	fixture := defaultFixture()
 	fixture.bmhDPUNode = testDPUNodeName
 	fixture.shadowNode = true
@@ -321,7 +320,7 @@ func TestResolveEntriesShadowDPUNodeMakesExplicitClaimAmbiguous(t *testing.T) {
 		t.Fatalf("entries = %#v, want only the card row", entries)
 	}
 	card := entries[0]
-	if card.Name != testDeviceName || mappedReason(&card) != ReasonAmbiguous || card.Status.BareMetalHostRef != nil || card.Status.TenantNodeName != "" {
-		t.Fatalf("card = %#v, want Ambiguous with no host or worker", card)
+	if card.Name != testDeviceName || mappedReason(&card) != ReasonSynced || card.Status.BareMetalHostRef == nil || card.Status.TenantNodeName != testNodeName {
+		t.Fatalf("card = %#v, want Synced through the namespaced claim", card)
 	}
 }
