@@ -74,7 +74,7 @@ Creating a DPFHCPProvisioner, or changing its spec, requires permission to `upda
 | `virtualIP` | `string` | No | Yes | -- | Virtual IP for LoadBalancer (required when `HighlyAvailable`) |
 | `nodeSelector` | `map[string]string` | No | Yes | -- | Node selector for control plane pods (max 20 entries) |
 | `flannelEnabled` | `bool` | No | Yes | `true` | Enable Flannel as the CNI plugin |
-| `dpuDeploymentRef` | `{name, namespace}` | Yes | Yes | -- | Cross-namespace reference to DPUDeployment for ignition generation |
+| `dpuDeploymentRef` | `{name, namespace}` | No | No | -- | Deprecated and ignored. DPUDeployments are found by `dpuClusterSelector` |
 | `machineOSURL` | `string` | No | No | -- | Custom OS image URL for ignition configuration |
 
 #### Status
@@ -104,9 +104,6 @@ spec:
   pullSecretRef:
     name: prod-pull-secret
   etcdStorageClass: ceph-rbd-retain
-  dpuDeploymentRef:
-    name: dpu-deployment-sample
-    namespace: dpf-operator-system
   controlPlaneAvailabilityPolicy: HighlyAvailable
   virtualIP: 192.168.1.100
 ```

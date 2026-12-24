@@ -547,6 +547,15 @@ func (m *DPUServiceTemplateManager) ensureTemplate(
 			return nil
 		}
 		if !template.DeletionTimestamp.IsZero() {
+			// DPF keeps this finalizer while a DPUDeployment uses the template, so the
+			// delete never finishes. Drop it; the delete event brings us back to recreate.
+			if controllerutil.RemoveFinalizer(template, dpuservicev1alpha1.DPUDeploymentFinalizer) {
+				log.Info("Removing DPUDeployment finalizer from terminating DPUServiceTemplate", "name", name)
+				if err := m.client.Update(ctx, template); err != nil && !apierrors.IsNotFound(err) {
+					return fmt.Errorf("removing finalizer from DPUServiceTemplate %s: %w", name, err)
+				}
+				return nil
+			}
 			log.Info("Skipping DPUServiceTemplate that is being deleted", "name", name)
 			return nil
 		}
