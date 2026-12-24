@@ -9,7 +9,6 @@ import (
 	operatorv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/hostmapping"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 )
 
@@ -127,23 +126,6 @@ func TestResolveEntriesHFCArrivesLateAndDisappears(t *testing.T) {
 	}
 	if len(entries) != 1 || mappedReason(&entries[0]) != ReasonUnmapped || entries[0].Status.BareMetalHostRef != nil || entries[0].Status.Host != "" {
 		t.Fatalf("entries = %#v, want the stale host cleared after HFC deletion", entries)
-	}
-}
-
-func TestResolveEntriesWithoutTheFirmwareAPI(t *testing.T) {
-	fixture := defaultFixture()
-	fixture.live = false
-	r, _ := newReconciler(t, fixtureObjects(fixture)...)
-	r.FirmwareGVK = schema.GroupVersionKind{}
-	entries, err := r.resolveEntries(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 1 || mappedReason(&entries[0]) != ReasonUnmapped || entries[0].Status.BareMetalHostRef != nil {
-		t.Fatalf("entries = %#v, want Unmapped without the optional API", entries)
-	}
-	if mappedDetail(&entries[0]) != "the HostFirmwareComponents API is not installed" {
-		t.Fatalf("detail = %q, want the missing API reason", mappedDetail(&entries[0]))
 	}
 }
 

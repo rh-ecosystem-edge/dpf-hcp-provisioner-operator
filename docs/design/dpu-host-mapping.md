@@ -115,6 +115,6 @@ The tenant administrator uncordons the worker only after maintenance is complete
 
 ## Hub access
 
-The mapping controller needs read access to `HostFirmwareComponents` only for the fallback. Explicit associations work without that API. The operator needs no tenant credentials. The hub must serve the DPF, Metal3, Assisted, AgentMachine and Cluster API Machine resources. If a required API disappears, existing mappings may be stale.
+The mapping controller requires the `HostFirmwareComponents` API. It reads it only for the serial fallback; explicit associations do not use it. The operator needs no tenant credentials. The hub must serve the DPF, Metal3, Assisted, AgentMachine and Cluster API Machine resources. If a required API disappears, existing mappings may be stale.
 
 The console watches mappings across namespaces. The hub administrator grants the plugin’s viewer role with a `ClusterRoleBinding`. Readers can see all tenants. Restrict writes to the BMH association and `DPUNode.spec.dpus` because both affect worker attribution.

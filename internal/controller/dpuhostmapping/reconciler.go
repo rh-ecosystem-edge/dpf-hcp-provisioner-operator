@@ -50,10 +50,6 @@ var projectorKey = types.NamespacedName{Name: "dpuhostmapping"}
 // Reconciler projects every card-to-host row into a DPUHostMapping object.
 type Reconciler struct {
 	client.Client
-	// FirmwareGVK is the served HostFirmwareComponents version. It is empty
-	// when the optional API is not installed, which disables the serial
-	// fallback. Explicit BMH associations work without it.
-	FirmwareGVK schema.GroupVersionKind
 	// Now stamps condition transitions. Leave it nil to use the wall clock.
 	Now func() time.Time
 }
@@ -176,12 +172,10 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	); err != nil {
 		return err
 	}
-	if !r.FirmwareGVK.Empty() {
-		if err := mgr.GetFieldIndexer().IndexField(
-			context.Background(), &bmov1alpha1.HostFirmwareComponents{}, hfcNICSerialIndexField, hfcNICSerialIndex,
-		); err != nil {
-			return err
-		}
+	if err := mgr.GetFieldIndexer().IndexField(
+		context.Background(), &bmov1alpha1.HostFirmwareComponents{}, hfcNICSerialIndexField, hfcNICSerialIndex,
+	); err != nil {
+		return err
 	}
 
 	enqueue := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
@@ -209,20 +203,16 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// removes the projections without a restart.
 		Watches(&operatorv1alpha1.DPFHCPProvisionerConfig{}, enqueue)
 
-	if !r.FirmwareGVK.Empty() {
-		controller = controller.Watches(&bmov1alpha1.HostFirmwareComponents{}, enqueue)
-	}
+	controller = controller.Watches(&bmov1alpha1.HostFirmwareComponents{}, enqueue)
 	return controller.Named("dpuhostmapping").Complete(r)
 }
 
 var (
-	// firmwareComponentsGVK is optional. The explicit BMH association works
-	// without it; it only enables the serial fallback.
 	firmwareComponentsGVK = bmov1alpha1.GroupVersion.WithKind("HostFirmwareComponents")
-	requiredGVKs          = []schema.GroupVersionKind{bmhGVK, agentGVK, machineGVK, agentMachineGVK}
+	requiredGVKs          = []schema.GroupVersionKind{bmhGVK, agentGVK, machineGVK, agentMachineGVK, firmwareComponentsGVK}
 )
 
-// RequiredAPIsServed reports whether the 4.22 baseline APIs are installed.
+// RequiredAPIsServed reports whether the mapping APIs are installed.
 func RequiredAPIsServed(mapper meta.RESTMapper) (bool, error) {
 	for _, gvk := range requiredGVKs {
 		served, err := hostmapping.IsServed(mapper, gvk)
@@ -231,24 +221,4 @@ func RequiredAPIsServed(mapper meta.RESTMapper) (bool, error) {
 		}
 	}
 	return true, nil
-}
-
-// DiscoverFirmwareAPI reports whether the optional HostFirmwareComponents
-// API is served. A missing API is not an error: the mapping controller then
-// runs with explicit associations only.
-func DiscoverFirmwareAPI(mapper meta.RESTMapper) (schema.GroupVersionKind, bool, error) {
-	return firstServed(mapper, []schema.GroupVersionKind{firmwareComponentsGVK})
-}
-
-func firstServed(mapper meta.RESTMapper, candidates []schema.GroupVersionKind) (schema.GroupVersionKind, bool, error) {
-	for _, gvk := range candidates {
-		served, err := hostmapping.IsServed(mapper, gvk)
-		if err != nil {
-			return schema.GroupVersionKind{}, false, err
-		}
-		if served {
-			return gvk, true, nil
-		}
-	}
-	return schema.GroupVersionKind{}, false, nil
 }

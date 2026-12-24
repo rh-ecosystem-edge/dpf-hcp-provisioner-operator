@@ -48,6 +48,14 @@ func TestRequiredAPIsServed(t *testing.T) {
 			mapper: testMapper(agentGVK, machineGVK, agentMachineGVK),
 		},
 		{
+			name:   "missing HostFirmwareComponents",
+			mapper: testMapper(bmhGVK, agentGVK, machineGVK, agentMachineGVK),
+		},
+		{
+			name:   "no mapping APIs",
+			mapper: testMapper(),
+		},
+		{
 			name:    "discovery failure",
 			mapper:  failingRESTMapper{},
 			wantErr: true,
@@ -74,31 +82,6 @@ type failingRESTMapper struct {
 
 func (failingRESTMapper) RESTMapping(schema.GroupKind, ...string) (*meta.RESTMapping, error) {
 	return nil, errTestDiscovery
-}
-
-func TestDiscoverFirmwareAPI(t *testing.T) {
-	tests := []struct {
-		name    string
-		mapper  meta.RESTMapper
-		want    schema.GroupVersionKind
-		served  bool
-		wantErr bool
-	}{
-		{name: "served", mapper: testMapper(firmwareComponentsGVK), want: firmwareComponentsGVK, served: true},
-		{name: "not installed", mapper: testMapper()},
-		{name: "discovery failure", mapper: failingRESTMapper{}, wantErr: true},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			gvk, served, err := DiscoverFirmwareAPI(test.mapper)
-			if (err != nil) != test.wantErr {
-				t.Fatalf("err = %v, wantErr %v", err, test.wantErr)
-			}
-			if served != test.served || gvk != test.want {
-				t.Fatalf("gvk = %s, served = %v; want %s, %v", gvk, served, test.want, test.served)
-			}
-		})
-	}
 }
 
 // The projector repairs metadata, so a metadata-only edit must enqueue it.

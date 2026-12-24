@@ -626,10 +626,6 @@ func setCondition(obj *operatorv1alpha1.DPUHostMapping, condition metav1.Conditi
 // to a BMH, then the Agent chain. Only an exact normalized NIC serial match
 // counts; HFC cannot distinguish a serial from an Ironic resource ID.
 func (r *Reconciler) lookupHost(ctx context.Context, obj *operatorv1alpha1.DPUHostMapping, serial string, cache *resolveCache) error {
-	if r.FirmwareGVK.Empty() {
-		setMapped(obj, ReasonUnmapped, "the HostFirmwareComponents API is not installed")
-		return nil
-	}
 	hfcs, err := cache.firmwareForSerial(ctx, r, serial)
 	if err != nil {
 		return err

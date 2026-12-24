@@ -422,8 +422,7 @@ func newReconcilerWithInterceptor(t *testing.T, funcs interceptor.Funcs, objs ..
 		WithInterceptorFuncs(funcs).
 		Build()
 	return &Reconciler{
-		Client:      c,
-		FirmwareGVK: firmwareComponentsGVK,
+		Client: c,
 	}, c
 }
 
@@ -831,6 +830,23 @@ func TestProjectRemovesEverythingWhenDisabled(t *testing.T) {
 	stale := staleMapping(testDPFNamespace, testDeviceName)
 	objs := append(fixtureObjects(defaultFixture()), stale, disabledDPUHostMappingConfig())
 	r, c := newReconciler(t, objs...)
+	reconcileProjection(t, r)
+
+	if got := managedProjections(t, c); len(got) != 0 {
+		t.Fatalf("projections = %#v, want none while disabled", got)
+	}
+}
+
+func TestProjectDisabledDoesNotReadMappingAPIs(t *testing.T) {
+	stale := staleMapping(testDPFNamespace, testDeviceName)
+	r, c := newReconcilerWithInterceptor(t, interceptor.Funcs{
+		List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*operatorv1alpha1.DPUHostMappingList); !ok {
+				return errors.New("mapping API read while disabled")
+			}
+			return cl.List(ctx, list, opts...)
+		},
+	}, stale, disabledDPUHostMappingConfig())
 	reconcileProjection(t, r)
 
 	if got := managedProjections(t, c); len(got) != 0 {

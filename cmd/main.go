@@ -379,15 +379,9 @@ func main() {
 		setupLog.Error(err, "unable to discover DPU host mapping APIs")
 		os.Exit(1)
 	} else if supported {
-		firmwareGVK, firmwareServed, err := dpuhostmapping.DiscoverFirmwareAPI(mgr.GetRESTMapper())
-		if err != nil {
-			setupLog.Error(err, "unable to discover HostFirmwareComponents API")
-			os.Exit(1)
-		}
-		setupLog.Info("DPU host mapping APIs selected", "hostFirmwareComponents", firmwareServed)
+		setupLog.Info("DPU host mapping APIs found")
 		dpuHostMappingReconciler := &dpuhostmapping.Reconciler{
-			Client:      client,
-			FirmwareGVK: firmwareGVK,
+			Client: client,
 		}
 		if err := dpuHostMappingReconciler.SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create controller", "controller", "DPUHostMapping")
