@@ -191,61 +191,69 @@ func TestProjectEveryHoldState(t *testing.T) {
 	}
 }
 
+func mappingFor(reason, cluster, node string) operatorv1alpha1.DPUHostMapping {
+	obj := operatorv1alpha1.DPUHostMapping{}
+	obj.Status.Cluster = cluster
+	obj.Status.TenantNodeName = node
+	setMapped(&obj, reason, "")
+	return obj
+}
+
 func TestDrainGuidanceFollowsTheMappingReason(t *testing.T) {
-	holdRef := &SourceRef{Namespace: testDPFNamespace, Name: HoldMaintenanceName(testDPUNodeName)}
+	holdRef := &operatorv1alpha1.MappedObjectReference{Namespace: testDPFNamespace, Name: HoldMaintenanceName(testDPUNodeName)}
 	release := NodeEffectHoldAnnotation + "=false on DPUNodeMaintenance " + testDPFNamespace + "/" + holdRef.Name
 	for _, test := range []struct {
 		name    string
-		entry   HostMapEntry
+		obj     operatorv1alpha1.DPUHostMapping
 		want    []string
 		notWant string
 	}{
 		{
-			name:  "synced names the node",
-			entry: HostMapEntry{Reason: ReasonSynced, Cluster: "tenant", Node: "worker-1"},
-			want:  []string{"Confirm that node worker-1 in cluster tenant is drained", release},
+			name: "synced names the node",
+			obj:  mappingFor(ReasonSynced, "tenant", "worker-1"),
+			want: []string{"Confirm that node worker-1 in cluster tenant is drained", release},
 		},
 		{
 			name:    "agent unbound does not imply an unused server",
-			entry:   HostMapEntry{Reason: ReasonAgentUnbound},
+			obj:     mappingFor(ReasonAgentUnbound, "", ""),
 			want:    []string{"No tenant Node was identified", "resolve the mapping", "independently identify and drain", "confirm the server is unused", release},
 			notWant: "nothing to drain",
 		},
 		{
 			name:    "unmapped does not imply an unbound host",
-			entry:   HostMapEntry{Reason: ReasonUnmapped},
+			obj:     mappingFor(ReasonUnmapped, "", ""),
 			want:    []string{"No tenant Node was identified", "resolve the mapping", "independently identify and drain", "confirm the server is unused", release},
 			notWant: "not bound to a tenant cluster",
 		},
 		{
 			name:    "invalid may run a node of a known cluster",
-			entry:   HostMapEntry{Reason: ReasonInvalid, Cluster: "tenant", Node: "stale-node-7"},
+			obj:     mappingFor(ReasonInvalid, "tenant", "stale-node-7"),
 			want:    []string{"A tenant Node may run on this host (cluster tenant)", "out of band", release},
 			notWant: "stale-node-7",
 		},
 		{
 			name:    "agent missing",
-			entry:   HostMapEntry{Reason: ReasonAgentMissing},
+			obj:     mappingFor(ReasonAgentMissing, "", ""),
 			want:    []string{"A tenant Node may run on this host;", "out of band"},
 			notWant: "nothing to drain",
 		},
 		{
 			name:    "node joining",
-			entry:   HostMapEntry{Reason: ReasonNodeJoining, Cluster: "tenant"},
+			obj:     mappingFor(ReasonNodeJoining, "tenant", ""),
 			want:    []string{"(cluster tenant)", "out of band"},
 			notWant: "Confirm that node",
 		},
 		{
 			name:    "ambiguous stops on the conflict",
-			entry:   HostMapEntry{Reason: ReasonAmbiguous},
+			obj:     mappingFor(ReasonAmbiguous, "", ""),
 			want:    []string{"Resolve the conflict", "drain that Node out of band", release},
 			notWant: "nothing to drain",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			entry := test.entry
-			entry.HoldRef = holdRef
-			got := drainGuidance(&entry)
+			obj := test.obj
+			obj.Status.HoldRef = holdRef
+			got := drainGuidance(&obj)
 			for _, want := range test.want {
 				if !strings.Contains(got, want) {
 					t.Fatalf("drainGuidance() = %q, want it to contain %q", got, want)
@@ -417,12 +425,12 @@ func TestProjectIsIdempotentWithDPFTimes(t *testing.T) {
 func TestHoldErrorMessageDoesNotGuideARelease(t *testing.T) {
 	for _, reason := range []string{ReasonSynced, ReasonUnmapped, ReasonAmbiguous, ReasonInvalid} {
 		t.Run(reason, func(t *testing.T) {
-			entry := HostMapEntry{
-				Reason: reason, Cluster: "tenant", Node: "worker-1",
-				Hold: HoldError, HoldValue: "maybe",
-				HoldRef: &SourceRef{Namespace: testDPFNamespace, Name: HoldMaintenanceName(testDPUNodeName)},
+			obj := mappingFor(reason, "tenant", "worker-1")
+			obj.Status.HoldRef = &operatorv1alpha1.MappedObjectReference{
+				Namespace: testDPFNamespace,
+				Name:      HoldMaintenanceName(testDPUNodeName),
 			}
-			message := holdCondition(&entry, 1).Message
+			message := holdCondition(&obj, HoldError, "maybe").Message
 			for _, want := range []string{`value "maybe"`, NodeEffectHoldAnnotation + "=true", "NodeEffectHold"} {
 				if !strings.Contains(message, want) {
 					t.Fatalf("message = %q, want it to contain %q", message, want)

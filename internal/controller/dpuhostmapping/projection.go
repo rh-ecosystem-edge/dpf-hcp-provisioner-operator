@@ -36,23 +36,16 @@ const (
 
 var bmhGVK = bmov1alpha1.GroupVersion.WithKind("BareMetalHost")
 
-// desiredMapping is one row: the object to create (metadata and spec) and
-// the resolved entry its status is built from.
-type desiredMapping struct {
-	obj   operatorv1alpha1.DPUHostMapping
-	entry *HostMapEntry
-}
-
 // project reconciles the full row set. Every DPUHostMapping that is not a
 // current row is deleted, so the object set always equals the row set. A
 // failure on one row does not stop the others; the errors are returned
 // together and the run is retried.
-func (r *Reconciler) project(ctx context.Context, entries []HostMapEntry) error {
-	desired := make(map[types.NamespacedName]desiredMapping, len(entries))
-	for i := range entries {
-		entry := &entries[i]
-		obj := projectionObject(entry)
-		desired[client.ObjectKeyFromObject(&obj)] = desiredMapping{obj: obj, entry: entry}
+func (r *Reconciler) project(ctx context.Context, mappings []operatorv1alpha1.DPUHostMapping) error {
+	desired := make(map[types.NamespacedName]operatorv1alpha1.DPUHostMapping, len(mappings))
+	for i := range mappings {
+		obj := mappings[i]
+		obj.Labels = projectionLabels(&obj)
+		desired[client.ObjectKeyFromObject(&obj)] = obj
 	}
 
 	var list operatorv1alpha1.DPUHostMappingList
@@ -85,8 +78,8 @@ func (r *Reconciler) project(ctx context.Context, entries []HostMapEntry) error 
 
 // createMapping creates the object, then writes its status: the status
 // subresource ignores status on create.
-func (r *Reconciler) createMapping(ctx context.Context, want desiredMapping) error {
-	obj := want.obj.DeepCopy()
+func (r *Reconciler) createMapping(ctx context.Context, want operatorv1alpha1.DPUHostMapping) error {
+	obj := want.DeepCopy()
 	if err := r.Create(ctx, obj); err != nil {
 		if apierrors.IsAlreadyExists(err) {
 			// The cache has not seen it yet; the next run updates it.
@@ -94,27 +87,27 @@ func (r *Reconciler) createMapping(ctx context.Context, want desiredMapping) err
 		}
 		return err
 	}
-	obj.Status = r.projectionStatus(want.entry, nil, obj.Generation)
+	obj.Status = r.projectionStatus(want.Status, nil, obj.Generation)
 	return r.Status().Update(ctx, obj)
 }
 
 // updateMapping brings an existing object to the desired row. The spec is
 // immutable, so a changed identity is a delete; the watch on DPUHostMapping
 // re-runs the projector, which creates the replacement.
-func (r *Reconciler) updateMapping(ctx context.Context, got *operatorv1alpha1.DPUHostMapping, want desiredMapping) error {
-	if !equality.Semantic.DeepEqual(got.Spec, want.obj.Spec) {
+func (r *Reconciler) updateMapping(ctx context.Context, got *operatorv1alpha1.DPUHostMapping, want operatorv1alpha1.DPUHostMapping) error {
+	if !equality.Semantic.DeepEqual(got.Spec, want.Spec) {
 		return client.IgnoreNotFound(r.Delete(ctx, got))
 	}
-	labels := mergeLabels(got.Labels, want.obj.Labels)
+	labels := mergeLabels(got.Labels, want.Labels)
 	if !equality.Semantic.DeepEqual(got.Labels, labels) ||
-		!equality.Semantic.DeepEqual(got.OwnerReferences, want.obj.OwnerReferences) {
+		!equality.Semantic.DeepEqual(got.OwnerReferences, want.OwnerReferences) {
 		got.Labels = labels
-		got.OwnerReferences = want.obj.OwnerReferences
+		got.OwnerReferences = want.OwnerReferences
 		if err := r.Update(ctx, got); err != nil {
 			return err
 		}
 	}
-	status := r.projectionStatus(want.entry, got.Status.Conditions, got.Generation)
+	status := r.projectionStatus(want.Status, got.Status.Conditions, got.Generation)
 	if equality.Semantic.DeepEqual(got.Status, status) {
 		return nil
 	}
@@ -145,12 +138,11 @@ func mergeLabels(current, want map[string]string) map[string]string {
 // projectionObject places a card row next to its DPUDevice, under the
 // device's name and owned by it: deleting the DPU keeps the row, deleting the
 // device garbage-collects it.
-func projectionObject(entry *HostMapEntry) operatorv1alpha1.DPUHostMapping {
+func projectionObject(device *provisioningv1alpha1.DPUDevice) operatorv1alpha1.DPUHostMapping {
 	var obj operatorv1alpha1.DPUHostMapping
-	obj.Namespace, obj.Name = entry.Device.Namespace, entry.Device.Name
-	obj.Spec.DPUDeviceName = entry.Device.Name
-	obj.OwnerReferences = ownerReferences(provisioningv1alpha1.DPUDeviceGroupVersionKind, entry.Device.Name, entry.DeviceUID)
-	obj.Labels = projectionLabels(entry)
+	obj.Namespace, obj.Name = device.Namespace, device.Name
+	obj.Spec.DPUDeviceName = device.Name
+	obj.OwnerReferences = ownerReferences(provisioningv1alpha1.DPUDeviceGroupVersionKind, device.Name, device.UID)
 	return obj
 }
 
@@ -168,16 +160,16 @@ func ownerReferences(gvk schema.GroupVersionKind, name string, uid types.UID) []
 	}}
 }
 
-func projectionLabels(entry *HostMapEntry) map[string]string {
-	cluster := entry.Cluster
+func projectionLabels(obj *operatorv1alpha1.DPUHostMapping) map[string]string {
+	cluster := obj.Status.Cluster
 	if cluster == "" {
 		cluster = unattributedLabel
 	}
 	labels := map[string]string{
 		clusterLabel: safeLabelValue(cluster),
 	}
-	if entry.DPUNode != nil {
-		labels[dpuNodeLabel] = safeLabelValue(entry.DPUNode.Name)
+	if obj.Status.DPUNodeName != "" {
+		labels[dpuNodeLabel] = safeLabelValue(obj.Status.DPUNodeName)
 	}
 	return labels
 }
@@ -200,46 +192,28 @@ func safeLabelValue(value string) string {
 // already on the object; a condition whose status is unchanged keeps its
 // lastTransitionTime, so an unchanged row compares equal and is not written.
 func (r *Reconciler) projectionStatus(
-	entry *HostMapEntry,
+	status operatorv1alpha1.DPUHostMappingStatus,
 	current []metav1.Condition,
 	generation int64,
 ) operatorv1alpha1.DPUHostMappingStatus {
 	now := r.now()
 	// A Machine can name a Node even when a later check fails. Keep the
 	// resolved references for diagnosis, but publish only a synced drain target.
-	var node string
-	if entry.Reason == ReasonSynced {
-		node = entry.Node
+	if mapped := meta.FindStatusCondition(status.Conditions, operatorv1alpha1.DPUHostMappingConditionMapped); mapped == nil ||
+		mapped.Status != metav1.ConditionTrue || mapped.Reason != ReasonSynced {
+		status.TenantNodeName = ""
 	}
-	return operatorv1alpha1.DPUHostMappingStatus{
-		Cluster:          entry.Cluster,
-		Serial:           entry.Serial,
-		DPUMode:          entry.DPUMode,
-		DPUNodeName:      refName(entry.DPUNode),
-		DPUName:          refName(entry.DPU),
-		Host:             entryHostName(entry),
-		TenantNodeName:   node,
-		DPUPhase:         entry.DPUPhase,
-		BareMetalHostRef: mappedRef(bmhGVK, entry.BMH),
-		AgentRef:         mappedRef(agentGVK, entry.Agent),
-		AgentMachineRef:  mappedRef(agentMachineGVK, entry.AgentMachine),
-		MachineRef:       mappedRef(machineGVK, entry.Machine),
-		HoldRef:          mappedRef(provisioningv1alpha1.DPUNodeMaintenanceGroupVersionKind, entry.HoldRef),
-		Conditions: []metav1.Condition{
-			withTransition(mappedCondition(entry, generation), current, now),
-			withTransition(rebootCondition(entry, generation), current, now),
-			withTransition(rebootFailedCondition(entry, generation), current, now),
-			withTransition(holdCondition(entry, generation), current, now),
-			stableTransition(reprovisionCondition(entry, generation), current, now),
-		},
+	for i := range status.Conditions {
+		condition := status.Conditions[i]
+		condition.ObservedGeneration = generation
+		if condition.Type == operatorv1alpha1.DPUHostMappingConditionReprovisionPending {
+			condition = stableTransition(condition, current, now)
+		} else {
+			condition = withTransition(condition, current, now)
+		}
+		status.Conditions[i] = condition
 	}
-}
-
-func refName(ref *SourceRef) string {
-	if ref == nil {
-		return ""
-	}
-	return ref.Name
+	return status
 }
 
 func mappedRef(gvk schema.GroupVersionKind, ref *SourceRef) *operatorv1alpha1.MappedObjectReference {
@@ -254,51 +228,23 @@ func mappedRef(gvk schema.GroupVersionKind, ref *SourceRef) *operatorv1alpha1.Ma
 	}
 }
 
-// mappedCondition derives the status from the reason: Synced is True,
-// NodeJoining and AgentUnbound (waiting on the tenant) are Unknown, every other
-// reason is False. The console groups rows from status and reason itself.
-func mappedCondition(entry *HostMapEntry, generation int64) metav1.Condition {
-	status := metav1.ConditionFalse
-	switch entry.Reason {
-	case ReasonSynced:
-		status = metav1.ConditionTrue
-	case ReasonNodeJoining, ReasonAgentUnbound:
-		status = metav1.ConditionUnknown
-	}
-	message := entry.Detail
-	if message == "" && entry.Reason == ReasonSynced {
-		message = fmt.Sprintf("host %s is node %s in cluster %s", entryHostName(entry), entry.Node, entry.Cluster)
-	}
-	return metav1.Condition{
-		Type:               operatorv1alpha1.DPUHostMappingConditionMapped,
-		Status:             status,
-		Reason:             entry.Reason,
-		Message:            message,
-		ObservedGeneration: generation,
-	}
-}
-
 // rebootCondition is independent of the mapping health. While DPF asks for a
 // reboot, lastTransitionTime is DPF's own request time when DPF records one;
 // otherwise withTransition stamps when the projector first saw the request.
-func rebootCondition(entry *HostMapEntry, generation int64) metav1.Condition {
-	if !entry.RebootRequired {
-		return metav1.Condition{
-			Type:               operatorv1alpha1.DPUHostMappingConditionRebootRequired,
-			Status:             metav1.ConditionFalse,
-			Reason:             operatorv1alpha1.DPUHostMappingReasonNoRebootRequested,
-			ObservedGeneration: generation,
-		}
-	}
+func rebootCondition(node *provisioningv1alpha1.DPUNode) metav1.Condition {
 	condition := metav1.Condition{
-		Type:               operatorv1alpha1.DPUHostMappingConditionRebootRequired,
-		Status:             metav1.ConditionTrue,
-		Reason:             operatorv1alpha1.DPUHostMappingReasonExternalRebootRequested,
-		Message:            rebootRequestedMessage,
-		ObservedGeneration: generation,
+		Type:   operatorv1alpha1.DPUHostMappingConditionRebootRequired,
+		Status: metav1.ConditionFalse,
+		Reason: operatorv1alpha1.DPUHostMappingReasonNoRebootRequested,
 	}
-	if entry.Since != nil {
-		condition.LastTransitionTime = entry.Since.Rfc3339Copy()
+	if !IsLiveRequest(node) {
+		return condition
+	}
+	condition.Status = metav1.ConditionTrue
+	condition.Reason = operatorv1alpha1.DPUHostMappingReasonExternalRebootRequested
+	condition.Message = rebootRequestedMessage
+	if since, ok := liveSince(node); ok {
+		condition.LastTransitionTime = since.Rfc3339Copy()
 	}
 	return condition
 }
@@ -306,21 +252,25 @@ func rebootCondition(entry *HostMapEntry, generation int64) metav1.Condition {
 // DPF's free-form reason must fit the Kubernetes condition reason schema.
 var validRebootReason = regexp.MustCompile(`^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$`)
 
-func rebootFailedCondition(entry *HostMapEntry, generation int64) metav1.Condition {
+func rebootFailedCondition(dpu *provisioningv1alpha1.DPU) metav1.Condition {
 	condition := metav1.Condition{
-		Type:               operatorv1alpha1.DPUHostMappingConditionRebootFailed,
-		Status:             metav1.ConditionFalse,
-		Reason:             "NoRebootFailure",
-		ObservedGeneration: generation,
+		Type:   operatorv1alpha1.DPUHostMappingConditionRebootFailed,
+		Status: metav1.ConditionFalse,
+		Reason: "NoRebootFailure",
 	}
-	if reason := entry.RebootFailureReason; reason != "" {
-		condition.Status = metav1.ConditionTrue
-		condition.Reason = reason
-		if len(reason) > 1024 || !validRebootReason.MatchString(reason) {
-			condition.Reason = "RebootFailed"
-		}
-		condition.Message = "Check the DPU's status.rebootStatus and verify host power before retrying."
+	if dpu == nil || dpu.Status.RebootStatus == nil || dpu.Status.RebootStatus.Phase != provisioningv1alpha1.RebootStatusFailed {
+		return condition
 	}
+	reason := dpu.Status.RebootStatus.Reason
+	if reason == "" {
+		reason = "RebootFailed"
+	}
+	condition.Status = metav1.ConditionTrue
+	condition.Reason = reason
+	if len(reason) > 1024 || !validRebootReason.MatchString(reason) {
+		condition.Reason = "RebootFailed"
+	}
+	condition.Message = "Check the DPU's status.rebootStatus and verify host power before retrying."
 	return condition
 }
 
@@ -331,22 +281,21 @@ func rebootFailedCondition(entry *HostMapEntry, generation int64) metav1.Conditi
 // its message only says how to restore the hold, never how to release it.
 // lastTransitionTime is when the projector first observed the status, because
 // DPF does not record a time for the hold.
-func holdCondition(entry *HostMapEntry, generation int64) metav1.Condition {
+func holdCondition(obj *operatorv1alpha1.DPUHostMapping, hold HoldState, holdValue string) metav1.Condition {
 	condition := metav1.Condition{
-		Type:               operatorv1alpha1.DPUHostMappingConditionProvisioningOnHold,
-		Status:             metav1.ConditionFalse,
-		ObservedGeneration: generation,
+		Type:   operatorv1alpha1.DPUHostMappingConditionProvisioningOnHold,
+		Status: metav1.ConditionFalse,
 	}
-	if entry.Hold == HoldNone {
+	if hold == HoldNone {
 		condition.Reason = operatorv1alpha1.DPUHostMappingReasonNoHold
 		return condition
 	}
-	hold := holdName(entry.HoldRef)
-	switch entry.Hold {
+	maintenance := holdName(obj.Status.HoldRef)
+	switch hold {
 	case HoldArmed:
 		condition.Status = metav1.ConditionTrue
 		condition.Reason = operatorv1alpha1.DPUHostMappingReasonNodeEffectHold
-		condition.Message = armedMessage + " " + drainGuidance(entry)
+		condition.Message = armedMessage + " " + drainGuidance(obj)
 	case HoldError:
 		condition.Status = metav1.ConditionUnknown
 		condition.Reason = operatorv1alpha1.DPUHostMappingReasonHoldError
@@ -354,13 +303,13 @@ func holdCondition(entry *HostMapEntry, generation int64) metav1.Condition {
 			"The %s value %s on DPUNodeMaintenance %s cannot be parsed as a boolean, so DPF stops at this hold "+
 				"with an error and the hold state is unknown. Set %s=true to restore the hold; once this row reports "+
 				"NodeEffectHold, follow its drain guidance before any release.",
-			NodeEffectHoldAnnotation, quotedHoldValue(entry.HoldValue), hold, NodeEffectHoldAnnotation)
+			NodeEffectHoldAnnotation, quotedHoldValue(holdValue), maintenance, NodeEffectHoldAnnotation)
 	case HoldPending:
 		condition.Reason = operatorv1alpha1.DPUHostMappingReasonHoldPending
 		condition.Message = fmt.Sprintf(
 			"DPF created DPUNodeMaintenance %s but has not armed the hold yet. "+
 				"Do not set %s=false now: DPF never overwrites a value that is already false, so it would bypass the hold.",
-			hold, NodeEffectHoldAnnotation)
+			maintenance, NodeEffectHoldAnnotation)
 	case HoldReleased:
 		condition.Reason = operatorv1alpha1.DPUHostMappingReasonHoldReleased
 		condition.Message = "The hold is released or the maintenance is applied, and DPF may still be working on this host. " +
@@ -372,14 +321,14 @@ func holdCondition(entry *HostMapEntry, generation int64) metav1.Condition {
 				"DPF skips the deletion and the DPU stays parked in DPUNodeMaintenanceDeleting. Drain the host, "+
 				"then remove this DPU from the maintenance's requestors or delete the DPU; DPF then finishes the "+
 				"deletion and creates a new hold for the replacement, which is released normally.",
-			hold)
+			maintenance)
 	case HoldSkipped:
 		condition.Reason = operatorv1alpha1.DPUHostMappingReasonHoldSkipped
 		condition.Message = fmt.Sprintf(
 			"This DPU is not held: DPUNodeMaintenance %s had already applied its node effect before the DPU was "+
 				"created, and DPF ignores the hold annotation from then on. Its host may not have been drained; "+
 				"check the host and its tenant node now.",
-			hold)
+			maintenance)
 	}
 	return condition
 }
@@ -404,12 +353,12 @@ const armedMessage = "DPF is holding this DPU before any disruptive work."
 // Only a Synced mapping names a Node; every other reason says what attribution
 // can and cannot prove. A Synced row always has a cluster and a Node, so
 // neither is re-checked here.
-func drainGuidance(entry *HostMapEntry) string {
-	release := fmt.Sprintf("%s=false on DPUNodeMaintenance %s", NodeEffectHoldAnnotation, holdName(entry.HoldRef))
-	switch entry.Reason {
+func drainGuidance(obj *operatorv1alpha1.DPUHostMapping) string {
+	release := fmt.Sprintf("%s=false on DPUNodeMaintenance %s", NodeEffectHoldAnnotation, holdName(obj.Status.HoldRef))
+	switch mappedReason(obj) {
 	case ReasonSynced:
 		return fmt.Sprintf("Confirm that node %s in cluster %s is drained, then release the hold by setting %s.",
-			entry.Node, entry.Cluster, release)
+			obj.Status.TenantNodeName, obj.Status.Cluster, release)
 	case ReasonAgentUnbound, ReasonUnmapped:
 		return "No tenant Node was identified. Before releasing the hold, resolve the mapping and follow its drain guidance, " +
 			"independently identify and drain the affected Node, or confirm the server is unused. To release the hold, set " + release + "."
@@ -420,22 +369,25 @@ func drainGuidance(entry *HostMapEntry) string {
 	default:
 		// Invalid, AgentMissing or NodeJoining. A broken Machine link keeps
 		// the cluster the chain resolved, so the hint can name it.
-		return "A tenant Node may run on this host" + clusterHint(entry) + "; identify and drain it out of band, " +
+		return "A tenant Node may run on this host" + clusterHint(obj) + "; identify and drain it out of band, " +
 			"then release the hold by setting " + release + "."
 	}
 }
 
-func clusterHint(entry *HostMapEntry) string {
-	if entry.Cluster == "" {
+func clusterHint(obj *operatorv1alpha1.DPUHostMapping) string {
+	if obj.Status.Cluster == "" {
 		return ""
 	}
-	return " (cluster " + entry.Cluster + ")"
+	return " (cluster " + obj.Status.Cluster + ")"
 }
 
 // holdName names a DPUNodeMaintenance the operator read the hold from. Only
-// call it when the entry has one: every hold state except HoldNone comes from a
-// DPUNodeMaintenance that applyHold found.
-func holdName(ref *SourceRef) string {
+// call it when the object has one: every hold state except HoldNone comes from
+// a DPUNodeMaintenance that applyHold found.
+func holdName(ref *operatorv1alpha1.MappedObjectReference) string {
+	if ref == nil {
+		return ""
+	}
 	return ref.Namespace + "/" + ref.Name
 }
 
@@ -451,25 +403,28 @@ var outdatedReasons = []string{
 // until the DPU object is deleted, so the row is the warning that a drain is
 // needed before that delete. When the hold object is already applied, a
 // replacement DPU would not be held at all, and the message says so.
-func reprovisionCondition(entry *HostMapEntry, generation int64) metav1.Condition {
-	if entry.Outdated == nil {
+func reprovisionCondition(
+	obj *operatorv1alpha1.DPUHostMapping,
+	outdated *provisioningv1alpha1.DPUOutdated,
+	holdOutlivesDPU bool,
+) metav1.Condition {
+	if outdated == nil {
 		return metav1.Condition{
-			Type:               operatorv1alpha1.DPUHostMappingConditionReprovisionPending,
-			Status:             metav1.ConditionFalse,
-			Reason:             operatorv1alpha1.DPUHostMappingReasonUpToDate,
-			ObservedGeneration: generation,
+			Type:   operatorv1alpha1.DPUHostMappingConditionReprovisionPending,
+			Status: metav1.ConditionFalse,
+			Reason: operatorv1alpha1.DPUHostMappingReasonUpToDate,
 		}
 	}
-	reason := entry.Outdated.Reason
+	reason := outdated.Reason
 	if !slices.Contains(outdatedReasons, reason) {
 		reason = operatorv1alpha1.DPUHostMappingReasonOutdated
 	}
-	message := entry.Outdated.Message
-	if entry.HoldOutlivesDPU {
+	message := outdated.Message
+	if holdOutlivesDPU {
 		warning := fmt.Sprintf(
 			"Warning: DPUNodeMaintenance %s already has its node effect applied and stays while requestors remain. "+
 				"Deleting this DPU now lets its replacement skip the hold; drain the host before deleting the DPU.",
-			holdName(entry.HoldRef))
+			holdName(obj.Status.HoldRef))
 		if message == "" {
 			message = warning
 		} else {
@@ -477,14 +432,13 @@ func reprovisionCondition(entry *HostMapEntry, generation int64) metav1.Conditio
 		}
 	}
 	condition := metav1.Condition{
-		Type:               operatorv1alpha1.DPUHostMappingConditionReprovisionPending,
-		Status:             metav1.ConditionTrue,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: generation,
+		Type:    operatorv1alpha1.DPUHostMappingConditionReprovisionPending,
+		Status:  metav1.ConditionTrue,
+		Reason:  reason,
+		Message: message,
 	}
-	if !entry.Outdated.TimeStamp.IsZero() {
-		condition.LastTransitionTime = entry.Outdated.TimeStamp.Rfc3339Copy()
+	if !outdated.TimeStamp.IsZero() {
+		condition.LastTransitionTime = outdated.TimeStamp.Rfc3339Copy()
 	}
 	return condition
 }

@@ -558,10 +558,11 @@ func TestMappedConditionStatusFollowsTheReason(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.reason, func(t *testing.T) {
-			got := mappedCondition(&HostMapEntry{Reason: test.reason}, 3)
-			if got.Status != test.want || got.Reason != test.reason || got.ObservedGeneration != 3 {
-				t.Fatalf("Mapped = %s/%s gen %d, want %s/%s gen 3",
-					got.Status, got.Reason, got.ObservedGeneration, test.want, test.reason)
+			obj := mappingFor(test.reason, "", "")
+			status := (&Reconciler{}).projectionStatus(obj.Status, nil, 3)
+			got := meta.FindStatusCondition(status.Conditions, operatorv1alpha1.DPUHostMappingConditionMapped)
+			if got == nil || got.Status != test.want || got.Reason != test.reason || got.ObservedGeneration != 3 {
+				t.Fatalf("Mapped = %#v, want %s/%s gen 3", got, test.want, test.reason)
 			}
 		})
 	}
@@ -572,7 +573,8 @@ func TestProjectionStatusPublishesNodeOnlyWhenSynced(t *testing.T) {
 	r := &Reconciler{}
 	for _, reason := range []string{ReasonSynced, ReasonInvalid, ReasonAmbiguous, ReasonNodeJoining} {
 		t.Run(reason, func(t *testing.T) {
-			status := r.projectionStatus(&HostMapEntry{Reason: reason, Node: testNodeName}, nil, 1)
+			obj := mappingFor(reason, "", testNodeName)
+			status := r.projectionStatus(obj.Status, nil, 1)
 			if want := map[bool]string{true: testNodeName}[reason == ReasonSynced]; status.TenantNodeName != want {
 				t.Fatalf("node = %q, want %q", status.TenantNodeName, want)
 			}

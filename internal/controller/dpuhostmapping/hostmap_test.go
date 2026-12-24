@@ -5,11 +5,21 @@ import (
 	"testing"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
+	operatorv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const testClusterName = "tenant"
 
-func resolveFor(t *testing.T, fixture hostFixture) []HostMapEntry {
+func mappedDetail(obj *operatorv1alpha1.DPUHostMapping) string {
+	if condition := meta.FindStatusCondition(obj.Status.Conditions, operatorv1alpha1.DPUHostMappingConditionMapped); condition != nil {
+		return condition.Message
+	}
+	return ""
+}
+
+func resolveFor(t *testing.T, fixture hostFixture) []operatorv1alpha1.DPUHostMapping {
 	t.Helper()
 	r, _ := newReconciler(t, fixtureObjects(fixture)...)
 	entries, err := r.resolveEntries(context.Background())
@@ -25,28 +35,28 @@ func TestResolveEntriesStatuses(t *testing.T) {
 		mutate      func(*hostFixture)
 		wantStatus  string
 		wantCluster string
-		check       func(*testing.T, HostMapEntry)
+		check       func(*testing.T, operatorv1alpha1.DPUHostMapping)
 	}{
 		{
 			name:        "synced",
 			mutate:      func(f *hostFixture) { f.live = false },
 			wantStatus:  ReasonSynced,
 			wantCluster: testClusterName,
-			check: func(t *testing.T, entry HostMapEntry) {
-				if entry.BMH == nil || entry.BMH.Name != testBMHName {
-					t.Fatalf("bmh = %#v", entry.BMH)
+			check: func(t *testing.T, entry operatorv1alpha1.DPUHostMapping) {
+				if entry.Status.BareMetalHostRef == nil || entry.Status.BareMetalHostRef.Name != testBMHName {
+					t.Fatalf("bmh = %#v", entry.Status.BareMetalHostRef)
 				}
-				if entry.Agent == nil || entry.Agent.Name != "agent-1" {
-					t.Fatalf("agent = %#v", entry.Agent)
+				if entry.Status.AgentRef == nil || entry.Status.AgentRef.Name != "agent-1" {
+					t.Fatalf("agent = %#v", entry.Status.AgentRef)
 				}
-				if entry.Machine == nil || entry.Machine.Name != "tenant-workers-zjx7t-6xq4z" {
-					t.Fatalf("machine = %#v", entry.Machine)
+				if entry.Status.MachineRef == nil || entry.Status.MachineRef.Name != "tenant-workers-zjx7t-6xq4z" {
+					t.Fatalf("machine = %#v", entry.Status.MachineRef)
 				}
-				if entry.Node != testNodeName {
-					t.Fatalf("node = %q", entry.Node)
+				if entry.Status.TenantNodeName != testNodeName {
+					t.Fatalf("node = %q", entry.Status.TenantNodeName)
 				}
-				if entryHostName(&entry) != testBMHName {
-					t.Fatalf("host = %q", entryHostName(&entry))
+				if entry.Status.Host != testBMHName {
+					t.Fatalf("host = %q", entry.Status.Host)
 				}
 			},
 		},
@@ -55,12 +65,13 @@ func TestResolveEntriesStatuses(t *testing.T) {
 			mutate:      func(f *hostFixture) {},
 			wantStatus:  ReasonSynced,
 			wantCluster: testClusterName,
-			check: func(t *testing.T, entry HostMapEntry) {
-				if entry.Since == nil {
-					t.Fatal("since missing for a live reboot")
+			check: func(t *testing.T, entry operatorv1alpha1.DPUHostMapping) {
+				reboot := condition(t, &entry, operatorv1alpha1.DPUHostMappingConditionRebootRequired)
+				if reboot.LastTransitionTime.IsZero() {
+					t.Fatal("request time missing for a live reboot")
 				}
-				if !entry.RebootRequired {
-					t.Fatal("rebootRequired = false")
+				if reboot.Status != metav1.ConditionTrue {
+					t.Fatalf("RebootRequired = %s, want True", reboot.Status)
 				}
 			},
 		},
@@ -73,8 +84,8 @@ func TestResolveEntriesStatuses(t *testing.T) {
 			},
 			wantStatus:  ReasonUnmapped,
 			wantCluster: "",
-			check: func(t *testing.T, entry HostMapEntry) {
-				if entry.BMH != nil || entry.Agent != nil || entryHostName(&entry) != "" {
+			check: func(t *testing.T, entry operatorv1alpha1.DPUHostMapping) {
+				if entry.Status.BareMetalHostRef != nil || entry.Status.AgentRef != nil || entry.Status.Host != "" {
 					t.Fatalf("unexpected refs: %#v", entry)
 				}
 			},
@@ -90,12 +101,12 @@ func TestResolveEntriesStatuses(t *testing.T) {
 			mutate:      func(f *hostFixture) { f.omitAgent = true; f.live = false },
 			wantStatus:  ReasonAgentMissing,
 			wantCluster: "",
-			check: func(t *testing.T, entry HostMapEntry) {
-				if entry.BMH == nil || entry.Agent != nil {
+			check: func(t *testing.T, entry operatorv1alpha1.DPUHostMapping) {
+				if entry.Status.BareMetalHostRef == nil || entry.Status.AgentRef != nil {
 					t.Fatalf("refs = %#v", entry)
 				}
-				if entryHostName(&entry) != testBMHName {
-					t.Fatalf("host = %q, want the BMH name", entryHostName(&entry))
+				if entry.Status.Host != testBMHName {
+					t.Fatalf("host = %q, want the BMH name", entry.Status.Host)
 				}
 			},
 		},
@@ -104,14 +115,14 @@ func TestResolveEntriesStatuses(t *testing.T) {
 			mutate:      func(f *hostFixture) { f.agentUnbound = true; f.live = false },
 			wantStatus:  ReasonAgentUnbound,
 			wantCluster: "",
-			check: func(t *testing.T, entry HostMapEntry) {
-				if entry.Agent == nil {
-					t.Fatalf("agent = %#v", entry.Agent)
+			check: func(t *testing.T, entry operatorv1alpha1.DPUHostMapping) {
+				if entry.Status.AgentRef == nil {
+					t.Fatalf("agent = %#v", entry.Status.AgentRef)
 				}
-				if entryHostName(&entry) != testBMHName {
-					t.Fatalf("host = %q, want the Agent's bmh label", entryHostName(&entry))
+				if entry.Status.Host != testBMHName {
+					t.Fatalf("host = %q, want the Agent's bmh label", entry.Status.Host)
 				}
-				if entry.AgentMachine != nil || entry.Machine != nil {
+				if entry.Status.AgentMachineRef != nil || entry.Status.MachineRef != nil {
 					t.Fatalf("machine chain should not be traversed: %#v", entry)
 				}
 			},
@@ -121,10 +132,10 @@ func TestResolveEntriesStatuses(t *testing.T) {
 			mutate:      func(f *hostFixture) { f.agentUnbound = true; f.omitAgentMach = true; f.live = false },
 			wantStatus:  ReasonAgentUnbound,
 			wantCluster: "",
-			check: func(t *testing.T, entry HostMapEntry) {
+			check: func(t *testing.T, entry operatorv1alpha1.DPUHostMapping) {
 				// The tenant is resolved before the chain, so the missing
 				// AgentMachine never competes with AgentUnbound.
-				if entry.AgentMachine != nil || entry.Machine != nil {
+				if entry.Status.AgentMachineRef != nil || entry.Status.MachineRef != nil {
 					t.Fatalf("machine chain should not be traversed: %#v", entry)
 				}
 			},
@@ -134,8 +145,8 @@ func TestResolveEntriesStatuses(t *testing.T) {
 			mutate:      func(f *hostFixture) { f.omitNodeRef = true; f.live = false },
 			wantStatus:  ReasonNodeJoining,
 			wantCluster: testClusterName,
-			check: func(t *testing.T, entry HostMapEntry) {
-				if entry.Machine == nil || entry.Node != "" {
+			check: func(t *testing.T, entry operatorv1alpha1.DPUHostMapping) {
+				if entry.Status.MachineRef == nil || entry.Status.TenantNodeName != "" {
 					t.Fatalf("refs = %#v", entry)
 				}
 			},
@@ -145,8 +156,8 @@ func TestResolveEntriesStatuses(t *testing.T) {
 			mutate:      func(f *hostFixture) { f.dpuMode = testNICMode; f.omitDPU = true; f.live = false },
 			wantStatus:  ReasonSynced,
 			wantCluster: testClusterName,
-			check: func(t *testing.T, entry HostMapEntry) {
-				if entry.DPUMode != testNICMode || entry.DPU != nil || entry.Node != testNodeName {
+			check: func(t *testing.T, entry operatorv1alpha1.DPUHostMapping) {
+				if entry.Status.DPUMode != testNICMode || entry.Status.DPUName != "" || entry.Status.TenantNodeName != testNodeName {
 					t.Fatalf("entry = %#v, want a NIC-mode card mapped without a DPU", entry)
 				}
 			},
@@ -156,8 +167,8 @@ func TestResolveEntriesStatuses(t *testing.T) {
 			mutate:      func(f *hostFixture) { f.deviceNotReady = true; f.live = false },
 			wantStatus:  ReasonUnmapped,
 			wantCluster: "",
-			check: func(t *testing.T, entry HostMapEntry) {
-				if entry.BMH != nil || entry.Agent != nil || entry.Node != "" {
+			check: func(t *testing.T, entry operatorv1alpha1.DPUHostMapping) {
+				if entry.Status.BareMetalHostRef != nil || entry.Status.AgentRef != nil || entry.Status.TenantNodeName != "" {
 					t.Fatalf("entry = %#v, want no automatic match before Ready", entry)
 				}
 			},
@@ -168,8 +179,8 @@ func TestResolveEntriesStatuses(t *testing.T) {
 			mutate:      func(f *hostFixture) { f.omitObservedSerial = true; f.live = false },
 			wantStatus:  ReasonUnmapped,
 			wantCluster: "",
-			check: func(t *testing.T, entry HostMapEntry) {
-				if entry.BMH != nil || entry.Serial != testSerial {
+			check: func(t *testing.T, entry operatorv1alpha1.DPUHostMapping) {
+				if entry.Status.BareMetalHostRef != nil || entry.Status.Serial != testSerial {
 					t.Fatalf("entry = %#v, want the card visible by its spec serial and unmatched", entry)
 				}
 			},
@@ -191,11 +202,11 @@ func TestResolveEntriesStatuses(t *testing.T) {
 				t.Fatalf("entries = %#v, want one", entries)
 			}
 			entry := entries[0]
-			if entry.Reason != test.wantStatus {
-				t.Fatalf("status = %q, want %q (%s)", entry.Reason, test.wantStatus, entry.Detail)
+			if mappedReason(&entry) != test.wantStatus {
+				t.Fatalf("status = %q, want %q (%s)", mappedReason(&entry), test.wantStatus, mappedDetail(&entry))
 			}
-			if entry.Cluster != test.wantCluster {
-				t.Fatalf("cluster = %q, want %q", entry.Cluster, test.wantCluster)
+			if entry.Status.Cluster != test.wantCluster {
+				t.Fatalf("cluster = %q, want %q", entry.Status.Cluster, test.wantCluster)
 			}
 			if test.check != nil {
 				test.check(t, entry)
@@ -221,7 +232,7 @@ func TestResolveEntriesMatchesOnlyFirmwareInventory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Reason != ReasonUnmapped || entries[0].BMH != nil {
+	if len(entries) != 1 || mappedReason(&entries[0]) != ReasonUnmapped || entries[0].Status.BareMetalHostRef != nil {
 		t.Fatalf("entries = %#v, want Unmapped without firmware inventory", entries)
 	}
 }

@@ -6,6 +6,7 @@ import (
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	operatorv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/hostmapping"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -61,7 +62,7 @@ func TestResolveEntriesDuplicateExplicitClaimsAreAmbiguous(t *testing.T) {
 		t.Fatalf("entries = %#v, want one", entries)
 	}
 	entry := entries[0]
-	if entry.Reason != ReasonAmbiguous || entry.BMH != nil || entryHostName(&entry) != "" || entry.Cluster != "" {
+	if mappedReason(&entry) != ReasonAmbiguous || entry.Status.BareMetalHostRef != nil || entry.Status.Host != "" || entry.Status.Cluster != "" {
 		t.Fatalf("entry = %#v, want Ambiguous with no host", entry)
 	}
 }
@@ -73,7 +74,7 @@ func TestResolveEntriesAnnotatedBMHIsNotUsedForFirmwareFallback(t *testing.T) {
 	// another node. Neither the claim nor the inventory may resolve this card.
 	fixture.bmhDPUNode = "another-node"
 	entry := resolveOne(t, fixture)
-	if entry.Reason != ReasonUnmapped || entry.BMH != nil || entryHostName(&entry) != "" {
+	if mappedReason(&entry) != ReasonUnmapped || entry.Status.BareMetalHostRef != nil || entry.Status.Host != "" {
 		t.Fatalf("entry = %#v, want Unmapped", entry)
 	}
 }
@@ -83,7 +84,7 @@ func TestResolveEntriesHFCRequiresTheCurrentBMHOwner(t *testing.T) {
 	fixture.live = false
 	fixture.hfcOwnerUID = "previous-bmh-uid"
 	entry := resolveOne(t, fixture)
-	if entry.Reason != ReasonUnmapped || entry.BMH != nil {
+	if mappedReason(&entry) != ReasonUnmapped || entry.Status.BareMetalHostRef != nil {
 		t.Fatalf("entry = %#v, want Unmapped for a stale owner", entry)
 	}
 }
@@ -97,7 +98,7 @@ func TestResolveEntriesHFCArrivesLateAndDisappears(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Reason != ReasonUnmapped {
+	if len(entries) != 1 || mappedReason(&entries[0]) != ReasonUnmapped {
 		t.Fatalf("entries = %#v, want Unmapped before HFC exists", entries)
 	}
 
@@ -113,7 +114,7 @@ func TestResolveEntriesHFCArrivesLateAndDisappears(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Reason != ReasonSynced || entries[0].BMH == nil {
+	if len(entries) != 1 || mappedReason(&entries[0]) != ReasonSynced || entries[0].Status.BareMetalHostRef == nil {
 		t.Fatalf("entries = %#v, want Synced once HFC exists", entries)
 	}
 
@@ -124,7 +125,7 @@ func TestResolveEntriesHFCArrivesLateAndDisappears(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Reason != ReasonUnmapped || entries[0].BMH != nil || entryHostName(&entries[0]) != "" {
+	if len(entries) != 1 || mappedReason(&entries[0]) != ReasonUnmapped || entries[0].Status.BareMetalHostRef != nil || entries[0].Status.Host != "" {
 		t.Fatalf("entries = %#v, want the stale host cleared after HFC deletion", entries)
 	}
 }
@@ -138,11 +139,11 @@ func TestResolveEntriesWithoutTheFirmwareAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Reason != ReasonUnmapped || entries[0].BMH != nil {
+	if len(entries) != 1 || mappedReason(&entries[0]) != ReasonUnmapped || entries[0].Status.BareMetalHostRef != nil {
 		t.Fatalf("entries = %#v, want Unmapped without the optional API", entries)
 	}
-	if entries[0].Detail != "the HostFirmwareComponents API is not installed" {
-		t.Fatalf("detail = %q, want the missing API reason", entries[0].Detail)
+	if mappedDetail(&entries[0]) != "the HostFirmwareComponents API is not installed" {
+		t.Fatalf("detail = %q, want the missing API reason", mappedDetail(&entries[0]))
 	}
 }
 
@@ -167,7 +168,7 @@ func TestResolveEntriesSkipsDeletedBMHs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Reason != ReasonUnmapped || entries[0].BMH != nil {
+	if len(entries) != 1 || mappedReason(&entries[0]) != ReasonUnmapped || entries[0].Status.BareMetalHostRef != nil {
 		t.Fatalf("entries = %#v, want a deleted BMH ignored", entries)
 	}
 }
@@ -206,17 +207,15 @@ func TestResolveEntriesOneCardsMatchDoesNotAttributeItsSibling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	byDevice := make(map[string]HostMapEntry, len(entries))
+	byDevice := make(map[string]operatorv1alpha1.DPUHostMapping, len(entries))
 	for _, entry := range entries {
-		if entry.Device != nil {
-			byDevice[entry.Device.Name] = entry
-		}
+		byDevice[entry.Name] = entry
 	}
 	first, second := byDevice[testDeviceName], byDevice["mt2536600emk"]
-	if first.Reason != ReasonSynced || first.Node != testNodeName {
+	if mappedReason(&first) != ReasonSynced || first.Status.TenantNodeName != testNodeName {
 		t.Fatalf("first = %#v, want its own Synced match", first)
 	}
-	if second.Reason != ReasonUnmapped || second.BMH != nil || second.Node != "" {
+	if mappedReason(&second) != ReasonUnmapped || second.Status.BareMetalHostRef != nil || second.Status.TenantNodeName != "" {
 		t.Fatalf("second = %#v, want Unmapped, not its sibling's host", second)
 	}
 }
@@ -231,11 +230,11 @@ func TestResolveEntriesExplicitTakeoverAndRemoval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].BMH == nil || entries[0].BMH.Name != "takeover-host" {
+	if len(entries) != 1 || entries[0].Status.BareMetalHostRef == nil || entries[0].Status.BareMetalHostRef.Name != "takeover-host" {
 		t.Fatalf("entries = %#v, want the explicit BMH to take over", entries)
 	}
-	if entries[0].Reason != ReasonAgentMissing {
-		t.Fatalf("reason = %s, want AgentMissing for the takeover host", entries[0].Reason)
+	if mappedReason(&entries[0]) != ReasonAgentMissing {
+		t.Fatalf("reason = %s, want AgentMissing for the takeover host", mappedReason(&entries[0]))
 	}
 
 	// Removing the explicit association returns the card to its firmware match.
@@ -247,7 +246,7 @@ func TestResolveEntriesExplicitTakeoverAndRemoval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].BMH == nil || entries[0].BMH.Name != testBMHName || entries[0].Reason != ReasonSynced {
+	if len(entries) != 1 || entries[0].Status.BareMetalHostRef == nil || entries[0].Status.BareMetalHostRef.Name != testBMHName || mappedReason(&entries[0]) != ReasonSynced {
 		t.Fatalf("entries = %#v, want the firmware match after the claim is removed", entries)
 	}
 }
@@ -263,7 +262,7 @@ func TestResolveEntriesResourceIDsAndPartialSerialsDoNotMatch(t *testing.T) {
 		fixture.live = false
 		fixture.hfcComponents = components
 		entry := resolveOne(t, fixture)
-		if entry.Reason != ReasonUnmapped || entry.BMH != nil {
+		if mappedReason(&entry) != ReasonUnmapped || entry.Status.BareMetalHostRef != nil {
 			t.Fatalf("components %q: entry = %#v, want Unmapped", components, entry)
 		}
 	}
@@ -284,10 +283,10 @@ func TestResolveEntriesAgentChurnClearsTheWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Reason != ReasonAgentMissing || entries[0].Node != "" || entries[0].Cluster != "" {
+	if len(entries) != 1 || mappedReason(&entries[0]) != ReasonAgentMissing || entries[0].Status.TenantNodeName != "" || entries[0].Status.Cluster != "" {
 		t.Fatalf("entries = %#v, want AgentMissing and a cleared worker", entries)
 	}
-	if entries[0].BMH == nil || entryHostName(&entries[0]) != testBMHName {
+	if entries[0].Status.BareMetalHostRef == nil || entries[0].Status.Host != testBMHName {
 		t.Fatalf("entries = %#v, want the known host retained", entries)
 	}
 }
@@ -340,7 +339,7 @@ func TestResolveEntriesShadowDPUNodeMakesExplicitClaimAmbiguous(t *testing.T) {
 		t.Fatalf("entries = %#v, want only the card row", entries)
 	}
 	card := entries[0]
-	if card.Device == nil || card.Reason != ReasonAmbiguous || card.BMH != nil || card.Node != "" {
+	if card.Name != testDeviceName || mappedReason(&card) != ReasonAmbiguous || card.Status.BareMetalHostRef != nil || card.Status.TenantNodeName != "" {
 		t.Fatalf("card = %#v, want Ambiguous with no host or worker", card)
 	}
 }

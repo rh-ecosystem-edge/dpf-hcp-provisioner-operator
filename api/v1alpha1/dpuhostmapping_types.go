@@ -140,8 +140,7 @@ type DPUHostMappingStatus struct {
 	// DPU, for example before provisioning or after the DPU is deleted.
 	// +optional
 	DPUName string `json:"dpuName,omitempty"`
-	// Host is the BareMetalHost name. It is kept from the Agent's BMH label
-	// when the BareMetalHost object is gone.
+	// Host is the BareMetalHost name.
 	// +optional
 	Host string `json:"host,omitempty"`
 	// TenantNodeName identifies the worker in the tenant cluster. It is set only

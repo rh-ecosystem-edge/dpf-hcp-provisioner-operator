@@ -14,7 +14,7 @@ import (
 
 const unmappedTestSerial = "OTHER"
 
-func resolveOne(t *testing.T, fixture hostFixture) HostMapEntry {
+func resolveOne(t *testing.T, fixture hostFixture) operatorv1alpha1.DPUHostMapping {
 	t.Helper()
 	r, _ := newReconciler(t, fixtureObjects(fixture)...)
 	entries, err := r.resolveEntries(context.Background())
@@ -34,17 +34,17 @@ func TestResolveLinkExplicitAssociationDoesNotNeedDiscovery(t *testing.T) {
 	fixture.omitObservedSerial = true
 	fixture.bmhDPUNode = testDPUNodeName
 	entry := resolveOne(t, fixture)
-	if entry.Reason != ReasonSynced || entry.Cluster != testClusterName {
+	if mappedReason(&entry) != ReasonSynced || entry.Status.Cluster != testClusterName {
 		t.Fatalf("entry = %#v, want Synced in tenant", entry)
 	}
-	if entry.Agent == nil || entry.Agent.Name != "agent-1" {
-		t.Fatalf("agent = %#v", entry.Agent)
+	if entry.Status.AgentRef == nil || entry.Status.AgentRef.Name != "agent-1" {
+		t.Fatalf("agent = %#v", entry.Status.AgentRef)
 	}
-	if entry.BMH == nil || entry.BMH.Name != testBMHName {
-		t.Fatalf("bmh = %#v, want the explicitly associated BMH", entry.BMH)
+	if entry.Status.BareMetalHostRef == nil || entry.Status.BareMetalHostRef.Name != testBMHName {
+		t.Fatalf("bmh = %#v, want the explicitly associated BMH", entry.Status.BareMetalHostRef)
 	}
-	if entryHostName(&entry) != testBMHName {
-		t.Fatalf("host = %q, want the BMH name", entryHostName(&entry))
+	if entry.Status.Host != testBMHName {
+		t.Fatalf("host = %q, want the BMH name", entry.Status.Host)
 	}
 }
 
@@ -54,7 +54,7 @@ func TestResolveLinkExplicitAssociationWithMissingAgent(t *testing.T) {
 	fixture.omitAgent = true
 	fixture.bmhDPUNode = testDPUNodeName
 	entry := resolveOne(t, fixture)
-	if entry.Reason != ReasonAgentMissing || entry.Cluster != "" || entry.BMH == nil || entryHostName(&entry) != testBMHName {
+	if mappedReason(&entry) != ReasonAgentMissing || entry.Status.Cluster != "" || entry.Status.BareMetalHostRef == nil || entry.Status.Host != testBMHName {
 		t.Fatalf("entry = %#v, want AgentMissing with the explicit BMH and no tenant", entry)
 	}
 }
@@ -85,11 +85,11 @@ func TestResolveLinkAmbiguousAgentsStayUnattributed(t *testing.T) {
 		t.Fatal(err)
 	}
 	entry := entries[0]
-	if entry.Reason != ReasonAmbiguous || entry.Cluster != "" {
+	if mappedReason(&entry) != ReasonAmbiguous || entry.Status.Cluster != "" {
 		t.Fatalf("entry = %#v, want Ambiguous and no tenant when two Agents claim the BMH", entry)
 	}
-	if entry.BMH == nil || entry.BMH.Name != testBMHName {
-		t.Fatalf("bmh = %#v, want the discovered host to stay visible", entry.BMH)
+	if entry.Status.BareMetalHostRef == nil || entry.Status.BareMetalHostRef.Name != testBMHName {
+		t.Fatalf("bmh = %#v, want the discovered host to stay visible", entry.Status.BareMetalHostRef)
 	}
 }
 
@@ -98,10 +98,10 @@ func TestResolveLinkAgentUnbound(t *testing.T) {
 	fixture.live = false
 	fixture.agentUnbound = true
 	entry := resolveOne(t, fixture)
-	if entry.Reason != ReasonAgentUnbound || entry.Cluster != "" {
+	if mappedReason(&entry) != ReasonAgentUnbound || entry.Status.Cluster != "" {
 		t.Fatalf("entry = %#v, want AgentUnbound and no tenant", entry)
 	}
-	if entryHostName(&entry) != testBMHName || entry.AgentMachine != nil {
+	if entry.Status.Host != testBMHName || entry.Status.AgentMachineRef != nil {
 		t.Fatalf("entry = %#v, want host from the Agent label and no machine chain", entry)
 	}
 }
@@ -125,7 +125,7 @@ func TestResolveLinkExplicitAssociationBypassesFirmware(t *testing.T) {
 		t.Fatal(err)
 	}
 	entry := entries[0]
-	if entry.Reason != ReasonSynced || entry.Cluster != testClusterName || entry.Node != testNodeName || entry.BMH == nil {
+	if mappedReason(&entry) != ReasonSynced || entry.Status.Cluster != testClusterName || entry.Status.TenantNodeName != testNodeName || entry.Status.BareMetalHostRef == nil {
 		t.Fatalf("entry = %#v, want the explicit BMH and tenant Node", entry)
 	}
 }
@@ -139,7 +139,7 @@ func TestResolveLinkExplicitAssociationDoesNotWaitForTheDevice(t *testing.T) {
 	fixture.omitObservedSerial = true
 	fixture.bmhDPUNode = testDPUNodeName
 	entry := resolveOne(t, fixture)
-	if entry.Reason != ReasonSynced || entry.Node != testNodeName || entry.BMH == nil {
+	if mappedReason(&entry) != ReasonSynced || entry.Status.TenantNodeName != testNodeName || entry.Status.BareMetalHostRef == nil {
 		t.Fatalf("entry = %#v, want Synced through the explicit association", entry)
 	}
 }
@@ -153,7 +153,7 @@ func TestResolveLinkMalformedOrDanglingClaimDoesNotFallBack(t *testing.T) {
 			fixture.bmhAnnotationPresent = true
 			fixture.bmhDPUNode = value
 			entry := resolveOne(t, fixture)
-			if entry.Reason != ReasonUnmapped || entry.Cluster != "" || entry.BMH != nil || entry.Node != "" {
+			if mappedReason(&entry) != ReasonUnmapped || entry.Status.Cluster != "" || entry.Status.BareMetalHostRef != nil || entry.Status.TenantNodeName != "" {
 				t.Fatalf("entry = %#v, want Unmapped without a firmware fallback", entry)
 			}
 		})

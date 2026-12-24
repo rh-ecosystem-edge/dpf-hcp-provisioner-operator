@@ -294,9 +294,7 @@ spec:
                 - namespace
                 type: object
               host:
-                description: |-
-                  Host is the BareMetalHost name. It is kept from the Agent's BMH label
-                  when the BareMetalHost object is gone.
+                description: Host is the BareMetalHost name.
                 type: string
               machineRef:
                 description: MachineRef is the CAPI Machine that owns the AgentMachine.
