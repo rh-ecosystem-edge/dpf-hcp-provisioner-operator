@@ -30,6 +30,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
+
+	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -54,6 +56,7 @@ import (
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/common"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/bfocplookup"
+	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/bmhinventory"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/csrapproval"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/dpucluster"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/dpuservicetemplate"
@@ -65,6 +68,7 @@ import (
 	ovshugepages "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/ovs-hugepages"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/secrets"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/hostedclient"
+	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/hostmapping"
 	metallbv1beta1 "go.universe.tf/metallb/api/v1beta1"
 	// +kubebuilder:scaffold:imports
 )
@@ -84,6 +88,7 @@ func init() {
 	utilruntime.Must(hyperv1.AddToScheme(scheme))
 	utilruntime.Must(metallbv1beta1.AddToScheme(scheme))
 	utilruntime.Must(configv1.Install(scheme))
+	utilruntime.Must(bmov1alpha1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
@@ -361,6 +366,23 @@ func main() {
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "DPUServiceTemplate")
 		os.Exit(1)
+	}
+
+	if supported, err := hostmapping.IsServed(mgr.GetRESTMapper(),
+		bmov1alpha1.GroupVersion.WithKind("BareMetalHost")); err != nil {
+		setupLog.Error(err, "unable to discover BareMetalHost API")
+		os.Exit(1)
+	} else if supported {
+		if err := (&bmhinventory.Resolver{
+			Client:  client,
+			Redfish: bmhinventory.NewHTTPRedfishClient(),
+		}).SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "BMHInventory")
+			os.Exit(1)
+		}
+	} else {
+		setupLog.Info("BareMetalHost API not found; BMH inventory resolver disabled",
+			"reason", "install Metal3 and restart the operator to enable it")
 	}
 	// +kubebuilder:scaffold:builder
 

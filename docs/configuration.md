@@ -102,9 +102,12 @@ kubectl patch dpfhcpconfig default --type merge -p '{"spec":{"blueFieldOCPLayerR
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `spec.blueFieldOCPLayerRepo` | `string` | `quay.io/edge-infrastructure/bluefield-ocp` | Container registry repository for BlueField RHCOS OCP image layers. The operator queries this repo to find an image tag matching the OCP version. The lookup is skipped when `machineOSURL` is provided in the DPFHCPProvisioner spec. |
+| `spec.dpuHostMappingEnabled` | `bool` | `true` | Enables DPU host mapping: BMC serial discovery and the DPUHostMapping projection. When `false`, no scans or record updates run; existing annotations and records are left alone. |
 
 ### Behavior
 
 - If the `DPFHCPProvisionerConfig` CR does not exist, the operator will not reconcile any `DPFHCPProvisioner` CRs
 - The config is loaded on each reconciliation cycle, so changes take effect immediately
+- A missing CR leaves DPU host mapping enabled; only an explicit `dpuHostMappingEnabled: false` disables it
+- If the BareMetalHost CRD is installed after the operator starts, restart the operator to enable BMC inventory; API discovery runs once at startup
 - Deleting the config CR effectively makes the operator idle
