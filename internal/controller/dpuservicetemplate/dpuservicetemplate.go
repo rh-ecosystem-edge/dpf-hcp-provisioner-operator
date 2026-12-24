@@ -22,6 +22,7 @@ import (
 	"fmt"
 
 	"sort"
+	"strings"
 
 	"github.com/blang/semver/v4"
 	"github.com/go-logr/logr"
@@ -292,6 +293,11 @@ func init() {
 func OVNKDaemonsetVersionForOCP(ocpVersion string) string {
 	const defaultVersion = "1.3.0"
 
+	// 4.22 nightly payloads keep the 4.22.0 label after the OVN bump in
+	// the 4.22 stream. Do not treat them as the 4.22.0 GA payload.
+	if strings.HasPrefix(ocpVersion, "4.22.0-0.nightly-") {
+		return defaultVersion
+	}
 	v, err := semver.ParseTolerant(ocpVersion)
 	if err != nil {
 		return defaultVersion
