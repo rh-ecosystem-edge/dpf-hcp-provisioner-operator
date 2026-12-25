@@ -27,7 +27,7 @@ NEXT STEPS:
 4. Review operator configuration:
 
    A DPFHCPProvisionerConfig CR is deployed by the chart with defaults.
-   The operator remains idle if this CR is deleted.
+   Deleting this CR stops provisioning and restores the default of enabled host mapping.
 
    kubectl get dpfhcpconfig default -o yaml
 

@@ -22,6 +22,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+"strconv"
 	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -90,8 +91,24 @@ func init() {
 	// +kubebuilder:scaffold:scheme
 }
 
+// The Helm upgrade hook uses the operator image with a separate service
+// account. Patch only the requested field on the existing singleton.
+func setHostMapping(ctx context.Context, c crclient.Client, enabled bool) error {
+	cfg := &provisioningv1alpha1.DPFHCPProvisionerConfig{}
+	cfg.Name = provisioningv1alpha1.DefaultConfigName
+	patch := crclient.MergeFrom(cfg.DeepCopy())
+	cfg.Spec.DPUHostMappingEnabled = &enabled
+	return c.Patch(ctx, cfg, patch)
+}
+
 // nolint:gocyclo
 func main() {
+	var mappingSetting *bool
+	flag.Func("set-dpu-host-mapping-enabled", "Patch the mapping flag and exit.", func(value string) error {
+		enabled, err := strconv.ParseBool(value)
+		mappingSetting = &enabled
+		return err
+	})
 	var metricsAddr string
 	var metricsCertPath, metricsCertName, metricsCertKey string
 	var webhookCertPath, webhookCertName, webhookCertKey string
@@ -124,6 +141,18 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	if mappingSetting != nil {
+		c, err := crclient.New(ctrl.GetConfigOrDie(), crclient.Options{Scheme: scheme})
+		if err == nil {
+			err = setHostMapping(ctrl.SetupSignalHandler(), c, *mappingSetting)
+		}
+		if err != nil {
+			setupLog.Error(err, "unable to update the host mapping flag")
+			os.Exit(1)
+		}
+		return
+	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will

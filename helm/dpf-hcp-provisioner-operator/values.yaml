@@ -45,7 +45,8 @@ resources:
 logLevel: info
 
 # DPFHCPProvisionerConfig CR (operator-wide configuration)
-# Created as a post-install/post-upgrade helm hook after CRDs are established.
+# The post-install hook creates the singleton after the CRDs are established.
+# On upgrade only an explicit dpuHostMappingEnabled setting is applied.
 provisionerConfig: {}
   # Example overrides (uncomment to customize):
   # blueFieldOCPLayerRepo: "quay.io/<user>/bluefield-ocp-layer"

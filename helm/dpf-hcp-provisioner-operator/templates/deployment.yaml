@@ -27,30 +27,7 @@ spec:
       terminationGracePeriodSeconds: 10
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
-{{- if eq .Values.placement.target "master" }}
-      nodeSelector:
-        "node-role.kubernetes.io/master": ""
-      tolerations:
-        - key: "node-role.kubernetes.io/master"
-          operator: "Exists"
-          effect: "NoSchedule"
-{{- else if eq .Values.placement.target "worker" }}
-      nodeSelector:
-        "node-role.kubernetes.io/worker": ""
-{{- else if eq .Values.placement.target "custom" }}
-{{- with .Values.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-{{- end }}
-{{- with .Values.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-{{- end }}
-{{- with .Values.affinity }}
-      affinity:
-        {{- toYaml . | nindent 8 }}
-{{- end }}
-{{- end }}
+      {{- include "dpf-hcp-provisioner-operator.placement" . | nindent 6 }}
       containers:
       - name: manager
         image: {{ include "dpf-hcp-provisioner-operator.image" . }}
