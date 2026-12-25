@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	operatorv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
@@ -349,6 +350,27 @@ func TestMappingReprovisionPendingWarnsOfAnAppliedHold(t *testing.T) {
 				t.Fatalf("message = %q, want DPF's drift message first", message)
 			}
 		})
+	}
+}
+
+func TestReprovisionMessageLimit(t *testing.T) {
+	obj := &operatorv1alpha1.DPUHostMapping{}
+	obj.Status.HoldRef = &operatorv1alpha1.MappedObjectReference{Namespace: testDPFNamespace, Name: HoldMaintenanceName(testDPUNodeName)}
+	const limit = 32768
+	for _, warn := range []bool{false, true} {
+		for _, size := range []int{limit, limit + 1} {
+			drift := &provisioningv1alpha1.DPUOutdated{Message: strings.Repeat("é", size)}
+			message := reprovisionCondition(obj, drift, warn).Message
+			if !utf8.ValidString(message) || utf8.RuneCountInString(message) > limit {
+				t.Errorf("invalid condition message for %d characters and warning=%v", size, warn)
+			}
+			if warn && !strings.HasSuffix(message, "drain the host before deleting the DPU.") {
+				t.Error("hold warning was truncated")
+			}
+			if !warn && size == limit && message != drift.Message {
+				t.Error("a message at the limit should be unchanged")
+			}
+		}
 	}
 }
 

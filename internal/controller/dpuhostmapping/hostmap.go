@@ -388,7 +388,7 @@ func HoldMaintenanceName(dpuNode string) string {
 
 // IsLiveRequest reports whether a DPUNode currently asks for an external host
 // reboot. DPF signals this with the external method plus the annotation on the
-// DPUNode; the documented recovery flow is a manual power cycle followed by
+// DPUNode; the administrator acknowledges the requested operation by
 // removing that annotation. DPF also sets RebootInProgress=True with reason
 // WaitForExternalReboot, but the annotation is what the recovery flow removes,
 // so it alone decides.

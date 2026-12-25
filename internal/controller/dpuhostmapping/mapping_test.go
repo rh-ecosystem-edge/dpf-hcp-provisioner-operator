@@ -599,6 +599,21 @@ func TestMappingMappedConditionFollowsTheReason(t *testing.T) {
 	}
 }
 
+func TestExternalRebootGuidance(t *testing.T) {
+	node := &provisioningv1alpha1.DPUNode{}
+	node.Spec.NodeRebootMethod = &provisioningv1alpha1.NodeRebootMethod{External: &provisioningv1alpha1.External{}}
+	node.Annotations = map[string]string{provisioningv1alpha1.DPUNodeExternalRebootRequiredAnnotation: "true"}
+	for _, method := range []*provisioningv1alpha1.RebootMethodType{
+		nil, ptr.To(provisioningv1alpha1.RebootMethodSystemLevelReset), ptr.To(provisioningv1alpha1.RebootMethodPowerCycle),
+	} {
+		node.Status.RebootMethod = method
+		message := rebootCondition(node).Message
+		if !strings.Contains(message, "DPUNode.status.rebootMethod") || strings.Contains(message, "power-cycle") {
+			t.Errorf("unexpected guidance for %q: %s", ptr.Deref(method, ""), message)
+		}
+	}
+}
+
 // RebootRequired's lastTransitionTime is DPF's request time only when the
 // DPUNode carries RebootInProgress=True/WaitForExternalReboot, as DPF sets it.
 // Otherwise it is when the operator first observed the request. The DPU's

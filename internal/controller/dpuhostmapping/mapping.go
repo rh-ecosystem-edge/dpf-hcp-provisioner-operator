@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
@@ -27,12 +28,15 @@ const (
 
 	unattributedLabel = "unattributed"
 
-	rebootRequestedMessage = "DPF is waiting for an external reboot of this host: power-cycle it, " +
-		"then remove the " + provisioningv1alpha1.DPUNodeExternalRebootRequiredAnnotation +
-		" annotation from the DPUNode"
+	rebootRequestedMessage = "Check DPUNode.status.rebootMethod for the required host operation. " +
+		"Only after verifying completion, remove the " + provisioningv1alpha1.DPUNodeExternalRebootRequiredAnnotation +
+		" annotation from the DPUNode."
+
+	// metav1.Condition limits message length in Unicode code points.
+	maxConditionMessage = 32768
 
 	// maxHoldValueInMessage bounds the raw annotation value echoed into a
-	// condition message. The CRD caps a message at 32768 bytes, and an
+	// condition message. The CRD caps a message at 32768 characters, and an
 	// annotation can be much larger.
 	maxHoldValueInMessage = 200
 
@@ -367,22 +371,25 @@ func reprovisionCondition(
 		reason = operatorv1alpha1.DPUHostMappingReasonOutdated
 	}
 	message := outdated.Message
+	var warning string
 	if holdOutlivesDPU {
-		warning := fmt.Sprintf(
+		warning = fmt.Sprintf(
 			"Warning: DPUNodeMaintenance %s already has its node effect applied and stays while requestors remain. "+
 				"Deleting this DPU now lets its replacement skip the hold; drain the host before deleting the DPU.",
 			holdName(obj.Status.HoldRef))
-		if message == "" {
-			message = warning
-		} else {
-			message = message + " " + warning
+		if message != "" {
+			warning = " " + warning
 		}
+	}
+	// Reserve space for the full drain warning before truncating DPF's text.
+	if available := maxConditionMessage - utf8.RuneCountInString(warning); utf8.RuneCountInString(message) > available {
+		message = fmt.Sprintf("%.*s…", available-1, message)
 	}
 	condition := metav1.Condition{
 		Type:    operatorv1alpha1.DPUHostMappingConditionReprovisionPending,
 		Status:  metav1.ConditionTrue,
 		Reason:  reason,
-		Message: message,
+		Message: message + warning,
 	}
 	if !outdated.TimeStamp.IsZero() {
 		condition.LastTransitionTime = outdated.TimeStamp.Rfc3339Copy()
