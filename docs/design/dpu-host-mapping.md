@@ -69,7 +69,17 @@ The mapping controller uses the same server association as [provisioning](single
 
 An empty annotation or a reference to a missing node is invalid. Never use HFC to bypass it. If two BMHs claim one node, two nodes claim one card, or inventory points to multiple servers for the same node, report ambiguity and clear the affected host and worker references. With inventory alone, each card needs its own match. One matching card cannot establish the identity of its siblings or prove that the group is complete.
 
-Metal3 publishes Ironic’s cached firmware inventory during registration when components are available. It can be missing, incomplete or stale after hardware changes. Reconcile when the BMH, HFC, `DPUNode` or `DPUDevice` changes. Rereading HFC does not refresh the BMC inventory. If the inventory is unreliable, verify the card grouping and set the BMH annotation explicitly.
+Metal3 publishes Ironic’s cached firmware inventory during registration when components are available. Reconcile when the BMH, HFC, `DPUNode` or `DPUDevice` changes. If the inventory is missing or incomplete, verify the card grouping and set the BMH annotation explicitly.
+
+## Moving or replacing a card
+
+The hub administrator maintains the card grouping after a hardware change. Ironic can retain a removed card’s serial in its firmware cache. Rereading HFC or removing a BMH annotation does not refresh that cache. If both eligible hosts report the serial, the mapping becomes `Ambiguous`. If only the old host reports it, the mapping can still show `Synced` for the wrong worker.
+
+1. Follow the [drain procedure](#when-to-drain) for affected workers before moving or replacing the card.
+2. After the change, verify the installed cards on each affected server and update `DPUNode.spec.dpus`. Keep the BMH annotation if the server still corresponds to the same DPUNode.
+3. Check `HFC.status.components` on both hosts. A moved card’s serial should appear only on the new host. For a replacement, check that the new serial has replaced the old one.
+4. Correct or remove obsolete BMH annotations. Removing `host.dpu.hcp.io/dpu-node` makes that BMH eligible for serial matching again. If inventory is stale, explicitly annotate the verified host for each affected DPUNode.
+5. Run `kubectl get dhm -A -o wide` and verify the host, cluster and worker for each affected card before using the mapping to plan further maintenance.
 
 ## How the operator finds the worker
 
