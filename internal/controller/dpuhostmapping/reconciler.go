@@ -2,6 +2,7 @@ package dpuhostmapping
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
@@ -146,6 +147,45 @@ func hfcNICSerialIndex(o client.Object) []string {
 	return hostmapping.NICSerials(hfc.Status.Components)
 }
 
+// hostLinkChanged filters updates along the BMH-to-worker chain. Keep these
+// fields in sync with resolveDeviceLink, lookupHost and the Agent/Machine bindings.
+// A delete and recreate under the same name can arrive as a single update.
+func hostLinkChanged(e event.UpdateEvent) bool {
+	old, next := e.ObjectOld, e.ObjectNew
+	if old.GetUID() != next.GetUID() || old.GetDeletionTimestamp().IsZero() != next.GetDeletionTimestamp().IsZero() {
+		return true
+	}
+	switch prev := old.(type) {
+	case *bmov1alpha1.BareMetalHost:
+		// Even an empty claim suppresses firmware matching.
+		a, had := prev.Annotations[hostmapping.BMHDPUNodeAnnotation]
+		b, has := next.GetAnnotations()[hostmapping.BMHDPUNodeAnnotation]
+		return had != has || a != b
+	case *bmov1alpha1.HostFirmwareComponents:
+		return !equality.Semantic.DeepEqual(prev.OwnerReferences, next.GetOwnerReferences()) ||
+			!slices.Equal(hfcNICSerialIndex(prev), hfcNICSerialIndex(next))
+	case *unstructured.Unstructured:
+		curr := next.(*unstructured.Unstructured)
+		changed := func(path ...string) bool {
+			return nestedString(prev.Object, path...) != nestedString(curr.Object, path...)
+		}
+		switch prev.GroupVersionKind() {
+		case agentGVK:
+			before, after := prev.GetLabels(), curr.GetLabels()
+			return before[agentBMHLabel] != after[agentBMHLabel] ||
+				before[agentMachineRefLabel] != after[agentMachineRefLabel] ||
+				prev.GetAnnotations()[agentMachineRefNamespaceAnnotation] != curr.GetAnnotations()[agentMachineRefNamespaceAnnotation] ||
+				changed("spec", "clusterDeploymentName", "name")
+		case agentMachineGVK:
+			return !equality.Semantic.DeepEqual(prev.GetOwnerReferences(), curr.GetOwnerReferences()) ||
+				changed("status", "agentRef", "name") || changed("status", "agentRef", "namespace")
+		case machineGVK:
+			return changed("status", "nodeRef", "name")
+		}
+	}
+	return true
+}
+
 // projectionWatchPredicate re-runs the projector for spec and metadata
 // changes, including the labels and owner references it repairs, but not for
 // its own status writes. GenerationChangedPredicate alone would drop the
@@ -182,6 +222,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return []reconcile.Request{{NamespacedName: projectorKey}}
 	})
 
+	hostLinks := builder.WithPredicates(predicate.Funcs{UpdateFunc: hostLinkChanged})
 	controller := ctrl.NewControllerManagedBy(mgr).
 		// Readiness, the observed serial and the mode live in the device status.
 		Watches(&provisioningv1alpha1.DPUDevice{}, enqueue).
@@ -190,11 +231,11 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// The node-effect hold is released by a person, outside this operator;
 		// the row must follow that annotation without waiting for another event.
 		Watches(&provisioningv1alpha1.DPUNodeMaintenance{}, enqueue).
-		Watches(&bmov1alpha1.BareMetalHost{}, enqueue).
-		Watches(&bmov1alpha1.HostFirmwareComponents{}, enqueue).
-		Watches(newUnstructured(agentGVK), enqueue).
-		Watches(newUnstructured(agentMachineGVK), enqueue).
-		Watches(newUnstructured(machineGVK), enqueue).
+		Watches(&bmov1alpha1.BareMetalHost{}, enqueue, hostLinks).
+		Watches(&bmov1alpha1.HostFirmwareComponents{}, enqueue, hostLinks).
+		Watches(newUnstructured(agentGVK), enqueue, hostLinks).
+		Watches(newUnstructured(agentMachineGVK), enqueue, hostLinks).
+		Watches(newUnstructured(machineGVK), enqueue, hostLinks).
 		// Our own rows are watched so a deleted or edited projection is rebuilt.
 		// The predicate ignores status-only writes, which the projector itself
 		// makes, but keeps metadata edits so labels and owner references heal.
