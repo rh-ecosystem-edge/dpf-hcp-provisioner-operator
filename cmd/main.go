@@ -221,7 +221,7 @@ func main() {
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "4ebdb3db.dpu.hcp.io",
-		// The projector reads Agent, AgentMachine and Machine as unstructured
+		// The projector reads Agent and Machine as unstructured
 		// objects. Without this the client bypasses the informers it already
 		// runs and calls the apiserver on every reconcile.
 		NewClient: func(config *rest.Config, options crclient.Options) (crclient.Client, error) {
@@ -375,6 +375,9 @@ func main() {
 		setupLog.Error(err, "unable to create controller", "controller", "DPUServiceTemplate")
 		os.Exit(1)
 	}
+	// Mapping is optional, but its controller watches APIs owned by Metal3 and
+	// the agent/CAPI stack. Register it only when all of them are installed so
+	// an absent optional CRD does not stop the operator's other controllers.
 	if supported, err := dpuhostmapping.RequiredAPIsServed(mgr.GetRESTMapper()); err != nil {
 		setupLog.Error(err, "unable to discover DPU host mapping APIs")
 		os.Exit(1)

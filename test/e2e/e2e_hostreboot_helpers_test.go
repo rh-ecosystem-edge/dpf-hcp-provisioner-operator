@@ -81,61 +81,38 @@ func hrNewUnstructured(gvk schema.GroupVersionKind, ns, name string) *unstructur
 	return obj
 }
 
-// hrHostChain names the four objects that bind a BareMetalHost to a tenant and
-// a Node.
-type hrHostChain struct {
-	bmh, machine, agentMachine, agent, cluster, node string
-}
-
-// hrCreateHostChain creates the Machine, AgentMachine and Agent for one host,
-// with every back-reference the projector verifies.
-func hrCreateHostChain(c hrHostChain) {
+// CAPA labels the Agent with the reference CAPI puts on the Machine.
+// The mapping controller must work without the AgentMachine CRD.
+func hrCreateMachineChain() {
 	ctx := context.Background()
-
-	machine := hrNewUnstructured(hrMachineGVK, hrTenantNS, c.machine)
-	machine.Object["spec"] = map[string]any{"clusterName": c.cluster}
-	machine.Object["status"] = map[string]any{"nodeRef": map[string]any{"name": c.node}}
-	ExpectWithOffset(1, k8sClient.Create(ctx, machine)).To(Succeed())
-	ExpectWithOffset(1, machine.GetUID()).NotTo(BeEmpty())
-
-	agentMachine := hrNewUnstructured(hrAgentMachineGVK, hrTenantNS, c.agentMachine)
-	agentMachine.SetOwnerReferences([]metav1.OwnerReference{{
-		APIVersion: hrMachineGVK.GroupVersion().String(),
-		Kind:       "Machine",
-		Name:       c.machine,
-		UID:        machine.GetUID(),
-	}})
-	agentMachine.Object["spec"] = map[string]any{}
-	agentMachine.Object["status"] = map[string]any{
-		"agentRef": map[string]any{"name": c.agent, "namespace": hrTenantNS},
+	machine := hrNewUnstructured(hrMachineGVK, hrTenantNS, hrMachineName)
+	machine.Object["spec"] = map[string]any{
+		"clusterName": hrClusterName,
+		"providerID":  "agent://" + hrAgentName,
+		"infrastructureRef": map[string]any{
+			"apiVersion": hrAgentMachineGVK.GroupVersion().String(),
+			"kind":       hrAgentMachineGVK.Kind,
+			"namespace":  hrTenantNS,
+			"name":       hrAgentMachine,
+		},
 	}
-	ExpectWithOffset(1, k8sClient.Create(ctx, agentMachine)).To(Succeed())
+	machine.Object["status"] = map[string]any{"nodeRef": map[string]any{"name": hrNodeName}}
+	ExpectWithOffset(1, k8sClient.Create(ctx, machine)).To(Succeed())
 
-	agent := hrNewUnstructured(hrAgentGVK, hrTenantNS, c.agent)
+	agent := hrNewUnstructured(hrAgentGVK, hrTenantNS, hrAgentName)
 	agent.SetLabels(map[string]string{
-		"agent-install.openshift.io/bmh": c.bmh,
-		"agentMachineRef":                c.agentMachine,
+		"agent-install.openshift.io/bmh": hrBMHName,
+		"agentMachineRef":                hrAgentMachine,
 	})
 	agent.SetAnnotations(map[string]string{"agentMachineRefNamespace": hrTenantNS})
 	agent.Object["spec"] = map[string]any{
 		"approved": true,
 		"clusterDeploymentName": map[string]any{
-			"name":      c.cluster,
+			"name":      hrClusterName,
 			"namespace": hrTenantNS,
 		},
 	}
 	ExpectWithOffset(1, k8sClient.Create(ctx, agent)).To(Succeed())
-}
-
-func hrCreateMachineChain() {
-	hrCreateHostChain(hrHostChain{
-		bmh:          hrBMHName,
-		machine:      hrMachineName,
-		agentMachine: hrAgentMachine,
-		agent:        hrAgentName,
-		cluster:      hrClusterName,
-		node:         hrNodeName,
-	})
 }
 
 // hrCreateHFC publishes Metal3 firmware inventory for a BMH. The stub CRD has
@@ -372,7 +349,6 @@ func hrCleanup() {
 		&dpuprovisioningv1.DPU{ObjectMeta: metav1.ObjectMeta{Name: hrDPUName, Namespace: hrDPFNS}},
 		&dpuprovisioningv1.DPUDevice{ObjectMeta: metav1.ObjectMeta{Name: hrDPUDeviceName, Namespace: hrDPFNS}},
 		hrNewUnstructured(hrAgentGVK, hrTenantNS, hrAgentName),
-		hrNewUnstructured(hrAgentMachineGVK, hrTenantNS, hrAgentMachine),
 		hrNewUnstructured(hrMachineGVK, hrTenantNS, hrMachineName),
 		&bmov1alpha1.BareMetalHost{ObjectMeta: metav1.ObjectMeta{Name: hrBMHName, Namespace: hrTenantNS}},
 		&bmov1alpha1.BareMetalHost{ObjectMeta: metav1.ObjectMeta{Name: hrStaleBMHName, Namespace: hrTenantNS}},

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -18,7 +17,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -53,52 +51,12 @@ var (
 
 	// outdatedReasons are DPF's drift codes the API publishes as they are.
 	outdatedReasons = []string{
-		operatorv1alpha1.DPUHostMappingReasonOutdatedBFB,
-		operatorv1alpha1.DPUHostMappingReasonOutdatedDPUFlavor,
-		operatorv1alpha1.DPUHostMappingReasonOutdatedSecureBoot,
-		operatorv1alpha1.DPUHostMappingReasonOutdatedBlueFieldSoftware,
+		provisioningv1alpha1.DPUOutdatedReasonBFB,
+		provisioningv1alpha1.DPUOutdatedReasonDPUFlavor,
+		provisioningv1alpha1.DPUOutdatedReasonSecureBoot,
+		provisioningv1alpha1.DPUOutdatedReasonBlueFieldSoftware,
 	}
 )
-
-// project reconciles the full row set. Every DPUHostMapping that is not a
-// current row is deleted, so the object set always equals the row set. A
-// failure on one row does not stop the others; the errors are returned
-// together and the run is retried.
-func (r *Reconciler) project(ctx context.Context, mappings []operatorv1alpha1.DPUHostMapping) error {
-	desired := make(map[types.NamespacedName]operatorv1alpha1.DPUHostMapping, len(mappings))
-	for i := range mappings {
-		obj := mappings[i]
-		obj.Labels = projectionLabels(&obj)
-		desired[client.ObjectKeyFromObject(&obj)] = obj
-	}
-
-	var list operatorv1alpha1.DPUHostMappingList
-	if err := r.List(ctx, &list); err != nil {
-		return err
-	}
-	existing := make(map[types.NamespacedName]*operatorv1alpha1.DPUHostMapping, len(list.Items))
-	for i := range list.Items {
-		existing[client.ObjectKeyFromObject(&list.Items[i])] = &list.Items[i]
-	}
-
-	var errs []error
-	for key, want := range desired {
-		if got, ok := existing[key]; ok {
-			errs = append(errs, r.updateMapping(ctx, got, want))
-		} else {
-			errs = append(errs, r.createMapping(ctx, want))
-		}
-	}
-	for key, got := range existing {
-		if _, ok := desired[key]; ok {
-			continue
-		}
-		if err := r.Delete(ctx, got); client.IgnoreNotFound(err) != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
-}
 
 // createMapping creates the object, then writes its status: the status
 // subresource ignores status on create.

@@ -46,7 +46,7 @@ var _ = Describe("Host reboot E2E", Ordered, func() {
 			createNamespace(ns)
 		}
 
-		By("creating Machine, AgentMachine and Agent")
+		By("creating Machine and Agent with a shared infrastructure reference")
 		hrCreateMachineChain()
 
 		By("creating the DPUDevice, BareMetalHost and firmware inventory")

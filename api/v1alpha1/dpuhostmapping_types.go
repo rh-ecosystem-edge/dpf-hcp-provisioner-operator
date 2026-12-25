@@ -17,7 +17,6 @@ limitations under the License.
 package v1alpha1
 
 import (
-	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -84,11 +83,6 @@ const (
 	// DPUHostMappingReasonOutdated is the ReprovisionPending=True reason when
 	// DPF reports a drift code this API does not list.
 	DPUHostMappingReasonOutdated = "Outdated"
-	// The ReprovisionPending=True reasons are DPF's drift codes.
-	DPUHostMappingReasonOutdatedBFB               = provisioningv1alpha1.DPUOutdatedReasonBFB
-	DPUHostMappingReasonOutdatedDPUFlavor         = provisioningv1alpha1.DPUOutdatedReasonDPUFlavor
-	DPUHostMappingReasonOutdatedSecureBoot        = provisioningv1alpha1.DPUOutdatedReasonSecureBoot
-	DPUHostMappingReasonOutdatedBlueFieldSoftware = provisioningv1alpha1.DPUOutdatedReasonBlueFieldSoftware
 )
 
 // MappedObjectReference identifies an object the mapping resolved to.
@@ -151,10 +145,11 @@ type DPUHostMappingStatus struct {
 	// AgentRef is the Assisted Agent installed on the host.
 	// +optional
 	AgentRef *MappedObjectReference `json:"agentRef,omitempty"`
-	// AgentMachineRef is the AgentMachine linked to the Agent.
+	// AgentMachineRef is the shared reference from the Agent and Machine.
+	// The operator does not read the AgentMachine object.
 	// +optional
 	AgentMachineRef *MappedObjectReference `json:"agentMachineRef,omitempty"`
-	// MachineRef is the CAPI Machine that owns the AgentMachine.
+	// MachineRef is the CAPI Machine with the matching infrastructureRef.
 	// +optional
 	MachineRef *MappedObjectReference `json:"machineRef,omitempty"`
 	// HoldRef is the DPUNodeMaintenance that carries DPF's node-effect hold for

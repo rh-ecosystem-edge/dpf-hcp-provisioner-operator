@@ -123,12 +123,12 @@ func TestResolveEntriesStatuses(t *testing.T) {
 		},
 		{
 			name:        "agent unbound and machine chain broken",
-			mutate:      func(f *hostFixture) { f.agentUnbound = true; f.omitAgentMach = true; f.live = false },
+			mutate:      func(f *hostFixture) { f.agentUnbound = true; f.omitMachine = true; f.live = false },
 			wantStatus:  ReasonAgentUnbound,
 			wantCluster: "",
 			check: func(t *testing.T, entry operatorv1alpha1.DPUHostMapping) {
 				// The tenant is resolved before the chain, so the missing
-				// AgentMachine never competes with AgentUnbound.
+				// Machine never competes with AgentUnbound.
 				if entry.Status.AgentMachineRef != nil || entry.Status.MachineRef != nil {
 					t.Fatalf("machine chain should not be traversed: %#v", entry)
 				}
@@ -180,8 +180,8 @@ func TestResolveEntriesStatuses(t *testing.T) {
 			},
 		},
 		{
-			name:        "agent machine missing",
-			mutate:      func(f *hostFixture) { f.omitAgentMach = true; f.live = false },
+			name:        "machine missing",
+			mutate:      func(f *hostFixture) { f.omitMachine = true; f.live = false },
 			wantStatus:  ReasonInvalid,
 			wantCluster: testClusterName,
 		},

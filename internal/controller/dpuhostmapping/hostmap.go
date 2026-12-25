@@ -10,7 +10,6 @@ import (
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	operatorv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/hostmapping"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -33,20 +32,6 @@ const (
 
 // SourceRef names a namespaced object the resolver selected.
 type SourceRef = types.NamespacedName
-
-type claimState int
-
-const (
-	claimNone claimState = iota
-	claimUnique
-	claimAmbiguous
-)
-
-type nodeClaim struct {
-	state  claimState
-	bmh    *bmov1alpha1.BareMetalHost
-	detail string
-}
 
 const (
 	// NodeEffectHoldAnnotation arms and releases the node-effect hold on a
@@ -93,181 +78,6 @@ const (
 	HoldError HoldState = "Error"
 )
 
-func refKey(ref SourceRef) string { return ref.String() }
-
-// resolveCache lists shared inputs once per run. Agents are indexed by their
-// BMH label and BMH claims by DPUNode namespace/name.
-type resolveCache struct {
-	agentsByBMH map[string][]unstructured.Unstructured
-	claims      map[string][]bmov1alpha1.BareMetalHost
-}
-
-// agentsForBMH returns the Agents whose BMH label names this host. BMHs are
-// reused across re-provisioning, so the label is the only durable link.
-func (c *resolveCache) agentsForBMH(ctx context.Context, r *Reconciler, bmh *bmov1alpha1.BareMetalHost) ([]unstructured.Unstructured, error) {
-	if c.agentsByBMH == nil {
-		list := newUnstructuredList(agentGVK)
-		if err := r.List(ctx, list); err != nil {
-			return nil, err
-		}
-		c.agentsByBMH = make(map[string][]unstructured.Unstructured, len(list.Items))
-		for i := range list.Items {
-			agent := &list.Items[i]
-			key := refKey(SourceRef{Namespace: agent.GetNamespace(), Name: agent.GetLabels()[agentBMHLabel]})
-			c.agentsByBMH[key] = append(c.agentsByBMH[key], *agent)
-		}
-	}
-	return c.agentsByBMH[refKey(objectRef(bmh))], nil
-}
-
-// claimsForNode returns the BMHs whose explicit annotation names this
-// DPUNode. The index only contains present, valid namespace/name claims.
-func (c *resolveCache) claimsForNode(ctx context.Context, r *Reconciler, node *provisioningv1alpha1.DPUNode) ([]bmov1alpha1.BareMetalHost, error) {
-	if c.claims == nil {
-		c.claims = make(map[string][]bmov1alpha1.BareMetalHost)
-	}
-	key := refKey(objectRef(node))
-	if bmhs, ok := c.claims[key]; ok {
-		return bmhs, nil
-	}
-	var bmhs bmov1alpha1.BareMetalHostList
-	if err := r.List(ctx, &bmhs, client.MatchingFields{bmhDPUNodeIndexField: key}); err != nil {
-		return nil, err
-	}
-	c.claims[key] = bmhs.Items
-	return bmhs.Items, nil
-}
-
-// resolveEntries resolves every card (DPUDevice) once. A DPUNode without a
-// DPUDevice has no row. Rows with an empty cluster have no tenant and are
-// projected as unattributed.
-func (r *Reconciler) resolveEntries(ctx context.Context) ([]operatorv1alpha1.DPUHostMapping, error) {
-	cache := &resolveCache{}
-	var devices provisioningv1alpha1.DPUDeviceList
-	if err := r.List(ctx, &devices); err != nil {
-		return nil, err
-	}
-	var dpus provisioningv1alpha1.DPUList
-	if err := r.List(ctx, &dpus); err != nil {
-		return nil, err
-	}
-	var nodes provisioningv1alpha1.DPUNodeList
-	if err := r.List(ctx, &nodes); err != nil {
-		return nil, err
-	}
-	// The node-effect hold and the reboot request are read for every row, so a
-	// broken mapping never hides them.
-	var maintenances provisioningv1alpha1.DPUNodeMaintenanceList
-	if err := r.List(ctx, &maintenances); err != nil {
-		return nil, err
-	}
-	holds := holdIndex(maintenances.Items)
-	members := membershipIndex(nodes.Items)
-	installations := installationIndex(dpus.Items)
-
-	entries := make([]operatorv1alpha1.DPUHostMapping, 0, len(devices.Items))
-	for i := range devices.Items {
-		device := &devices.Items[i]
-		key := refKey(objectRef(device))
-		obj, err := r.mapDevice(ctx, device, installations[key], members[key], cache)
-		if err != nil {
-			return nil, err
-		}
-		entries = append(entries, obj)
-	}
-	// HFC is per-card evidence. If cards that share a DPUNode resolve to
-	// different servers, none of those matches is trustworthy.
-	rejectInconsistentHosts(entries)
-	for i := range entries {
-		key := refKey(objectRef(&entries[i]))
-		applyHold(&entries[i], holds, installations[key])
-	}
-	return entries, nil
-}
-
-// rejectInconsistentHosts clears the attribution of cards that share one
-// DPUNode but resolve to different BMHs through firmware inventory. A single
-// matching card never establishes the identity of its siblings.
-func rejectInconsistentHosts(entries []operatorv1alpha1.DPUHostMapping) {
-	type group struct {
-		bmhs  map[string]struct{}
-		index []int
-	}
-	groups := make(map[string]*group)
-	for i := range entries {
-		obj := &entries[i]
-		if obj.Status.DPUNodeName == "" {
-			continue
-		}
-		key := refKey(SourceRef{Namespace: obj.Namespace, Name: obj.Status.DPUNodeName})
-		g := groups[key]
-		if g == nil {
-			g = &group{bmhs: make(map[string]struct{})}
-			groups[key] = g
-		}
-		g.index = append(g.index, i)
-		if ref := obj.Status.BareMetalHostRef; ref != nil {
-			g.bmhs[refKey(SourceRef{Namespace: ref.Namespace, Name: ref.Name})] = struct{}{}
-		}
-	}
-	for key, g := range groups {
-		if len(g.bmhs) < 2 {
-			continue
-		}
-		for _, i := range g.index {
-			obj := &entries[i]
-			if obj.Status.BareMetalHostRef == nil {
-				continue
-			}
-			obj.Status.BareMetalHostRef = nil
-			obj.Status.AgentRef, obj.Status.AgentMachineRef, obj.Status.MachineRef = nil, nil, nil
-			obj.Status.TenantNodeName, obj.Status.Cluster = "", ""
-			setMapped(obj, ReasonAmbiguous, fmt.Sprintf(
-				"cards on DPUNode %s resolve to different BareMetalHosts", key))
-		}
-	}
-}
-
-// membershipIndex maps each card to the DPUNodes that list it in spec.dpus.
-// A DPUNode and the devices it lists share a namespace.
-func membershipIndex(nodes []provisioningv1alpha1.DPUNode) map[string][]*provisioningv1alpha1.DPUNode {
-	members := make(map[string][]*provisioningv1alpha1.DPUNode, len(nodes))
-	for i := range nodes {
-		node := &nodes[i]
-		listed := make(map[string]struct{}, len(node.Spec.DPUs))
-		for _, device := range node.Spec.DPUs {
-			key := refKey(SourceRef{Namespace: node.Namespace, Name: device.Name})
-			if _, duplicate := listed[key]; duplicate {
-				continue
-			}
-			listed[key] = struct{}{}
-			members[key] = append(members[key], node)
-		}
-	}
-	return members
-}
-
-// installationIndex maps each card to the DPU that references it through
-// spec.dpuDeviceName. While more than one DPU references a card, for example a
-// deleted DPU and its replacement, preferInstallation picks one independently
-// of list order, so the phase, outdated state and hold timing do not flip
-// between runs.
-func installationIndex(dpus []provisioningv1alpha1.DPU) map[string]*provisioningv1alpha1.DPU {
-	installations := make(map[string]*provisioningv1alpha1.DPU, len(dpus))
-	for i := range dpus {
-		dpu := &dpus[i]
-		if dpu.Spec.DPUDeviceName == "" {
-			continue
-		}
-		key := refKey(SourceRef{Namespace: dpu.Namespace, Name: dpu.Spec.DPUDeviceName})
-		if current, ok := installations[key]; ok && !preferInstallation(dpu, current) {
-			continue
-		}
-		installations[key] = dpu
-	}
-	return installations
-}
-
 // preferInstallation reports whether candidate should replace current: a DPU
 // not being deleted wins, then the newer creation time, then the smaller name.
 func preferInstallation(candidate, current *provisioningv1alpha1.DPU) bool {
@@ -280,35 +90,14 @@ func preferInstallation(candidate, current *provisioningv1alpha1.DPU) bool {
 	return candidate.Name < current.Name
 }
 
-// holdIndex maps a DPUNode to the DPUNodeMaintenance DPF uses for its hold.
-// Only an object named exactly <spec.dpuNodeName>-hold counts: a custom action
-// named "hold" is <node>-custom-action-hold, which also ends in -hold but is
-// not the hold.
-func holdIndex(maintenances []provisioningv1alpha1.DPUNodeMaintenance) map[string]*provisioningv1alpha1.DPUNodeMaintenance {
-	holds := make(map[string]*provisioningv1alpha1.DPUNodeMaintenance, len(maintenances))
-	for i := range maintenances {
-		maintenance := &maintenances[i]
-		node := maintenance.Spec.DPUNodeName
-		if maintenance.Name != HoldMaintenanceName(node) {
-			continue
-		}
-		holds[refKey(SourceRef{Namespace: maintenance.Namespace, Name: node})] = maintenance
-	}
-	return holds
-}
-
 // applyHold builds the hold and reprovision conditions. The
 // DPUNodeMaintenance is kept in every state, so the hold condition can tell
 // "DPF has not armed it yet" and "DPF released it" from "there is no hold".
 func applyHold(
 	obj *operatorv1alpha1.DPUHostMapping,
-	holds map[string]*provisioningv1alpha1.DPUNodeMaintenance,
+	maintenance *provisioningv1alpha1.DPUNodeMaintenance,
 	dpu *provisioningv1alpha1.DPU,
 ) {
-	var maintenance *provisioningv1alpha1.DPUNodeMaintenance
-	if obj.Status.DPUNodeName != "" {
-		maintenance = holds[refKey(SourceRef{Namespace: obj.Namespace, Name: obj.Status.DPUNodeName})]
-	}
 	hold := HoldNone
 	holdValue := ""
 	var holdRef *SourceRef
@@ -342,8 +131,7 @@ func (r *Reconciler) mapDevice(
 	ctx context.Context,
 	device *provisioningv1alpha1.DPUDevice,
 	dpu *provisioningv1alpha1.DPU,
-	listing []*provisioningv1alpha1.DPUNode,
-	cache *resolveCache,
+	listing []provisioningv1alpha1.DPUNode,
 ) (operatorv1alpha1.DPUHostMapping, error) {
 	obj := projectionObject(device)
 	obj.Status.DPUMode = string(device.Status.DPUMode)
@@ -355,11 +143,18 @@ func (r *Reconciler) mapDevice(
 	applyInstallation(&obj, dpu)
 	var node *provisioningv1alpha1.DPUNode
 	if len(listing) == 1 {
-		node = listing[0]
+		node = &listing[0]
 		obj.Status.DPUNodeName = node.Name
 	}
-	if err := r.resolveDeviceLink(ctx, &obj, device, observed, listing, cache); err != nil {
+
+	bmh, reason, detail, err := r.resolveBMH(ctx, device, observed, listing)
+	if err != nil {
 		return operatorv1alpha1.DPUHostMapping{}, err
+	}
+	if bmh == nil {
+		setMapped(&obj, reason, detail)
+	} else if err := r.linkForBMH(ctx, &obj, bmh); err != nil {
+		return obj, err
 	}
 	finishEntry(&obj, node)
 	return obj, nil
@@ -410,87 +205,20 @@ func liveSince(node *provisioningv1alpha1.DPUNode) (metav1.Time, bool) {
 	return condition.LastTransitionTime, true
 }
 
-// claimForNode resolves the explicit BMH association for one DPUNode. A
-// deleted BMH is not a claim; a second live claimant makes the node ambiguous.
-func (r *Reconciler) claimForNode(ctx context.Context, node *provisioningv1alpha1.DPUNode, cache *resolveCache) (nodeClaim, error) {
-	bmhs, err := cache.claimsForNode(ctx, r, node)
-	if err != nil {
-		return nodeClaim{}, err
-	}
-	var matches []*bmov1alpha1.BareMetalHost
-	for i := range bmhs {
-		bmh := &bmhs[i]
-		if !bmh.DeletionTimestamp.IsZero() {
-			continue
-		}
-		matches = append(matches, bmh)
-	}
-	switch len(matches) {
-	case 0:
-		return nodeClaim{state: claimNone}, nil
-	case 1:
-		return nodeClaim{state: claimUnique, bmh: matches[0]}, nil
-	default:
-		return nodeClaim{
-			state:  claimAmbiguous,
-			detail: fmt.Sprintf("more than one BareMetalHost explicitly names DPUNode %s", node.Name),
-		}, nil
-	}
-}
-
-// resolveDeviceLink starts with the explicit BMH association of the card's
-// DPUNode. A unique claim covers every card the node lists, even before DPF
-// observes a serial. A missing claim falls back to exact firmware serial
-// matching. Multi-node membership and duplicate claims are ambiguous and
-// never fall back to firmware.
-func (r *Reconciler) resolveDeviceLink(
-	ctx context.Context,
-	obj *operatorv1alpha1.DPUHostMapping,
-	device *provisioningv1alpha1.DPUDevice,
-	serial string,
-	listing []*provisioningv1alpha1.DPUNode,
-	cache *resolveCache,
-) error {
-	if len(listing) > 1 {
-		setMapped(obj, ReasonAmbiguous, fmt.Sprintf("%d DPUNodes list this card", len(listing)))
-		return nil
-	}
-	if len(listing) == 1 {
-		claim, err := r.claimForNode(ctx, listing[0], cache)
-		if err != nil {
-			return err
-		}
-		switch claim.state {
-		case claimUnique:
-			return r.linkForBMH(ctx, obj, claim.bmh, cache)
-		case claimAmbiguous:
-			setMapped(obj, ReasonAmbiguous, claim.detail)
-			return nil
-		}
-	}
-	if serial == "" || !meta.IsStatusConditionTrue(device.Status.Conditions, string(provisioningv1alpha1.ConditionDpuDeviceReady)) {
-		setMapped(obj, ReasonUnmapped, "waiting for the DPUDevice to be Ready with an observed serial")
-		return nil
-	}
-	return r.lookupHost(ctx, obj, serial, cache)
-}
-
-// linkForBMH resolves BMH -> Agent -> tenant -> AgentMachine -> Machine ->
-// Node into entry. It is the only path after an explicit association and the
-// final step of the firmware fallback.
-func (r *Reconciler) linkForBMH(ctx context.Context, obj *operatorv1alpha1.DPUHostMapping, bmh *bmov1alpha1.BareMetalHost, cache *resolveCache) error {
+// Both host lookup paths use the same Agent and Machine references.
+func (r *Reconciler) linkForBMH(ctx context.Context, obj *operatorv1alpha1.DPUHostMapping, bmh *bmov1alpha1.BareMetalHost) error {
 	ref := objectRef(bmh)
 	obj.Status.BareMetalHostRef = mappedRef(bmhGVK, &ref)
-	matches, err := cache.agentsForBMH(ctx, r, bmh)
-	if err != nil {
+	agents := newUnstructuredList(agentGVK)
+	if err := r.List(ctx, agents, client.InNamespace(bmh.Namespace), client.MatchingFields{agentBMHIndexField: bmh.Name}); err != nil {
 		return err
 	}
-	switch len(matches) {
+	switch len(agents.Items) {
 	case 0:
 		setMapped(obj, ReasonAgentMissing, "no Agent is linked to the BareMetalHost")
 		return nil
 	case 1:
-		return r.bindAgent(ctx, obj, &matches[0])
+		return r.bindAgent(ctx, obj, &agents.Items[0])
 	default:
 		setMapped(obj, ReasonAmbiguous, "more than one Agent is linked to the BareMetalHost")
 		return nil
@@ -501,8 +229,6 @@ func (r *Reconciler) linkForBMH(ctx context.Context, obj *operatorv1alpha1.DPUHo
 func (r *Reconciler) bindAgent(ctx context.Context, obj *operatorv1alpha1.DPUHostMapping, agent *unstructured.Unstructured) error {
 	agentRef := objectRef(agent)
 	obj.Status.AgentRef = mappedRef(agentGVK, &agentRef)
-	obj.Status.AgentMachineRef, obj.Status.MachineRef = nil, nil
-	obj.Status.TenantNodeName = ""
 	// The namespace is not checked. On HyperShift the Agent lives in
 	// HostedCluster.spec.platform.agent.agentNamespace, often a shared hardware
 	// namespace, while cluster-api-provider-agent copies the ClusterDeployment
@@ -515,64 +241,46 @@ func (r *Reconciler) bindAgent(ctx context.Context, obj *operatorv1alpha1.DPUHos
 	return r.bindMachine(ctx, obj, agent)
 }
 
-// bindMachine follows Agent -> AgentMachine -> Machine and verifies every
-// back-reference, including the owner UID, before trusting the node name.
+// CAPA labels the Agent with the same namespaced AgentMachine reference
+// that CAPI writes to Machine.spec.infrastructureRef. We only display this
+// association and do not need to fetch the AgentMachine itself.
 func (r *Reconciler) bindMachine(ctx context.Context, obj *operatorv1alpha1.DPUHostMapping, agent *unstructured.Unstructured) error {
-	name := agent.GetLabels()[agentMachineRefLabel]
-	namespace := agent.GetAnnotations()[agentMachineRefNamespaceAnnotation]
-	if name == "" || namespace == "" {
-		setMapped(obj, ReasonInvalid, "Agent has no agentMachineRef")
+	ref := infrastructureKey(agent)
+	if ref.Name == "" {
+		setMapped(obj, ReasonInvalid, "Agent has no namespaced agentMachineRef")
 		return nil
 	}
-
-	agentMachine := newUnstructured(agentMachineGVK)
-	if err := r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, agentMachine); err != nil {
-		if apierrors.IsNotFound(err) {
-			setMapped(obj, ReasonInvalid, fmt.Sprintf("AgentMachine %s/%s not found", namespace, name))
-			return nil
-		}
+	agents, err := r.agentsForInfrastructure(ctx, ref)
+	if err != nil {
 		return err
 	}
-	agentRefName := nestedString(agentMachine.Object, "status", "agentRef", "name")
-	agentRefNamespace := nestedString(agentMachine.Object, "status", "agentRef", "namespace")
-	if agentRefName != agent.GetName() || (agentRefNamespace != "" && agentRefNamespace != agent.GetNamespace()) {
-		setMapped(obj, ReasonInvalid, "AgentMachine does not point back to the Agent")
+	if len(agents) != 1 || objectRef(&agents[0]) != objectRef(agent) {
+		setMapped(obj, ReasonAmbiguous, "AgentMachine reference does not identify a unique Agent")
 		return nil
 	}
-
-	machineName, machineUID := "", types.UID("")
-	for _, owner := range agentMachine.GetOwnerReferences() {
-		if owner.Kind != "Machine" {
-			continue
-		}
-		gv, err := schema.ParseGroupVersion(owner.APIVersion)
-		if err != nil || gv.Group != machineGVK.Group {
-			continue
-		}
-		machineName, machineUID = owner.Name, owner.UID
-		break
-	}
-	if machineName == "" {
-		setMapped(obj, ReasonInvalid, "AgentMachine has no owning Machine")
-		return nil
-	}
-
-	machine := newUnstructured(machineGVK)
-	if err := r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: machineName}, machine); err != nil {
-		if apierrors.IsNotFound(err) {
-			setMapped(obj, ReasonInvalid, fmt.Sprintf("Machine %s/%s not found", namespace, machineName))
-			return nil
-		}
+	machines := newUnstructuredList(machineGVK)
+	if err := r.List(ctx, machines, client.MatchingFields{infrastructureIndexField: ref.String()}); err != nil {
 		return err
 	}
-	if machineUID != "" && machine.GetUID() != machineUID {
-		setMapped(obj, ReasonInvalid, "the Machine owner UID does not match")
-		return nil
+	switch len(machines.Items) {
+	case 0:
+		setMapped(obj, ReasonInvalid, fmt.Sprintf("no Machine references AgentMachine %s", ref))
+	case 1:
+		machine := &machines.Items[0]
+		// CAPA sets providerID after reserving the Agent. A different ID
+		// indicates a stale reference during reassignment.
+		if id := nestedString(machine.Object, "spec", "providerID"); id != "" && id != "agent://"+agent.GetName() {
+			setMapped(obj, ReasonInvalid, "Machine provider ID does not match the Agent")
+			return nil
+		}
+		machineRef := objectRef(machine)
+		infraGVK := schema.FromAPIVersionAndKind(nestedString(machine.Object, "spec", "infrastructureRef", "apiVersion"), agentMachineGK.Kind)
+		obj.Status.AgentMachineRef = mappedRef(infraGVK, &ref)
+		obj.Status.MachineRef = mappedRef(machineGVK, &machineRef)
+		obj.Status.TenantNodeName = nestedString(machine.Object, "status", "nodeRef", "name")
+	default:
+		setMapped(obj, ReasonAmbiguous, fmt.Sprintf("multiple Machines reference AgentMachine %s", ref))
 	}
-	agentMachineRef, machineRef := objectRef(agentMachine), objectRef(machine)
-	obj.Status.AgentMachineRef = mappedRef(agentMachineGVK, &agentMachineRef)
-	obj.Status.MachineRef = mappedRef(machineGVK, &machineRef)
-	obj.Status.TenantNodeName = nestedString(machine.Object, "status", "nodeRef", "name")
 	return nil
 }
 
@@ -619,57 +327,6 @@ func setCondition(obj *operatorv1alpha1.DPUHostMapping, condition metav1.Conditi
 		}
 	}
 	obj.Status.Conditions = append(obj.Status.Conditions, condition)
-}
-
-// lookupHost resolves an observed card serial through HostFirmwareComponents
-// to a BMH, then the Agent chain. Only an exact normalized NIC serial match
-// counts; HFC cannot distinguish a serial from an Ironic resource ID.
-func (r *Reconciler) lookupHost(ctx context.Context, obj *operatorv1alpha1.DPUHostMapping, serial string, cache *resolveCache) error {
-	var hfcs bmov1alpha1.HostFirmwareComponentsList
-	if err := r.List(ctx, &hfcs, client.MatchingFields{hfcNICSerialIndexField: serial}); err != nil {
-		return err
-	}
-	var matches []*bmov1alpha1.BareMetalHost
-	for i := range hfcs.Items {
-		hfc := &hfcs.Items[i]
-		if !hfc.DeletionTimestamp.IsZero() {
-			continue
-		}
-		bmh := &bmov1alpha1.BareMetalHost{}
-		if err := r.Get(ctx, types.NamespacedName{Namespace: hfc.Namespace, Name: hfc.Name}, bmh); err != nil {
-			if apierrors.IsNotFound(err) {
-				continue
-			}
-			return err
-		}
-		if !bmh.DeletionTimestamp.IsZero() {
-			continue
-		}
-		if _, _, present := hostmapping.DPUNodeClaim(bmh.Annotations); present {
-			// An explicit association, valid or not, is never bypassed by
-			// firmware inventory.
-			continue
-		}
-		if !hfcOwnedByBMH(hfc, bmh) {
-			// The inventory belongs to a previous BMH with the same name.
-			continue
-		}
-		if !hostmapping.HasNICSerial(hfc.Status.Components, serial) {
-			// The index can be stale; verify the exact match.
-			continue
-		}
-		matches = append(matches, bmh)
-	}
-	switch len(matches) {
-	case 0:
-		setMapped(obj, ReasonUnmapped, "no BareMetalHost firmware inventory lists this serial")
-		return nil
-	case 1:
-		return r.linkForBMH(ctx, obj, matches[0], cache)
-	default:
-		setMapped(obj, ReasonAmbiguous, "more than one BareMetalHost firmware inventory lists this serial")
-		return nil
-	}
 }
 
 // hfcOwnedByBMH reports whether hfc names this BMH as an owner. BMO creates

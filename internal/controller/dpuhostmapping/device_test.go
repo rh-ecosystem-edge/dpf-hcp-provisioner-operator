@@ -196,7 +196,7 @@ func installationDPU(name string, created time.Time, deleting bool) provisioning
 
 // The installation a card shows never depends on list order: a DPU not being
 // deleted wins, then the newest, then the name.
-func TestInstallationIndexIgnoresListOrder(t *testing.T) {
+func TestSelectInstallationIgnoresListOrder(t *testing.T) {
 	older := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	newer := older.Add(time.Hour)
 	for _, tc := range []struct {
@@ -228,7 +228,7 @@ func TestInstallationIndexIgnoresListOrder(t *testing.T) {
 			forward := tc.dpus
 			reverse := []provisioningv1alpha1.DPU{tc.dpus[1], tc.dpus[0]}
 			for _, order := range [][]provisioningv1alpha1.DPU{forward, reverse} {
-				got := installationIndex(order)[testDPFNamespace+"/"+testDeviceName]
+				got := selectInstallation(order)
 				if got == nil || got.Name != tc.want {
 					t.Fatalf("order %s, %s: installation = %v, want %s", order[0].Name, order[1].Name, got, tc.want)
 				}

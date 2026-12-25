@@ -86,14 +86,18 @@ The hub administrator maintains the card grouping after a hardware change. Ironi
 After either lookup identifies a BMH, the remaining steps are the same.
 
 1. **Tenant.** The operator finds one Assisted Installer `Agent` in the BMH’s namespace with the label `agent-install.openshift.io/bmh=<BMH name>`. `Agent.spec.clusterDeploymentName.name` gives the tenant cluster name. `DPU.spec.cluster.name` identifies the DPU management cluster instead.
-2. **Worker.** The operator follows the Agent’s reference to an `AgentMachine`, checks that it refers back to the Agent, and reads the owning Cluster API `Machine`. Its `status.nodeRef.name` identifies the worker. ACM registration alone does not supply these records.
+2. **Worker.** The Agent’s `agentMachineRef` label and `agentMachineRefNamespace` annotation identify the same AgentMachine as the Cluster API Machine’s `spec.infrastructureRef`. The operator matches these references by namespace and name. It reads the worker name from `Machine.status.nodeRef.name`. Exactly one active Agent and one active Machine must share the reference. If the Machine has a provider ID, it must match `agent://<Agent name>`.
+
+The mapping is informational. The operator does not fetch the AgentMachine or verify its ownership. During reassignment, the Agent and Machine can temporarily show an old association. Verify the worker before maintenance.
+
+The controller indexes the cached references and reconciles each affected card separately. A change to a shared reference can affect more than one host. Feature toggles and recovery from cache lookup errors can trigger a full pass.
 
 ## When the mapping is incomplete
 
 `Mapped=True` (`Synced`) means the operator found the tenant cluster and worker through the links above. A server can have a known BMH and no tenant yet. If the worker link breaks, the operator clears `status.tenantNodeName` and retains known references. Run `kubectl describe dhm` to see the reason on the `Mapped` condition:
 
 - `Mapped=False`, reason `Unmapped`: there is no explicit association and no usable serial match.
-- Other `Mapped=False` reasons are `Ambiguous` (conflicting host, card or Agent associations), `AgentMissing` (no matching Agent) and `Invalid` (a broken reference).
+- Other `Mapped=False` reasons are `Ambiguous` (conflicting host, card, Agent or Machine associations), `AgentMissing` (no matching Agent) and `Invalid` (a broken reference).
 - `Mapped=Unknown` means the Agent has no cluster assignment (`AgentUnbound`) or the Machine has no Node yet (`NodeJoining`).
 
 The console groups cards without a tenant under **Unattributed DPUs**. An empty Node does not mean the server is unused. Before disruptive work, identify the worker another way and arrange a drain, or independently confirm that the server is unused.
@@ -124,6 +128,6 @@ The tenant administrator uncordons the worker only after maintenance is complete
 
 ## Hub access
 
-The mapping controller requires the `HostFirmwareComponents` API. It reads it only for the serial fallback; explicit associations do not use it. The operator needs no tenant credentials. The hub must serve the DPF, Metal3, Assisted, AgentMachine and Cluster API Machine resources. If a required API disappears, existing mappings may be stale.
+The mapping controller requires the `HostFirmwareComponents` API. It reads it only for the serial fallback; explicit associations do not use it. The operator needs no tenant credentials. The hub must serve the DPF, Metal3, Assisted Agent and Cluster API Machine resources. If a required API disappears, existing mappings may be stale.
 
 The console watches mappings across namespaces. The hub administrator grants the plugin’s viewer role with a `ClusterRoleBinding`. Readers can see all tenants. Restrict writes to the BMH association and `DPUNode.spec.dpus` because both affect worker attribution.

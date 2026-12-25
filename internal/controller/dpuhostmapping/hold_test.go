@@ -78,33 +78,33 @@ func TestHoldOf(t *testing.T) {
 	}
 }
 
-func TestHoldIndexMatchesTheExactName(t *testing.T) {
-	hold := *holdMaintenance(testDPUNodeName, "true")
-	customHold := *holdMaintenance(testDPUNodeName, "true")
-	customHold.Name = testDPUNodeName + "-custom-action-hold"
-	mismatch := *holdMaintenance("other-node", "true")
-	mismatch.Name = HoldMaintenanceName(testDPUNodeName) // names a node its spec does not
-	noSpec := *holdMaintenance("", "true")
-	noSpec.Name = HoldMaintenanceName(testDPUNodeName)
-
-	t.Run("custom action named hold is ignored", func(t *testing.T) {
-		holds := holdIndex([]provisioningv1alpha1.DPUNodeMaintenance{customHold})
-		if len(holds) != 0 {
-			t.Fatalf("holdIndex() = %v, want no hold", holds)
-		}
-	})
-	t.Run("the hold object wins next to a custom action", func(t *testing.T) {
-		holds := holdIndex([]provisioningv1alpha1.DPUNodeMaintenance{hold, customHold})
-		got := holds[refKey(SourceRef{Namespace: testDPFNamespace, Name: testDPUNodeName})]
-		if got == nil || got.Name != hold.Name {
-			t.Fatalf("holdIndex() = %v, want %s", holds, hold.Name)
-		}
-	})
-	t.Run("name and spec must agree", func(t *testing.T) {
-		if holds := holdIndex([]provisioningv1alpha1.DPUNodeMaintenance{mismatch, noSpec}); len(holds) != 0 {
-			t.Fatalf("holdIndex() = %v, want no hold", holds)
-		}
-	})
+func TestHoldForDeviceMatchesTheExactName(t *testing.T) {
+	hold := holdMaintenance(testDPUNodeName, "true")
+	custom := hold.DeepCopy()
+	custom.Name = testDPUNodeName + "-custom-action-hold"
+	mismatch := hold.DeepCopy()
+	mismatch.Spec.DPUNodeName = "other-node"
+	empty := hold.DeepCopy()
+	empty.Spec.DPUNodeName = ""
+	for _, tc := range []struct {
+		name    string
+		objects []client.Object
+		want    bool
+	}{
+		{"custom action", []client.Object{custom}, false},
+		{"hold and custom action", []client.Object{hold, custom}, true},
+		{"different node", []client.Object{mismatch}, false},
+		{"no node", []client.Object{empty}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := newReconciler(t, tc.objects...)
+			nodes := []provisioningv1alpha1.DPUNode{{ObjectMeta: metav1.ObjectMeta{Name: testDPUNodeName, Namespace: testDPFNamespace}}}
+			got, err := r.holdForDevice(t.Context(), testDevice(testDeviceName, defaultFixture()), nodes)
+			if err != nil || (got != nil) != tc.want || (got != nil && got.Name != hold.Name) {
+				t.Fatalf("hold = %v, err = %v, want hold %t", got, err, tc.want)
+			}
+		})
+	}
 }
 
 // withDPU edits the fixture's DPU object.
@@ -284,7 +284,7 @@ func TestProjectReprovisionPendingKeepsItsTimeWhenDPFChangesTheReason(t *testing
 	reconcileProjection(t, r)
 
 	reprovision := condition(t, findProjection(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionReprovisionPending)
-	if reprovision.Reason != operatorv1alpha1.DPUHostMappingReasonOutdatedDPUFlavor {
+	if reprovision.Reason != "OutdatedDPUFlavor" {
 		t.Fatalf("reason = %s, want the new drift code", reprovision.Reason)
 	}
 	if !reprovision.LastTransitionTime.Time.Equal(first) {
@@ -294,10 +294,10 @@ func TestProjectReprovisionPendingKeepsItsTimeWhenDPFChangesTheReason(t *testing
 
 func TestProjectReprovisionPendingReasons(t *testing.T) {
 	for _, test := range []struct{ dpf, want string }{
-		{provisioningv1alpha1.DPUOutdatedReasonBFB, operatorv1alpha1.DPUHostMappingReasonOutdatedBFB},
-		{provisioningv1alpha1.DPUOutdatedReasonDPUFlavor, operatorv1alpha1.DPUHostMappingReasonOutdatedDPUFlavor},
-		{provisioningv1alpha1.DPUOutdatedReasonSecureBoot, operatorv1alpha1.DPUHostMappingReasonOutdatedSecureBoot},
-		{provisioningv1alpha1.DPUOutdatedReasonBlueFieldSoftware, operatorv1alpha1.DPUHostMappingReasonOutdatedBlueFieldSoftware},
+		{provisioningv1alpha1.DPUOutdatedReasonBFB, "OutdatedBFB"},
+		{provisioningv1alpha1.DPUOutdatedReasonDPUFlavor, "OutdatedDPUFlavor"},
+		{provisioningv1alpha1.DPUOutdatedReasonSecureBoot, "OutdatedSecureBoot"},
+		{provisioningv1alpha1.DPUOutdatedReasonBlueFieldSoftware, "OutdatedBlueFieldSoftware"},
 		{"", operatorv1alpha1.DPUHostMappingReasonOutdated},
 		{"Something New", operatorv1alpha1.DPUHostMappingReasonOutdated},
 	} {

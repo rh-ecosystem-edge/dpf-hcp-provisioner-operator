@@ -155,7 +155,7 @@ var _ = BeforeSuite(func() {
 		// Stub CRDs for the host-reboot spec. Installed before Helm so the
 		// operator discovers these APIs at startup and starts the mapping
 		// controller. Never on OCP: they would replace the real
-		// BMH/HFC/Agent/AgentMachine/Machine CRDs.
+		// BMH/HFC/Agent/Machine CRDs.
 		By("installing host-reboot stub CRDs (kind only)")
 		cmd = exec.Command("make", "apply-host-reboot-crds-for-e2e")
 		_, err = utils.Run(cmd)

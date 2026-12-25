@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
+	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	operatorv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/hostmapping"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -33,28 +34,24 @@ func TestRequiredAPIsServed(t *testing.T) {
 	}{
 		{
 			name:      "all baseline APIs",
-			mapper:    testMapper(requiredGVKs...),
+			mapper:    testMapper(bmhGVK, firmwareComponentsGVK, agentGVK, machineGVK),
 			supported: true,
 		},
 		{
 			name:   "missing machine",
-			mapper: testMapper(bmhGVK, agentGVK, agentMachineGVK),
-		},
-		{
-			name:   "missing agentmachine",
-			mapper: testMapper(bmhGVK, agentGVK, machineGVK),
+			mapper: testMapper(bmhGVK, agentGVK, firmwareComponentsGVK),
 		},
 		{
 			name:   "missing agent",
-			mapper: testMapper(bmhGVK, machineGVK, agentMachineGVK),
+			mapper: testMapper(bmhGVK, machineGVK, firmwareComponentsGVK),
 		},
 		{
 			name:   "missing BMH",
-			mapper: testMapper(agentGVK, machineGVK, agentMachineGVK),
+			mapper: testMapper(agentGVK, machineGVK, firmwareComponentsGVK),
 		},
 		{
 			name:   "missing HostFirmwareComponents",
-			mapper: testMapper(bmhGVK, agentGVK, machineGVK, agentMachineGVK),
+			mapper: testMapper(bmhGVK, agentGVK, machineGVK),
 		},
 		{
 			name:   "no mapping APIs",
@@ -130,6 +127,22 @@ func TestHostLinkChanged(t *testing.T) {
 		}
 	}
 
+	device := testDevice(testDeviceName, defaultFixture())
+	nextDevice := device.DeepCopy()
+	nextDevice.Annotations = map[string]string{"unrelated": "true"}
+	check("device metadata", device, nextDevice, false)
+	nextDevice.Status.Conditions[0].Status = metav1.ConditionFalse
+	check("device readiness", device, nextDevice, true)
+	nextDevice = device.DeepCopy()
+	nextDevice.Status.SerialNumber = nil
+	check("observed serial removed", device, nextDevice, true)
+	nextDevice = device.DeepCopy()
+	nextDevice.Spec.SerialNumber = ""
+	check("expected serial", device, nextDevice, true)
+	nextDevice = device.DeepCopy()
+	nextDevice.Status.DPUMode = provisioningv1alpha1.NicMode
+	check("device mode", device, nextDevice, true)
+
 	bmh := &bmov1alpha1.BareMetalHost{ObjectMeta: metav1.ObjectMeta{Name: testBMHName, UID: "host-uid"}}
 	host := bmh.DeepCopy()
 	host.Status.PoweredOn = true
@@ -163,10 +176,12 @@ func TestHostLinkChanged(t *testing.T) {
 		{agentGVK, []string{"metadata", "annotations", agentMachineRefNamespaceAnnotation}, true},
 		{agentGVK, []string{"spec", "clusterDeploymentName", "name"}, true},
 		{agentGVK, []string{"status", "debugInfo", "state"}, false},
-		{agentMachineGVK, []string{"status", "agentRef", "name"}, true},
-		{agentMachineGVK, []string{"status", "agentRef", "namespace"}, true},
-		{agentMachineGVK, []string{"metadata", "resourceVersion"}, false},
+		{machineGVK, []string{"spec", "infrastructureRef", "name"}, true},
+		{machineGVK, []string{"spec", "infrastructureRef", "namespace"}, true},
+		{machineGVK, []string{"spec", "infrastructureRef", "apiVersion"}, true},
+		{machineGVK, []string{"spec", "infrastructureRef", "kind"}, true},
 		{machineGVK, []string{"status", "nodeRef", "name"}, true},
+		{machineGVK, []string{"spec", "providerID"}, true},
 		{machineGVK, []string{"metadata", "uid"}, true},
 		{machineGVK, []string{"status", "phase"}, false},
 	} {
@@ -177,8 +192,4 @@ func TestHostLinkChanged(t *testing.T) {
 		}
 		check(tc.gvk.Kind+" "+strings.Join(tc.path, "."), old, next, tc.want)
 	}
-	am := newUnstructured(agentMachineGVK)
-	owned := am.DeepCopy()
-	owned.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: testMachineAPIVer, Kind: "Machine", Name: "worker", UID: "machine-uid"}})
-	check("machine owner removed", owned, am, true)
 }

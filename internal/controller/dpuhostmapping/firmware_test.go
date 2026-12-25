@@ -161,7 +161,7 @@ func TestResolveEntriesOneCardsMatchDoesNotAttributeItsSibling(t *testing.T) {
 	r, c := newReconciler(t, fixtureObjects(fixture)...)
 
 	sibling := defaultFixture()
-	sibling.serial = "MT2536600EMK"
+	sibling.serial = testSiblingSerial
 	sibling.bmhName = "other-host"
 	sibling.agentName = "other-agent"
 	sibling.machineName = "other-machine"

@@ -2,6 +2,7 @@ package dpuhostmapping
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
@@ -212,6 +213,45 @@ func TestProjectAttributesAnAgentBoundFromAnotherNamespace(t *testing.T) {
 			}
 			if obj.Status.TenantNodeName != testNodeName {
 				t.Fatalf("node = %q, want %q", obj.Status.TenantNodeName, testNodeName)
+			}
+		})
+	}
+}
+
+func TestMachineInfrastructureIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		field, value, want string
+	}{
+		{"spec.infrastructureRef.namespace", "", ReasonSynced},
+		{"spec.infrastructureRef.namespace", "another-hcp", ReasonInvalid},
+		{"spec.infrastructureRef.kind", "OtherMachine", ReasonInvalid},
+		{"spec.infrastructureRef.apiVersion", "other.example.com/v1beta1", ReasonInvalid},
+		{"spec.infrastructureRef.apiVersion", "capi-provider.agent-install.openshift.io/v1beta2", ReasonSynced},
+		{"spec.providerID", "agent://old-agent", ReasonInvalid},
+		{"spec.providerID", "", ReasonSynced},
+	} {
+		t.Run(tc.field+"="+tc.value, func(t *testing.T) {
+			objs := fixtureObjects(defaultFixture())
+			for _, o := range objs {
+				if o.GetObjectKind().GroupVersionKind() != machineGVK {
+					continue
+				}
+				data := o.(*unstructured.Unstructured).Object
+				path := strings.Split(tc.field, ".")
+				if tc.value == "" {
+					unstructured.RemoveNestedField(data, path...)
+				} else if err := unstructured.SetNestedField(data, tc.value, path...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r, c := newReconciler(t, objs...)
+			reconcileProjection(t, r)
+			m := findProjection(t, c, testDeviceName)
+			if mappedReason(m) != tc.want || (tc.want == ReasonInvalid && m.Status.TenantNodeName != "") {
+				t.Fatalf("want %s, got %#v", tc.want, m.Status)
+			}
+			if tc.field == "spec.infrastructureRef.apiVersion" && tc.want == ReasonSynced && (m.Status.AgentMachineRef == nil || m.Status.AgentMachineRef.APIVersion != tc.value) {
+				t.Fatalf("unexpected reference: %#v", m.Status.AgentMachineRef)
 			}
 		})
 	}

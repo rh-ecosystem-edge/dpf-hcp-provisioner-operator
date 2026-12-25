@@ -116,7 +116,9 @@ spec:
               resolves to.
             properties:
               agentMachineRef:
-                description: AgentMachineRef is the AgentMachine linked to the Agent.
+                description: |-
+                  AgentMachineRef is the shared reference from the Agent and Machine.
+                  The operator does not read the AgentMachine object.
                 properties:
                   apiVersion:
                     description: APIVersion is the served group/version of the object.
@@ -294,7 +296,7 @@ spec:
                 - namespace
                 type: object
               machineRef:
-                description: MachineRef is the CAPI Machine that owns the AgentMachine.
+                description: MachineRef is the CAPI Machine with the matching infrastructureRef.
                 properties:
                   apiVersion:
                     description: APIVersion is the served group/version of the object.

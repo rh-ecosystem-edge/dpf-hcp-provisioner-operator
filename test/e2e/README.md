@@ -10,7 +10,7 @@ Tests are split into two groups using Ginkgo labels:
   DPUServiceTemplate controller lifecycle (creation, self-heal, deletion) and the DPU host
   mapping feature (explicit BMH association, Metal3 firmware inventory fallback, the
   `DPUHostMapping` projection and the `dpuHostMappingEnabled` flag). On kind the suite installs
-  stub BMH/HFC/Agent/AgentMachine/Machine CRDs from `test/e2e/manifests/host-reboot-crds/`
+  stub BMH/HFC/Agent/Machine CRDs from `test/e2e/manifests/host-reboot-crds/`
   (`make apply-host-reboot-crds-for-e2e`); never apply them on OCP.
 
 ## Running on Kind

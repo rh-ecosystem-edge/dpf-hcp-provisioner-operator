@@ -31,6 +31,7 @@ const (
 	testTenantNamespace = "clusters-tenant"
 	testDPFNamespace    = "dpf-operator-system"
 	testSerial          = "MT2536600EMJ"
+	testSiblingSerial   = "MT2536600EMK"
 	testNICMode         = string(provisioningv1alpha1.NicMode)
 	testDeviceName      = "mt2536600emj"
 	testDeviceUID       = types.UID("device-uid-" + testDeviceName)
@@ -50,12 +51,12 @@ type hostFixture struct {
 	nodeRef     string
 	extraBMH    bool
 	// unlisted leaves the device out of the DPUNode's spec.dpus.
-	unlisted      bool
-	live          bool
-	omitBMH       bool
-	omitAgent     bool
-	omitAgentMach bool
-	omitNodeRef   bool
+	unlisted    bool
+	live        bool
+	omitBMH     bool
+	omitAgent   bool
+	omitMachine bool
+	omitNodeRef bool
 
 	// omitNodeCondition leaves only the annotation on the DPUNode, without the
 	// RebootInProgress=True/WaitForExternalReboot condition DPF sets with it.
@@ -70,8 +71,6 @@ type hostFixture struct {
 	shadowNode bool
 	// agentUnbound leaves the Agent without a cluster binding.
 	agentUnbound bool
-	// ownerUID overrides the Machine owner UID (default machine-uid).
-	ownerUID string
 	// omitDPU removes the DPU installation; the device and its row stay.
 	omitDPU bool
 	// omitDevice removes the DPUDevice (and its DPU) while the DPUNode still
@@ -329,33 +328,7 @@ func fixtureObjects(f hostFixture) []client.Object {
 		objs = append(objs, &unstructured.Unstructured{Object: agent})
 	}
 
-	if !f.omitAgentMach {
-		ownerUID := f.ownerUID
-		if ownerUID == "" {
-			ownerUID = "machine-uid"
-		}
-		objs = append(objs, &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": agentMachineGVK.GroupVersion().String(),
-			"kind":       agentMachineGVK.Kind,
-			"metadata": map[string]any{
-				"name":      f.machineName,
-				"namespace": f.machineNamespace,
-				"ownerReferences": []any{map[string]any{
-					"apiVersion": "cluster.x-k8s.io/v1beta1",
-					"kind":       "Machine",
-					"name":       f.machineName,
-					"uid":        ownerUID,
-					"controller": true,
-				}},
-			},
-			"status": map[string]any{
-				"agentRef": map[string]any{
-					"namespace": f.hostNamespace,
-					"name":      f.agentName,
-				},
-			},
-		}})
-
+	if !f.omitMachine {
 		status := map[string]any{}
 		if !f.omitNodeRef {
 			status["nodeRef"] = map[string]any{"name": f.nodeRef}
@@ -367,6 +340,18 @@ func fixtureObjects(f hostFixture) []client.Object {
 				"name":      f.machineName,
 				"namespace": f.machineNamespace,
 				"uid":       "machine-uid",
+			},
+			// CAPI MachineSet creates one infrastructure object per Machine.
+			// CAPA writes its name and namespace to the Agent metadata.
+			"spec": map[string]any{
+				"providerID": "agent://" + f.agentName,
+				"infrastructureRef": map[string]any{
+					"apiVersion": "capi-provider.agent-install.openshift.io/v1beta1",
+					"kind":       "AgentMachine",
+					"name":       f.machineName,
+					"namespace":  f.machineNamespace,
+					"uid":        "infra-uid",
+				},
 			},
 			"status": status,
 		}})
@@ -418,20 +403,20 @@ func newReconcilerWithInterceptor(t *testing.T, funcs interceptor.Funcs, objs ..
 			t.Fatal(err)
 		}
 	}
-	for _, gvk := range []schema.GroupVersionKind{agentGVK, agentMachineGVK, machineGVK} {
+	for _, gvk := range []schema.GroupVersionKind{agentGVK, machineGVK} {
 		scheme.AddKnownTypeWithName(gvk, &unstructured.Unstructured{})
 		scheme.AddKnownTypeWithName(gvk.GroupVersion().WithKind(gvk.Kind+"List"), &unstructured.UnstructuredList{})
 	}
-	c := fake.NewClientBuilder().
+	builder := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithObjects(objs...).
 		// The real CRD has a status subresource: Update ignores status and
 		// Status().Update ignores everything else.
-		WithStatusSubresource(&operatorv1alpha1.DPUHostMapping{}).
-		WithIndex(&bmov1alpha1.BareMetalHost{}, bmhDPUNodeIndexField, bmhDPUNodeIndex).
-		WithIndex(&bmov1alpha1.HostFirmwareComponents{}, hfcNICSerialIndexField, hfcNICSerialIndex).
-		WithInterceptorFuncs(funcs).
-		Build()
+		WithStatusSubresource(&operatorv1alpha1.DPUHostMapping{})
+	for _, index := range mappingIndexes {
+		builder.WithIndex(index.obj, index.field, index.fn)
+	}
+	c := builder.WithInterceptorFuncs(funcs).Build()
 	return &Reconciler{
 		Client: c,
 	}, c
@@ -920,7 +905,7 @@ func TestProjectResolvesCardsOnOneDPUNodeIndependently(t *testing.T) {
 
 	// A second card on the same DPUNode claims another host and worker.
 	sibling := defaultFixture()
-	sibling.serial = "MT2536600EMK"
+	sibling.serial = testSiblingSerial
 	sibling.bmhName = "other-host"
 	sibling.agentName = "other-agent"
 	sibling.machineName = "other-machine"
