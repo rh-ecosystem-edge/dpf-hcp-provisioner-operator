@@ -20,15 +20,19 @@ import (
 	"time"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
+	dpuprovisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	provisioningv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
 )
 
 // Host reboot E2E validates the whole mapping feature against the deployed
-// operator with stub CRs only: explicit BMH association, Metal3 firmware
-// inventory fallback, the DPUHostMapping projection and the feature flag.
-// Kind only: it installs stub BMH/HFC/Agent/CAPI CRDs.
+// operator with stub CRs only: the per-device mapping lifecycle, explicit BMH
+// association, Metal3 firmware inventory fallback, dependency updates and the
+// feature flag. Kind only: it installs stub BMH/HFC/Agent/CAPI CRDs.
 var _ = Describe("Host reboot E2E", Ordered, func() {
 	BeforeAll(func() {
 		if testingOnOCP {
@@ -66,58 +70,176 @@ var _ = Describe("Host reboot E2E", Ordered, func() {
 		hrCleanup()
 	})
 
-	It("projects the pending reboot through the firmware inventory", func() {
+	It("creates the mapping from the DPUDevice, then adds the DPU and DPUNode", func() {
+		var uid string
+		By("mapping the device through firmware inventory before a DPU or DPUNode exists")
+		Eventually(func(g Gomega) {
+			obj := hrGetMapping(g)
+			uid = string(obj.UID)
+			g.Expect(obj.Spec.DPUDeviceName).To(Equal(hrDPUDeviceName))
+			g.Expect(obj.Status.DPUNodeName).To(BeEmpty())
+			g.Expect(obj.Status.DPUName).To(BeEmpty())
+			g.Expect(obj.Status.TenantNodeName).To(Equal(hrNodeName))
+			g.Expect(obj.Status.BareMetalHostRef).NotTo(BeNil())
+			g.Expect(obj.Status.BareMetalHostRef.Name).To(Equal(hrBMHName))
+
+			mapped := hrMappedCondition(g, obj)
+			g.Expect(mapped.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(mapped.Reason).To(Equal("Synced"))
+			reboot := meta.FindStatusCondition(obj.Status.Conditions, provisioningv1alpha1.DPUHostMappingConditionRebootRequired)
+			g.Expect(reboot).NotTo(BeNil())
+			g.Expect(reboot.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(reboot.Reason).To(Equal(provisioningv1alpha1.DPUHostMappingReasonNoRebootRequested))
+		}, hrTimeout, hrInterval).Should(Succeed())
+
 		By("creating the DPU and a DPUNode that requests an external reboot")
 		hrCreateDPUAndNode()
-
-		Eventually(hrExpectProjectionReboot, hrTimeout, hrInterval).Should(Succeed())
+		Eventually(func(g Gomega) {
+			hrExpectMappingReboot(g)
+			obj := hrGetMapping(g)
+			g.Expect(string(obj.UID)).To(Equal(uid), "the DPUDevice must keep the same mapping object")
+		}, hrTimeout, hrInterval).Should(Succeed())
 	})
 
 	It("prefers the explicit BMH association and returns to firmware when it is removed", func() {
 		By("associating the BMH with the DPUNode and removing firmware inventory")
 		hrSetBMHDPUNode(hrDPUNodeName)
 		hrDeleteHFC(hrBMHName)
-		Eventually(hrExpectProjectionReboot, hrTimeout, hrInterval).Should(Succeed())
+		Eventually(hrExpectMappingReboot, hrTimeout, hrInterval).Should(Succeed())
 
 		By("removing the association and restoring firmware inventory")
 		hrSetBMHDPUNode("")
 		hrCreateHFC(hrBMHName, hrSerial)
-		Eventually(hrExpectProjectionReboot, hrTimeout, hrInterval).Should(Succeed())
+		Eventually(hrExpectMappingReboot, hrTimeout, hrInterval).Should(Succeed())
 	})
 
-	It("removes the projection while the feature is off and rebuilds it when enabled", func() {
+	It("removes the mapping while the feature is off and rebuilds it when enabled", func() {
 		By("disabling dpuHostMappingEnabled")
 		Expect(hrSetHostMappingEnabled(false)).To(Succeed())
-		Eventually(hrExpectNoProjections, hrTimeout, hrInterval).Should(Succeed())
+		Eventually(hrExpectNoMappings, hrTimeout, hrInterval).Should(Succeed())
 
 		By("clearing the DPUNode reboot request while disabled")
 		hrSetRebootAnnotation(false)
-		Consistently(hrExpectNoProjections, 20*time.Second, 2*time.Second).Should(Succeed())
+		Consistently(hrExpectNoMappings, 20*time.Second, 2*time.Second).Should(Succeed())
 
 		By("re-enabling with no request")
 		Expect(hrSetHostMappingEnabled(true)).To(Succeed())
 		// Every card gets a row; without a request it is mapped and idle.
-		Eventually(hrExpectProjectionNoReboot, hrTimeout, hrInterval).Should(Succeed())
+		Eventually(hrExpectMappingNoReboot, hrTimeout, hrInterval).Should(Succeed())
 
 		By("restoring the request")
 		hrSetRebootAnnotation(true)
-		Eventually(hrExpectProjectionReboot, hrTimeout, hrInterval).Should(Succeed())
+		Eventually(hrExpectMappingReboot, hrTimeout, hrInterval).Should(Succeed())
 	})
 
-	// A serial on two hosts is a conflict, not a preference. The projector must
+	// A serial on two hosts is a conflict, not a preference. The reconciler must
 	// never pick a host and name the wrong tenant Node to drain.
 	It("refuses to attribute a serial that a second host also claims", func() {
 		By("creating a second host whose firmware inventory lists the same serial")
 		hrCreateStaleClaimant()
 
-		Eventually(hrExpectProjectionAmbiguous, hrTimeout, hrInterval).Should(Succeed())
-		Consistently(hrExpectProjectionAmbiguous, 10*time.Second, 2*time.Second).Should(Succeed())
+		Eventually(hrExpectMappingAmbiguous, hrTimeout, hrInterval).Should(Succeed())
+		Consistently(hrExpectMappingAmbiguous, 10*time.Second, 2*time.Second).Should(Succeed())
 
 		By("removing the second claimant")
 		hrDeleteIgnoringNotFound(&bmov1alpha1.BareMetalHost{
 			ObjectMeta: metav1.ObjectMeta{Name: hrStaleBMHName, Namespace: hrTenantNS},
 		})
 
-		Eventually(hrExpectProjectionReboot, hrTimeout, hrInterval).Should(Succeed())
+		Eventually(hrExpectMappingReboot, hrTimeout, hrInterval).Should(Succeed())
+	})
+
+	It("keeps the device mapping when the DPU is deleted", func() {
+		By("deleting only the DPU")
+		hrDeleteIgnoringNotFound(&dpuprovisioningv1.DPU{
+			ObjectMeta: metav1.ObjectMeta{Name: hrDPUName, Namespace: hrDPFNS},
+		})
+		Eventually(func(g Gomega) {
+			obj := hrGetMapping(g)
+			g.Expect(obj.Status.DPUName).To(BeEmpty())
+			g.Expect(obj.Status.DPUNodeName).To(Equal(hrDPUNodeName))
+			g.Expect(obj.Status.TenantNodeName).To(Equal(hrNodeName))
+		}, hrTimeout, hrInterval).Should(Succeed())
+
+		By("restoring the DPU")
+		hrCreateDPU()
+		Eventually(func(g Gomega) {
+			obj := hrGetMapping(g)
+			g.Expect(obj.Status.DPUName).To(Equal(hrDPUName))
+		}, hrTimeout, hrInterval).Should(Succeed())
+	})
+
+	It("marks the device ambiguous while two DPUNodes list it", func() {
+		By("adding the device to a second DPUNode")
+		hrCreateDPUNode(hrSecondDPUNodeName, false, hrDPUDeviceName)
+		Eventually(func(g Gomega) {
+			hrExpectMappingAmbiguous(g)
+			obj := hrGetMapping(g)
+			g.Expect(obj.Status.DPUNodeName).To(BeEmpty())
+		}, hrTimeout, hrInterval).Should(Succeed())
+
+		By("removing the extra DPUNode")
+		hrDeleteIgnoringNotFound(&dpuprovisioningv1.DPUNode{
+			ObjectMeta: metav1.ObjectMeta{Name: hrSecondDPUNodeName, Namespace: hrDPFNS},
+		})
+		Eventually(hrExpectMappingReboot, hrTimeout, hrInterval).Should(Succeed())
+	})
+
+	It("follows the Machine's node reference", func() {
+		By("removing the Machine's node reference")
+		hrSetMachineNode("")
+		Eventually(func(g Gomega) {
+			obj := hrGetMapping(g)
+			mapped := hrMappedCondition(g, obj)
+			g.Expect(mapped.Status).To(Equal(metav1.ConditionUnknown))
+			g.Expect(mapped.Reason).To(Equal("NodeJoining"))
+			g.Expect(obj.Status.TenantNodeName).To(BeEmpty())
+			g.Expect(obj.Status.MachineRef).NotTo(BeNil())
+		}, hrTimeout, hrInterval).Should(Succeed())
+
+		By("restoring the Machine's node reference")
+		hrSetMachineNode(hrNodeName)
+		Eventually(hrExpectMappingReboot, hrTimeout, hrInterval).Should(Succeed())
+	})
+
+	It("rechecks the worker when the Agent's BMH link changes", func() {
+		By("removing the Agent's BMH label")
+		hrSetAgentBMH("")
+		Eventually(func(g Gomega) {
+			obj := hrGetMapping(g)
+			mapped := hrMappedCondition(g, obj)
+			g.Expect(mapped.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(mapped.Reason).To(Equal("AgentMissing"))
+			g.Expect(obj.Status.TenantNodeName).To(BeEmpty())
+		}, hrTimeout, hrInterval).Should(Succeed())
+
+		By("restoring the Agent's BMH label")
+		hrSetAgentBMH(hrBMHName)
+		Eventually(hrExpectMappingReboot, hrTimeout, hrInterval).Should(Succeed())
+	})
+
+	It("keeps one mapping per DPUDevice on the same DPUNode", func() {
+		By("adding a second DPUDevice to the DPUNode")
+		hrCreateDPUDeviceNamed(hrSecondDPUDeviceName, hrSecondSerial)
+		hrSetDPUNodeDevices(hrDPUNodeName, hrDPUDeviceName, hrSecondDPUDeviceName)
+		Eventually(func(g Gomega) {
+			first := hrGetMapping(g)
+			g.Expect(first.Spec.DPUDeviceName).To(Equal(hrDPUDeviceName))
+			second := hrGetNamedMapping(g, hrSecondDPUDeviceName)
+			g.Expect(second.Spec.DPUDeviceName).To(Equal(hrSecondDPUDeviceName))
+			g.Expect(second.Status.DPUNodeName).To(Equal(hrDPUNodeName))
+		}, hrTimeout, hrInterval).Should(Succeed())
+
+		By("deleting the second DPUDevice")
+		hrDeleteIgnoringNotFound(&dpuprovisioningv1.DPUDevice{
+			ObjectMeta: metav1.ObjectMeta{Name: hrSecondDPUDeviceName, Namespace: hrDPFNS},
+		})
+		Eventually(func(g Gomega) {
+			hrExpectMappingDeleted(g, hrSecondDPUDeviceName)
+		}, hrTimeout, hrInterval).Should(Succeed())
+		Eventually(hrExpectMappingReboot, hrTimeout, hrInterval).Should(Succeed())
+
+		By("removing the second DPUDevice from the DPUNode")
+		hrSetDPUNodeDevices(hrDPUNodeName, hrDPUDeviceName)
 	})
 })

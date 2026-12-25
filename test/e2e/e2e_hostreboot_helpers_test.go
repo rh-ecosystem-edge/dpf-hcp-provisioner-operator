@@ -43,6 +43,7 @@ const (
 	hrDPFNS    = dpfOperatorConfigNamespace
 
 	hrSerial        = "MT2536600EMJ"
+	hrSecondSerial  = "MT2536600EMK"
 	hrClusterName   = "e2e-hr-tenant"
 	hrBMHName       = "e2e-hr-host"
 	hrAgentName     = "e2e-hr-agent"
@@ -54,12 +55,15 @@ const (
 	hrDPUNodeName   = "e2e-hr-dpunode"
 	hrDPUFlavorName = "e2e-hr-dpuflavor"
 
+	hrSecondDPUDeviceName = "e2e-hr-dpudevice-2"
+	hrSecondDPUNodeName   = "e2e-hr-dpunode-2"
+
 	// The second host: a stale firmware claimant, or a duplicate explicit
 	// claimant, depending on the spec.
 	hrStaleBMHName = "e2e-hr-host-stale"
 
 	// The mapping lives next to its DPUDevice under the device's name.
-	hrProjectionName = hrDPUDeviceName
+	hrMappingName = hrDPUDeviceName
 
 	hrTimeout  = 2 * time.Minute
 	hrInterval = 3 * time.Second
@@ -184,13 +188,17 @@ func hrCreateStaleClaimant() {
 // hrCreateDPUDevice creates the card and records what DPF would observe on
 // it: Ready, the card serial and the mode. Automatic matching waits for both.
 func hrCreateDPUDevice() {
+	hrCreateDPUDeviceNamed(hrDPUDeviceName, hrSerial)
+}
+
+func hrCreateDPUDeviceNamed(name, serial string) {
 	ctx := context.Background()
 	device := &dpuprovisioningv1.DPUDevice{
-		ObjectMeta: metav1.ObjectMeta{Name: hrDPUDeviceName, Namespace: hrDPFNS},
-		Spec:       dpuprovisioningv1.DPUDeviceSpec{SerialNumber: hrSerial},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: hrDPFNS},
+		Spec:       dpuprovisioningv1.DPUDeviceSpec{SerialNumber: serial},
 	}
 	ExpectWithOffset(1, k8sClient.Create(ctx, device)).To(Succeed())
-	device.Status.SerialNumber = ptr.To(hrSerial)
+	device.Status.SerialNumber = ptr.To(serial)
 	device.Status.DPUMode = dpuprovisioningv1.DpuMode
 	device.Status.Conditions = []metav1.Condition{{
 		Type:               string(dpuprovisioningv1.ConditionDpuDeviceReady),
@@ -201,10 +209,7 @@ func hrCreateDPUDevice() {
 	ExpectWithOffset(1, k8sClient.Status().Update(ctx, device)).To(Succeed())
 }
 
-// hrCreateDPUAndNode creates a DPU and a DPUNode with the external reboot
-// method and the live reboot-required annotation.
-func hrCreateDPUAndNode() {
-	ctx := context.Background()
+func hrCreateDPU() {
 	dpu := &dpuprovisioningv1.DPU{
 		ObjectMeta: metav1.ObjectMeta{Name: hrDPUName, Namespace: hrDPFNS},
 		Spec: dpuprovisioningv1.DPUSpec{
@@ -218,22 +223,46 @@ func hrCreateDPUAndNode() {
 			},
 		},
 	}
-	ExpectWithOffset(1, k8sClient.Create(ctx, dpu)).To(Succeed())
+	ExpectWithOffset(1, k8sClient.Create(context.Background(), dpu)).To(Succeed())
+}
 
+// hrCreateDPUNode creates a DPUNode that lists devices. requestReboot adds the
+// live external-reboot request.
+func hrCreateDPUNode(name string, requestReboot bool, deviceNames ...string) {
 	node := &dpuprovisioningv1.DPUNode{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      hrDPUNodeName,
-			Namespace: hrDPFNS,
-			Annotations: map[string]string{
-				dpuprovisioningv1.DPUNodeExternalRebootRequiredAnnotation: "",
-			},
-		},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: hrDPFNS},
 		Spec: dpuprovisioningv1.DPUNodeSpec{
-			NodeRebootMethod: &dpuprovisioningv1.NodeRebootMethod{External: &dpuprovisioningv1.External{}},
-			DPUs:             []dpuprovisioningv1.DPURef{{Name: hrDPUDeviceName}},
+			DPUs: make([]dpuprovisioningv1.DPURef, 0, len(deviceNames)),
 		},
 	}
-	ExpectWithOffset(1, k8sClient.Create(ctx, node)).To(Succeed())
+	for _, deviceName := range deviceNames {
+		node.Spec.DPUs = append(node.Spec.DPUs, dpuprovisioningv1.DPURef{Name: deviceName})
+	}
+	if requestReboot {
+		node.Annotations = map[string]string{
+			dpuprovisioningv1.DPUNodeExternalRebootRequiredAnnotation: "",
+		}
+		node.Spec.NodeRebootMethod = &dpuprovisioningv1.NodeRebootMethod{External: &dpuprovisioningv1.External{}}
+	}
+	ExpectWithOffset(1, k8sClient.Create(context.Background(), node)).To(Succeed())
+}
+
+// hrCreateDPUAndNode creates a DPU and a DPUNode with the external reboot
+// method and the live reboot-required annotation.
+func hrCreateDPUAndNode() {
+	hrCreateDPU()
+	hrCreateDPUNode(hrDPUNodeName, true, hrDPUDeviceName)
+}
+
+func hrSetDPUNodeDevices(name string, deviceNames ...string) {
+	ctx := context.Background()
+	node := &dpuprovisioningv1.DPUNode{}
+	ExpectWithOffset(1, k8sClient.Get(ctx, types.NamespacedName{Namespace: hrDPFNS, Name: name}, node)).To(Succeed())
+	node.Spec.DPUs = make([]dpuprovisioningv1.DPURef, 0, len(deviceNames))
+	for _, deviceName := range deviceNames {
+		node.Spec.DPUs = append(node.Spec.DPUs, dpuprovisioningv1.DPURef{Name: deviceName})
+	}
+	ExpectWithOffset(1, k8sClient.Update(ctx, node)).To(Succeed())
 }
 
 // hrSetRebootAnnotation adds or removes the live external-reboot annotation
@@ -261,18 +290,61 @@ func hrSetHostMappingEnabled(enabled bool) error {
 	return k8sClient.Patch(context.Background(), cfg, client.RawPatch(types.MergePatchType, []byte(patch)))
 }
 
-// hrGetProjection returns the DPUHostMapping object for the e2e DPU.
-func hrGetProjection(g Gomega) *provisioningv1alpha1.DPUHostMapping {
+// hrGetMapping returns the DPUHostMapping object for the e2e DPUDevice.
+func hrGetMapping(g Gomega) *provisioningv1alpha1.DPUHostMapping {
+	return hrGetNamedMapping(g, hrMappingName)
+}
+
+func hrGetNamedMapping(g Gomega, name string) *provisioningv1alpha1.DPUHostMapping {
 	var obj provisioningv1alpha1.DPUHostMapping
-	key := types.NamespacedName{Namespace: hrDPFNS, Name: hrProjectionName}
+	key := types.NamespacedName{Namespace: hrDPFNS, Name: name}
 	g.Expect(k8sClient.Get(context.Background(), key, &obj)).To(Succeed())
 	return &obj
 }
 
-// hrExpectProjectionMapped asserts the card row exists, is attributed to the
+func hrMappedCondition(g Gomega, obj *provisioningv1alpha1.DPUHostMapping) *metav1.Condition {
+	mapped := meta.FindStatusCondition(obj.Status.Conditions, provisioningv1alpha1.DPUHostMappingConditionMapped)
+	g.Expect(mapped).NotTo(BeNil())
+	return mapped
+}
+
+// hrSetMachineNode changes the tenant Node published by the Machine.
+func hrSetMachineNode(node string) {
+	ctx := context.Background()
+	machine := hrNewUnstructured(hrMachineGVK, hrTenantNS, hrMachineName)
+	ExpectWithOffset(1, k8sClient.Get(ctx, client.ObjectKeyFromObject(machine), machine)).To(Succeed())
+	if node == "" {
+		unstructured.RemoveNestedField(machine.Object, "status", "nodeRef")
+	} else {
+		ExpectWithOffset(1, unstructured.SetNestedField(machine.Object, node, "status", "nodeRef", "name")).To(Succeed())
+	}
+	ExpectWithOffset(1, k8sClient.Update(ctx, machine)).To(Succeed())
+}
+
+// hrSetAgentBMH changes the host link on the Agent. Passing an empty name
+// removes the label, which must clear the worker through the old side of the
+// update event.
+func hrSetAgentBMH(bmh string) {
+	ctx := context.Background()
+	agent := hrNewUnstructured(hrAgentGVK, hrTenantNS, hrAgentName)
+	ExpectWithOffset(1, k8sClient.Get(ctx, client.ObjectKeyFromObject(agent), agent)).To(Succeed())
+	labels := agent.GetLabels()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	if bmh == "" {
+		delete(labels, "agent-install.openshift.io/bmh")
+	} else {
+		labels["agent-install.openshift.io/bmh"] = bmh
+	}
+	agent.SetLabels(labels)
+	ExpectWithOffset(1, k8sClient.Update(ctx, agent)).To(Succeed())
+}
+
+// hrExpectMappingMapped asserts the card row exists, is attributed to the
 // tenant and is Mapped=True/Synced, and returns its RebootRequired condition.
-func hrExpectProjectionMapped(g Gomega) *metav1.Condition {
-	obj := hrGetProjection(g)
+func hrExpectMappingMapped(g Gomega) *metav1.Condition {
+	obj := hrGetMapping(g)
 	g.Expect(obj.Status.Cluster).To(Equal(hrClusterName))
 	g.Expect(obj.Status.BareMetalHostRef).NotTo(BeNil())
 	g.Expect(obj.Status.BareMetalHostRef.Name).To(Equal(hrBMHName))
@@ -293,35 +365,41 @@ func hrExpectProjectionMapped(g Gomega) *metav1.Condition {
 	return reboot
 }
 
-// hrExpectProjectionReboot asserts the row is attributed and asks for a reboot.
-func hrExpectProjectionReboot(g Gomega) {
-	reboot := hrExpectProjectionMapped(g)
+// hrExpectMappingReboot asserts the row is attributed and asks for a reboot.
+func hrExpectMappingReboot(g Gomega) {
+	reboot := hrExpectMappingMapped(g)
 	g.Expect(reboot.Status).To(Equal(metav1.ConditionTrue))
 	g.Expect(reboot.Reason).To(Equal(provisioningv1alpha1.DPUHostMappingReasonExternalRebootRequested))
 }
 
-// hrExpectProjectionNoReboot asserts the row is attributed and asks for no
-// reboot. The projector keeps a row for every card, requested or not.
-func hrExpectProjectionNoReboot(g Gomega) {
-	reboot := hrExpectProjectionMapped(g)
+// hrExpectMappingNoReboot asserts the row is attributed and asks for no
+// reboot. The reconciler keeps a row for every card, requested or not.
+func hrExpectMappingNoReboot(g Gomega) {
+	reboot := hrExpectMappingMapped(g)
 	g.Expect(reboot.Status).To(Equal(metav1.ConditionFalse))
 	g.Expect(reboot.Reason).To(Equal(provisioningv1alpha1.DPUHostMappingReasonNoRebootRequested))
 }
 
-// hrExpectNoProjections asserts the operator removed every managed object.
-func hrExpectNoProjections(g Gomega) {
+// hrExpectNoMappings asserts the operator removed every managed object.
+func hrExpectNoMappings(g Gomega) {
 	var list provisioningv1alpha1.DPUHostMappingList
 	g.Expect(k8sClient.List(context.Background(), &list)).To(Succeed())
 	g.Expect(list.Items).To(BeEmpty())
 }
 
-// hrExpectProjectionAmbiguous asserts the projector refuses to choose between
-// two hosts whose firmware inventory lists the same serial: no tenant and no
-// host is published.
-func hrExpectProjectionAmbiguous(g Gomega) {
-	obj := hrGetProjection(g)
-	g.Expect(obj.Status.Cluster).To(BeEmpty(), "a contested serial must not be attributed to a tenant")
-	g.Expect(obj.Status.BareMetalHostRef).To(BeNil(), "a contested serial must not pick a host")
+func hrExpectMappingDeleted(g Gomega, name string) {
+	var obj provisioningv1alpha1.DPUHostMapping
+	key := types.NamespacedName{Namespace: hrDPFNS, Name: name}
+	err := k8sClient.Get(context.Background(), key, &obj)
+	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "mapping %s still exists: %v", name, err)
+}
+
+// hrExpectMappingAmbiguous asserts the reconciler refuses to choose between
+// conflicting host or node candidates: no tenant and no host is published.
+func hrExpectMappingAmbiguous(g Gomega) {
+	obj := hrGetMapping(g)
+	g.Expect(obj.Status.Cluster).To(BeEmpty(), "an ambiguous mapping must not be attributed to a tenant")
+	g.Expect(obj.Status.BareMetalHostRef).To(BeNil(), "an ambiguous mapping must not pick a host")
 	mapped := meta.FindStatusCondition(obj.Status.Conditions, provisioningv1alpha1.DPUHostMappingConditionMapped)
 	g.Expect(mapped).NotTo(BeNil())
 	g.Expect(mapped.Status).To(Equal(metav1.ConditionFalse))
@@ -346,8 +424,10 @@ func hrDeleteIgnoringNotFound(obj client.Object) {
 func hrCleanup() {
 	objs := []client.Object{
 		&dpuprovisioningv1.DPUNode{ObjectMeta: metav1.ObjectMeta{Name: hrDPUNodeName, Namespace: hrDPFNS}},
+		&dpuprovisioningv1.DPUNode{ObjectMeta: metav1.ObjectMeta{Name: hrSecondDPUNodeName, Namespace: hrDPFNS}},
 		&dpuprovisioningv1.DPU{ObjectMeta: metav1.ObjectMeta{Name: hrDPUName, Namespace: hrDPFNS}},
 		&dpuprovisioningv1.DPUDevice{ObjectMeta: metav1.ObjectMeta{Name: hrDPUDeviceName, Namespace: hrDPFNS}},
+		&dpuprovisioningv1.DPUDevice{ObjectMeta: metav1.ObjectMeta{Name: hrSecondDPUDeviceName, Namespace: hrDPFNS}},
 		hrNewUnstructured(hrAgentGVK, hrTenantNS, hrAgentName),
 		hrNewUnstructured(hrMachineGVK, hrTenantNS, hrMachineName),
 		&bmov1alpha1.BareMetalHost{ObjectMeta: metav1.ObjectMeta{Name: hrBMHName, Namespace: hrTenantNS}},
@@ -359,7 +439,7 @@ func hrCleanup() {
 		hrDeleteIgnoringNotFound(obj)
 	}
 
-	// Safety net: the projector removes these when the sources go away.
+	// Safety net: the reconciler removes these when the sources go away.
 	var list provisioningv1alpha1.DPUHostMappingList
 	if err := k8sClient.List(context.Background(), &list); err == nil {
 		for i := range list.Items {
