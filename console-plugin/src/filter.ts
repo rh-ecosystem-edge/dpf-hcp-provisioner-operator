@@ -28,13 +28,12 @@ export function filterMapRows(
       return true;
     }
     const haystack = [
-      row.dpuDevice?.name,
+      row.dpuDevice.name,
       row.dpu?.name,
       row.dpuNode?.name,
       row.serial,
       row.dpuMode,
       row.bmh?.name,
-      row.host,
       row.agent?.name,
       row.machine?.name,
       row.node,

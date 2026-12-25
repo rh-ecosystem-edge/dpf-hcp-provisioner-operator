@@ -82,7 +82,6 @@ function mapping(spec: Spec): DPUHostMapping {
       dpuNodeName: spec.node,
       dpuName: spec.bare ? undefined : `${spec.node}-dpu`,
       dpuPhase: spec.bare ? undefined : spec.phase ?? 'Ready',
-      host: `host-${spec.node}`,
       tenantNodeName: synced ? `worker-${spec.node}` : undefined,
       // A Synced row always resolved the serial chain, so it carries a BMH
       // reference; an unresolved row does not.
@@ -106,7 +105,6 @@ function row(spec: Spec): HostMapEntry {
 }
 
 const cases: { name: string; spec: Spec; state: string | null; color?: string; command: boolean }[] = [
-  { name: 'skipped', spec: { node: 'n1', hold: ['False', 'HoldSkipped'] }, state: STATE.holdSkipped, color: 'red', command: false },
   { name: 'malformed', spec: { node: 'n2', hold: ['Unknown', 'HoldError'] }, state: STATE.holdError, color: 'red', command: false },
   { name: 'deleting', spec: { node: 'n3', hold: ['False', 'HoldDeleting'] }, state: STATE.holdDeleting, color: 'red', command: false },
   { name: 'paused', spec: { node: 'n4', hold: ['True', 'NodeEffectHold'] }, state: STATE.holdPaused, color: 'blue', command: true },
@@ -130,7 +128,6 @@ describe('row State from DPUHostMapping', () => {
     // A paused, outdated card that DPF also wants rebooted shows the pause;
     // a danger hold wins over everything.
     expect(rowState(row({ node: 'a', hold: ['True', 'NodeEffectHold'], reboot: true, outdated: true }))?.text).toBe(STATE.holdPaused);
-    expect(rowState(row({ node: 'b', hold: ['False', 'HoldSkipped'], reboot: true }))?.text).toBe(STATE.holdSkipped);
     expect(rowState(row({ node: 'c', hold: ['Unknown', 'HoldError'], reboot: true }))?.text).toBe(STATE.holdError);
     expect(rowState(row({ node: 'd', hold: ['False', 'HoldReleased'], outdated: true }))?.text).toBe(STATE.reprovision);
   });
@@ -242,17 +239,16 @@ describe('HostRebootsPage hold alerts', () => {
     expect(within(pausedAlert).queryByText(/host-n2/)).not.toBeInTheDocument();
   });
 
-  it('raises a danger alert for skipped, deleting and malformed holds', () => {
+  it('raises a danger alert for deleting and malformed holds', () => {
     render(<HostRebootsPage />);
-    expect(screen.getByText('3 hosts need attention on their node-effect hold')).toBeInTheDocument();
-    expect(screen.getByText('host-n1: hold HoldSkipped')).toBeInTheDocument();
+    expect(screen.getByText('2 hosts need attention on their node-effect hold')).toBeInTheDocument();
     expect(screen.getByText('host-n3: hold HoldDeleting')).toBeInTheDocument();
     expect(screen.getByText('host-n2: hold HoldError')).toBeInTheDocument();
     expect(screen.queryByText('host-n8: hold HoldPending')).not.toBeInTheDocument();
     // The danger alert offers no release command: a malformed hold is not a
-    // confirmed pause, and skipped or deleting holds have nothing to release.
+    // confirmed pause, and a deleting hold has nothing to release.
     const dangerAlert = screen
-      .getByText('3 hosts need attention on their node-effect hold')
+      .getByText('2 hosts need attention on their node-effect hold')
       .closest('.pf-v6-c-alert') as HTMLElement;
     expect(
       within(dangerAlert).queryByDisplayValue(/oc annotate dpunodemaintenance/),

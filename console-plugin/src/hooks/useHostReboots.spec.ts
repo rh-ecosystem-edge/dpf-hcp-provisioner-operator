@@ -17,7 +17,6 @@ function mapping(deviceName: string, cluster?: string) {
       cluster,
       dpuName: `dpu-node-worker-1-${deviceName}`,
       dpuNodeName: 'dpu-node-worker-1',
-      host: 'nvd-srv-23',
       bareMetalHostRef: {
         apiVersion: 'metal3.io/v1alpha1',
         kind: 'BareMetalHost',

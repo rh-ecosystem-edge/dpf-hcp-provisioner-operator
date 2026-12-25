@@ -125,7 +125,6 @@ const mapRebootSplit: HostMapEntry = {
 const withoutAgent = (row: HostMapEntry): HostMapEntry => ({
   ...row,
   bmh: undefined,
-  host: undefined,
   agent: undefined,
   machine: undefined,
   node: undefined,
@@ -419,8 +418,12 @@ describe('HostRebootsPage', () => {
       dpuDevice: { namespace: NS, name: 'mt9' },
       dpu: { namespace: NS, name: 'dpu-9' },
       dpuNode: undefined,
-      bmh: undefined,
-      host: 'nvd-srv-99',
+      bmh: {
+        apiVersion: 'metal3.io/v1alpha1',
+        kind: 'BareMetalHost',
+        namespace: 'clusters-tenant',
+        name: 'nvd-srv-99',
+      },
       agent: undefined,
       machine: undefined,
       node: undefined,
@@ -585,7 +588,6 @@ describe('HostRebootsPage', () => {
       'The host is not bound to a tenant cluster; a host with no OS has nothing to drain.';
     const held: HostMapEntry = {
       ...withoutAgent(mapReboot),
-      host: 'nvd-srv-24',
       holdStatus: 'True',
       holdReason: 'NodeEffectHold',
       holdDetail: message,

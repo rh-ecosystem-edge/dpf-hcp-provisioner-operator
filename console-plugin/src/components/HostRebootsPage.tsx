@@ -107,12 +107,7 @@ export const HostRebootsPage = () => {
     () =>
       cluster
         ? []
-        : filterMapRows(unattributedRows, {
-            search,
-            cluster: '',
-            state,
-            mapping,
-          }),
+        : filterMapRows(unattributedRows, { search, cluster, state, mapping }),
     [unattributedRows, search, cluster, state, mapping],
   );
 
@@ -170,6 +165,7 @@ export const HostRebootsPage = () => {
     return clusterNames;
   }, [clusterNames, cluster]);
   const hasRows = mapRows.length > 0 || unattributedRows.length > 0;
+  const showKnown = loaded && mapRows.length > 0;
 
   return (
     <>
@@ -319,11 +315,11 @@ export const HostRebootsPage = () => {
 
         {!loaded ? <Spinner aria-label="Loading DPU host data" /> : null}
 
-        {loaded && mapRows.length > 0 ? <Content component="h3">DPUs with a known tenant cluster</Content> : null}
-        {loaded && mapRows.length > 0 && filteredMap.length > 0 ? (
+        {showKnown ? <Content component="h3">DPUs with a known tenant cluster</Content> : null}
+        {showKnown && filteredMap.length > 0 ? (
           <HostMapTable rows={filteredMap} />
         ) : null}
-        {loaded && mapRows.length > 0 && filteredMap.length === 0 ? (
+        {showKnown && filteredMap.length === 0 ? (
           <EmptyState
             titleText="No DPUs match the current filters"
             variant={EmptyStateVariant.sm}

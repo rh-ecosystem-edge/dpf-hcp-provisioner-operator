@@ -20,8 +20,9 @@ export const BUCKET = {
 // HostMapEntry is the page's row model: one row per card, built from a
 // DPUHostMapping by rowFromMapping.
 export type HostMapEntry = {
-  // The DPUDevice: the card the row is about, and its stable identity.
-  dpuDevice?: SourceRef;
+  // The DPUDevice: the physical card the row is about, and its stable identity.
+  // The mapping is owned by this device and cannot exist without it.
+  dpuDevice: SourceRef;
   // The DPU installation on the card. Absent before provisioning, and
   // cleared while the card's mapping survives a reinstallation.
   dpu?: SourceRef;
@@ -31,7 +32,6 @@ export type HostMapEntry = {
   dpuMode?: string;
   serial?: string;
   bmh?: MappedObjectReference;
-  host?: string;
   agent?: MappedObjectReference;
   agentMachine?: MappedObjectReference;
   machine?: MappedObjectReference;
@@ -59,11 +59,12 @@ export type HostMapEntry = {
   detail?: string;
 };
 
-// Stable identity for a live row when there is no BMH or worker Node: the
-// card. Kind-prefixed so same-named objects cannot collide.
-export function rowFallbackID(entry: HostMapEntry): string {
-  const device = entry.dpuDevice;
-  return device ? `dpuDevice:${device.namespace}/${device.name}` : '';
+// rowID is the stable identity of a card row. hostGroups uses the BMH instead
+// when it knows one, so cards in the same server group together. The kind
+// prefix keeps same-named objects from colliding.
+export function rowID(entry: HostMapEntry): string {
+  const { namespace, name } = entry.dpuDevice;
+  return `dpuDevice:${namespace}/${name}`;
 }
 
 // MappedObjectReference is a typed reference in DPUHostMapping.status.
@@ -90,7 +91,6 @@ export type DPUHostMapping = {
   status?: {
     cluster?: string;
     serial?: string;
-    host?: string;
     tenantNodeName?: string;
     dpuName?: string;
     dpuNodeName?: string;
@@ -120,13 +120,11 @@ export const HOLD_REASON = {
   pending: 'HoldPending',
   released: 'HoldReleased',
   deleting: 'HoldDeleting',
-  skipped: 'HoldSkipped',
 } as const;
 
 // The single State a row shows, highest precedence first.
 export const STATE = {
   rebootFailed: 'Reboot failed',
-  holdSkipped: 'Hold skipped',
   holdError: 'Hold error',
   holdDeleting: 'Hold deleting',
   holdPaused: 'Provisioning on hold',
@@ -145,24 +143,33 @@ export type RowState = {
   detail?: string;
 };
 
+// unsafeHoldState is the hold state that does not protect the host: the
+// maintenance is going away (deleting), or the operator cannot read the hold
+// at all (Unknown).
+function unsafeHoldState(row: HostMapEntry): RowState | null {
+  const detail = row.holdDetail;
+  if (row.holdReason === HOLD_REASON.deleting) {
+    return { text: STATE.holdDeleting, color: 'red', detail };
+  }
+  // Unknown is a malformed hold annotation: not a confirmed pause.
+  if (row.holdStatus === 'Unknown') {
+    return { text: STATE.holdError, color: 'red', detail };
+  }
+  return null;
+}
+
 // rowState picks at most one State per row, with reboot failure first:
-// HoldSkipped/HoldDeleting/HoldError (danger) -> Provisioning on hold ->
+// HoldDeleting/HoldError (danger) -> Provisioning on hold ->
 // Reboot required -> Reprovision pending -> Hold released -> Hold pending.
 export function rowState(row: HostMapEntry): RowState | null {
   if (row.rebootFailureReason) {
     return { text: STATE.rebootFailed, color: 'red', detail: row.rebootFailureReason };
   }
+  const unsafe = unsafeHoldState(row);
+  if (unsafe) {
+    return unsafe;
+  }
   const hold = row.holdDetail;
-  switch (row.holdReason) {
-    case HOLD_REASON.skipped:
-      return { text: STATE.holdSkipped, color: 'red', detail: hold };
-    case HOLD_REASON.deleting:
-      return { text: STATE.holdDeleting, color: 'red', detail: hold };
-  }
-  // Unknown is a malformed hold annotation: not a confirmed pause.
-  if (row.holdStatus === 'Unknown') {
-    return { text: STATE.holdError, color: 'red', detail: hold };
-  }
   if (row.holdStatus === 'True') {
     return { text: STATE.holdPaused, color: 'blue', detail: hold };
   }
@@ -185,8 +192,8 @@ export function rowState(row: HostMapEntry): RowState | null {
 // (ProvisioningOnHold=True), and the hold object must be linked to build the
 // command. A malformed hold (Unknown) is not a confirmed pause and gets
 // diagnostic guidance instead; a pending hold must not be pre-released (a
-// pre-set false bypasses it); a deleting, skipped or released hold has
-// nothing to release.
+// pre-set false bypasses it); a deleting or released hold has nothing to
+// release.
 export function isReleasable(
   row: HostMapEntry,
 ): row is HostMapEntry & { hold: MappedObjectReference } {
@@ -194,14 +201,10 @@ export function isReleasable(
 }
 
 // isHoldUnsafe: the hold does not protect the host and a person must look:
-// the node effect was never held (skipped), is going away (deleting), or the
-// operator cannot read the hold at all (Unknown).
+// the maintenance is going away (deleting), or the operator cannot read the
+// hold at all (Unknown).
 export function isHoldUnsafe(row: HostMapEntry): boolean {
-  return (
-    row.holdStatus === 'Unknown' ||
-    row.holdReason === HOLD_REASON.skipped ||
-    row.holdReason === HOLD_REASON.deleting
-  );
+  return unsafeHoldState(row) !== null;
 }
 const NOT_RESOLVED_YET = 'The operator has not resolved this card yet.';
 
@@ -257,7 +260,6 @@ export function rowFromMapping(mapping: DPUHostMapping): HostMapEntry | null {
     dpuMode: status.dpuMode,
     serial: status.serial,
     bmh: status.bareMetalHostRef,
-    host: status.host,
     agent: status.agentRef,
     agentMachine: status.agentMachineRef,
     machine: status.machineRef,
@@ -305,21 +307,17 @@ export type HostGroup = {
 // labeled by that card rather than as a known host.
 export function hostGroups(rows: HostMapEntry[]): HostGroup[] {
   const grouped = new Map<string, HostMapEntry[]>();
-  rows.forEach((row, index) => {
+  rows.forEach((row) => {
     const key = row.bmh
       ? `bmh:${row.bmh.namespace}/${row.bmh.name}`
-      : rowFallbackID(row) || `row:${index}`;
+      : rowID(row);
     const group = grouped.get(key) ?? [];
     group.push(row);
     grouped.set(key, group);
   });
   return Array.from(grouped.entries()).map(([key, groupRows]) => {
-    const pick = (get: (row: HostMapEntry) => string | undefined): string =>
-      groupRows.map(get).find(Boolean) ?? '';
-    const label = groupRows[0].bmh
-      ? pick((row) => row.host) || pick((row) => row.bmh?.name)
-      : pick((row) => (row.dpuDevice ? `device ${row.dpuDevice.name}` : undefined)) ||
-        'unknown card';
+    const bmh = groupRows[0].bmh;
+    const label = bmh ? bmh.name : `device ${groupRows[0].dpuDevice.name}`;
     return {
       key,
       rows: groupRows,

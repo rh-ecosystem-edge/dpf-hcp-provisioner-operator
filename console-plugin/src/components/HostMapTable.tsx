@@ -3,7 +3,7 @@ import { Table, Tbody, Td, Th, Thead, Tr } from '@patternfly/react-table';
 import type { FC } from 'react';
 import {
   mappingProblem,
-  rowFallbackID,
+  rowID,
   rowState,
   type HostMapEntry,
   type MappedObjectReference,
@@ -69,12 +69,6 @@ function StateLabel({ row }: { row: HostMapEntry }) {
   );
 }
 
-// rowIdentity names the row for assistive technology: the card, otherwise the
-// DPU installation, otherwise the DPUNode.
-function rowIdentity(row: HostMapEntry): string {
-  return row.dpuDevice?.name ?? row.dpu?.name ?? row.dpuNode?.name ?? 'unknown device';
-}
-
 // With no cluster, the Agent is the row's only identity, and the reason says
 // why it did not resolve. That is the row a person has to fix.
 function ClusterCell({ row }: { row: HostMapEntry }) {
@@ -119,7 +113,7 @@ function Details({ row }: { row: HostMapEntry }) {
       <Button
         variant="link"
         isInline
-        aria-label={`Mapping details for ${rowIdentity(row)}`}
+        aria-label={`Mapping details for ${row.dpuDevice.name}`}
       >
         details
       </Button>
@@ -168,13 +162,9 @@ export const HostMapTable: FC<Props> = ({ rows }) => (
     </Thead>
     <Tbody>
       {rows.map((row) => (
-        <Tr key={rowFallbackID(row)}>
+        <Tr key={rowID(row)}>
           <Td dataLabel="DPU card (hub)">
-            {row.dpuDevice ? (
-              <RefLink href={dpuDeviceLink(row.dpuDevice)} name={row.dpuDevice.name} />
-            ) : (
-              '—'
-            )}
+            <RefLink href={dpuDeviceLink(row.dpuDevice)} name={row.dpuDevice.name} />
           </Td>
           <Td dataLabel="DPU installation (hub)">
             {row.dpu ? <RefLink href={dpuLink(row.dpu)} name={row.dpu.name} /> : '—'}
@@ -189,7 +179,7 @@ export const HostMapTable: FC<Props> = ({ rows }) => (
           <Td dataLabel="Serial">{row.serial || '—'}</Td>
           <Td dataLabel="Mode">{row.dpuMode || '—'}</Td>
           <Td dataLabel="Server record (hub)">
-            {row.bmh ? refCell(row.bmh) : row.host || '—'}
+            {refCell(row.bmh)}
           </Td>
           <Td dataLabel="Maintenance (hub)">
             {refCell(row.hold)}

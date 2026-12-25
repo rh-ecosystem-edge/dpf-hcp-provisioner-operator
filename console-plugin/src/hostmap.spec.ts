@@ -3,17 +3,17 @@ import {
   hostGroups,
   isReleasable,
   isHoldUnsafe,
-  rowFallbackID,
+  rowID,
   rowFromMapping,
   rowState,
   STATE,
 } from './hostmap';
 import type { DPUHostMapping, HostMapEntry, MappingCondition } from './hostmap';
 
-describe('rowFallbackID', () => {
+describe('rowID', () => {
   it('uses the device as the stable identity', () => {
     expect(
-      rowFallbackID({
+      rowID({
         dpuDevice: { namespace: 'dpf', name: 'mt1' },
         dpu: { namespace: 'dpf', name: 'dpu-1' },
         dpuNode: { namespace: 'dpf', name: 'node-1' },
@@ -21,10 +21,6 @@ describe('rowFallbackID', () => {
         bucket: 'Mapped',
       }),
     ).toBe('dpuDevice:dpf/mt1');
-  });
-
-  it('returns empty when the row has no device', () => {
-    expect(rowFallbackID({ cluster: '', bucket: 'Mapped' })).toBe('');
   });
 });
 
@@ -37,7 +33,6 @@ const card: DPUHostMapping = {
     dpuMode: 'dpu',
     dpuNodeName: 'dpu-node-7',
     dpuName: 'dpu-node-7-mt25066004c7',
-    host: 'server-1',
     cluster: 'tenant-a',
     tenantNodeName: 'worker-3',
     bareMetalHostRef: {
@@ -121,7 +116,6 @@ describe('rowFromMapping', () => {
     const row = rowFromMapping(card);
     expect(row).toMatchObject({
       cluster: 'tenant-a',
-      host: 'server-1',
       node: 'worker-3',
       bmh: { namespace: 'clusters-tenant-a', name: 'server-1' },
       bucket: 'Mapped',
@@ -140,7 +134,7 @@ describe('rowFromMapping', () => {
       ...card,
       status: { serial: 'MT25066004C7', dpuMode: 'nic' },
     });
-    expect(row?.dpuDevice?.name).toBe('mt25066004c7');
+    expect(row?.dpuDevice.name).toBe('mt25066004c7');
     expect(row?.dpuMode).toBe('nic');
     expect(row?.dpu).toBeUndefined();
     expect(row?.dpuNode).toBeUndefined();
@@ -294,7 +288,9 @@ describe('bucketOf', () => {
 
 // Rows for hostGroups: hand-built, since rowFromMapping is covered above.
 const NS = 'dpf-operator-system';
-const entry = (over: Partial<HostMapEntry>): HostMapEntry => ({
+const entry = (
+  over: Partial<HostMapEntry> & Pick<HostMapEntry, 'dpuDevice'>,
+): HostMapEntry => ({
   cluster: '',
   bucket: 'Mapped',
   ...over,
@@ -317,14 +313,12 @@ describe('hostGroups', () => {
         dpuDevice: device('mt1'),
         dpuNode: device('dpu-node-7'),
         bmh: bmh('server-1'),
-        host: 'server-1',
         cluster: 'tenant-a',
       }),
       entry({
         dpuDevice: device('mt2'),
         dpuNode: device('dpu-node-8'),
         bmh: bmh('server-1'),
-        host: 'server-1',
       }),
     ];
     expect(hostGroups(rows)).toHaveLength(1);
@@ -338,7 +332,6 @@ describe('hostGroups', () => {
         dpuDevice: device('mt1'),
         dpuNode: device('dpu-node-7'),
         bmh: bmh('server-1'),
-        host: 'server-1',
         cluster: 'tenant-a',
       }),
       entry({
@@ -357,15 +350,7 @@ describe('hostGroups', () => {
     expect(hostGroups(rows)).toHaveLength(2);
   });
 
-  it('does not merge unknown hosts on different DPUNodes', () => {
-    const rows = [
-      entry({ dpuDevice: device('mt1'), dpuNode: device('dpu-node-7') }),
-      entry({ dpuDevice: device('mt2'), dpuNode: device('dpu-node-8') }),
-    ];
-    expect(hostGroups(rows)).toHaveLength(2);
-  });
-
-  it('does not merge two BMHs in different namespaces with the same name', () => {
+    it('does not merge two BMHs in different namespaces with the same name', () => {
     // The BMH identity is namespaced: two clusters can reuse a host name.
     const rows = [
       entry({ dpuDevice: device('mt1'), bmh: { ...bmh('server-1'), namespace: 'clusters-a' } }),
@@ -374,14 +359,13 @@ describe('hostGroups', () => {
     expect(hostGroups(rows)).toHaveLength(2);
   });
 
-  it('labels a known server by its host and an unknown one by its card', () => {
+  it('labels a known server by its BMH and an unknown one by its card', () => {
     const rows = [
       entry({ dpuDevice: device('mt1'), dpuNode: device('dpu-node-7') }),
       entry({
         dpuDevice: device('mt2'),
         dpuNode: device('dpu-node-7'),
         bmh: bmh('server-1'),
-        host: 'server-1',
         cluster: 'tenant-a',
       }),
     ];
@@ -390,7 +374,7 @@ describe('hostGroups', () => {
     expect(labels).toContain('device mt1');
   });
 
-  it('labels a known group without a host name by its BMH and takes the first tenant', () => {
+  it('labels a known group by its BMH and takes the first tenant', () => {
     // One card in a server can resolve the Agent while a sibling cannot.
     const rows = [
       entry({ dpuDevice: device('mt1'), bmh: bmh('server-1') }),
@@ -402,13 +386,12 @@ describe('hostGroups', () => {
     expect(group.rows).toHaveLength(2);
   });
 
-  it('keys each group distinctly, even two rows that keep the same host name', () => {
-    // Two rows can keep the same host name from the Agent's BMH label
-    // without resolving the BareMetalHost; nothing proves they are one
-    // server, so they stay two groups, each labeled by its card.
+  it('keys each group by card when no BMH is resolved', () => {
+    // Without a BareMetalHost, nothing proves two cards are one server, so
+    // they stay two groups, each labeled by its card.
     const rows = [
-      entry({ dpuDevice: device('mt1'), dpuNode: device('dpu-node-7'), host: 'server-1' }),
-      entry({ dpuDevice: device('mt2'), dpuNode: device('dpu-node-8'), host: 'server-1' }),
+      entry({ dpuDevice: device('mt1'), dpuNode: device('dpu-node-7') }),
+      entry({ dpuDevice: device('mt2'), dpuNode: device('dpu-node-8') }),
     ];
     const groups = hostGroups(rows);
     expect(groups).toHaveLength(2);
