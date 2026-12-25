@@ -34,7 +34,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	provisioningv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
-	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/hostmapping"
 )
 
 const (
@@ -164,7 +163,7 @@ func hrSetBMHDPUNode(node string) {
 	if node != "" {
 		value = fmt.Sprintf("%q", hrDPFNS+"/"+node)
 	}
-	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%s}}}`, hostmapping.BMHDPUNodeAnnotation, value)
+	patch := fmt.Sprintf(`{"metadata":{"annotations":{"host.dpu.hcp.io/dpu-node":%s}}}`, value)
 	bmh := &bmov1alpha1.BareMetalHost{ObjectMeta: metav1.ObjectMeta{Name: hrBMHName, Namespace: hrTenantNS}}
 	ExpectWithOffset(1, k8sClient.Patch(context.Background(), bmh,
 		client.RawPatch(types.MergePatchType, []byte(patch)))).To(Succeed())
@@ -279,9 +278,7 @@ func hrSetRebootAnnotation(present bool) {
 		client.RawPatch(types.MergePatchType, []byte(patch)))).To(Succeed())
 }
 
-// hrSetHostMappingEnabled flips the operator mapping feature flag. It must be a raw
-// merge patch: a typed MergeFrom drops a false bool (omitempty) as null and
-// the CRD default puts it back to true.
+// hrSetHostMappingEnabled patches only the mapping flag on the shared config.
 func hrSetHostMappingEnabled(enabled bool) error {
 	cfg := &provisioningv1alpha1.DPFHCPProvisionerConfig{
 		ObjectMeta: metav1.ObjectMeta{Name: provisioningv1alpha1.DefaultConfigName},
@@ -394,16 +391,17 @@ func hrExpectMappingDeleted(g Gomega, name string) {
 	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "mapping %s still exists: %v", name, err)
 }
 
-// hrExpectMappingAmbiguous asserts the reconciler refuses to choose between
-// conflicting host or node candidates: no tenant and no host is published.
 func hrExpectMappingAmbiguous(g Gomega) {
-	obj := hrGetMapping(g)
-	g.Expect(obj.Status.Cluster).To(BeEmpty(), "an ambiguous mapping must not be attributed to a tenant")
-	g.Expect(obj.Status.BareMetalHostRef).To(BeNil(), "an ambiguous mapping must not pick a host")
-	mapped := meta.FindStatusCondition(obj.Status.Conditions, provisioningv1alpha1.DPUHostMappingConditionMapped)
-	g.Expect(mapped).NotTo(BeNil())
+	hrExpectUnattributed(g, hrGetMapping(g), "Ambiguous")
+}
+
+func hrExpectUnattributed(g Gomega, obj *provisioningv1alpha1.DPUHostMapping, reason string) {
+	mapped := hrMappedCondition(g, obj)
 	g.Expect(mapped.Status).To(Equal(metav1.ConditionFalse))
-	g.Expect(mapped.Reason).To(Equal("Ambiguous"))
+	g.Expect(mapped.Reason).To(Equal(reason))
+	g.Expect(obj.Status.Cluster).To(BeEmpty())
+	g.Expect(obj.Status.BareMetalHostRef).To(BeNil())
+	g.Expect(obj.Status.TenantNodeName).To(BeEmpty())
 }
 
 // hrDeleteIgnoringNotFound deletes obj and waits until it is gone.
@@ -439,11 +437,10 @@ func hrCleanup() {
 		hrDeleteIgnoringNotFound(obj)
 	}
 
-	// Safety net: the reconciler removes these when the sources go away.
-	var list provisioningv1alpha1.DPUHostMappingList
-	if err := k8sClient.List(context.Background(), &list); err == nil {
-		for i := range list.Items {
-			hrDeleteIgnoringNotFound(&list.Items[i])
-		}
+	// Remove only mappings created by this suite.
+	for _, name := range []string{hrDPUDeviceName, hrSecondDPUDeviceName} {
+		hrDeleteIgnoringNotFound(&provisioningv1alpha1.DPUHostMapping{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: hrDPFNS},
+		})
 	}
 }

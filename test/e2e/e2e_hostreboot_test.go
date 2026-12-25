@@ -102,13 +102,22 @@ var _ = Describe("Host reboot E2E", Ordered, func() {
 	})
 
 	It("prefers the explicit BMH association and returns to firmware when it is removed", func() {
-		By("associating the BMH with the DPUNode and removing firmware inventory")
-		hrSetBMHDPUNode(hrDPUNodeName)
+		expectUnmapped := func(g Gomega) {
+			hrExpectUnattributed(g, hrGetMapping(g), "Unmapped")
+		}
+		By("removing the only firmware match")
 		hrDeleteHFC(hrBMHName)
+		Eventually(expectUnmapped, hrTimeout, hrInterval).Should(Succeed())
+
+		By("associating the host without firmware inventory")
+		hrSetBMHDPUNode(hrDPUNodeName)
 		Eventually(hrExpectMappingReboot, hrTimeout, hrInterval).Should(Succeed())
 
-		By("removing the association and restoring firmware inventory")
+		By("removing the explicit association")
 		hrSetBMHDPUNode("")
+		Eventually(expectUnmapped, hrTimeout, hrInterval).Should(Succeed())
+
+		By("restoring the firmware match")
 		hrCreateHFC(hrBMHName, hrSerial)
 		Eventually(hrExpectMappingReboot, hrTimeout, hrInterval).Should(Succeed())
 	})
@@ -141,6 +150,14 @@ var _ = Describe("Host reboot E2E", Ordered, func() {
 		Eventually(hrExpectMappingAmbiguous, hrTimeout, hrInterval).Should(Succeed())
 		Consistently(hrExpectMappingAmbiguous, 10*time.Second, 2*time.Second).Should(Succeed())
 
+		By("overriding conflicting firmware with an explicit association")
+		hrSetBMHDPUNode(hrDPUNodeName)
+		Eventually(hrExpectMappingReboot, hrTimeout, hrInterval).Should(Succeed())
+
+		By("removing the override while the conflict remains")
+		hrSetBMHDPUNode("")
+		Eventually(hrExpectMappingAmbiguous, hrTimeout, hrInterval).Should(Succeed())
+
 		By("removing the second claimant")
 		hrDeleteIgnoringNotFound(&bmov1alpha1.BareMetalHost{
 			ObjectMeta: metav1.ObjectMeta{Name: hrStaleBMHName, Namespace: hrTenantNS},
@@ -150,12 +167,14 @@ var _ = Describe("Host reboot E2E", Ordered, func() {
 	})
 
 	It("keeps the device mapping when the DPU is deleted", func() {
+		uid := hrGetMapping(Default).UID
 		By("deleting only the DPU")
 		hrDeleteIgnoringNotFound(&dpuprovisioningv1.DPU{
 			ObjectMeta: metav1.ObjectMeta{Name: hrDPUName, Namespace: hrDPFNS},
 		})
 		Eventually(func(g Gomega) {
 			obj := hrGetMapping(g)
+			g.Expect(obj.UID).To(Equal(uid))
 			g.Expect(obj.Status.DPUName).To(BeEmpty())
 			g.Expect(obj.Status.DPUNodeName).To(Equal(hrDPUNodeName))
 			g.Expect(obj.Status.TenantNodeName).To(Equal(hrNodeName))
@@ -165,6 +184,7 @@ var _ = Describe("Host reboot E2E", Ordered, func() {
 		hrCreateDPU()
 		Eventually(func(g Gomega) {
 			obj := hrGetMapping(g)
+			g.Expect(obj.UID).To(Equal(uid))
 			g.Expect(obj.Status.DPUName).To(Equal(hrDPUName))
 		}, hrTimeout, hrInterval).Should(Succeed())
 	})
@@ -223,11 +243,11 @@ var _ = Describe("Host reboot E2E", Ordered, func() {
 		hrCreateDPUDeviceNamed(hrSecondDPUDeviceName, hrSecondSerial)
 		hrSetDPUNodeDevices(hrDPUNodeName, hrDPUDeviceName, hrSecondDPUDeviceName)
 		Eventually(func(g Gomega) {
-			first := hrGetMapping(g)
-			g.Expect(first.Spec.DPUDeviceName).To(Equal(hrDPUDeviceName))
+			hrExpectMappingReboot(g)
 			second := hrGetNamedMapping(g, hrSecondDPUDeviceName)
 			g.Expect(second.Spec.DPUDeviceName).To(Equal(hrSecondDPUDeviceName))
 			g.Expect(second.Status.DPUNodeName).To(Equal(hrDPUNodeName))
+			hrExpectUnattributed(g, second, "Unmapped")
 		}, hrTimeout, hrInterval).Should(Succeed())
 
 		By("deleting the second DPUDevice")
