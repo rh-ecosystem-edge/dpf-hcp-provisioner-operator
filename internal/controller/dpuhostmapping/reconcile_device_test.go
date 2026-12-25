@@ -137,22 +137,34 @@ func TestFirmwareEventRechecksSiblings(t *testing.T) {
 			node.Spec.DPUs = append(node.Spec.DPUs, provisioningv1alpha1.DPURef{Name: sibling.Name})
 		}
 	}
-	host := claimingBMH("second-host", testTenantNamespace, "", "second-uid")
-	host.Annotations = nil
-	inventory := firmwareFor(host, host.UID, "nic:"+*sibling.Status.SerialNumber)
-	r, c := newReconciler(t, append(objs, sibling, host)...)
+	secondHost := claimingBMH("second-host", testTenantNamespace, "", "second-uid")
+	thirdHost := claimingBMH("third-host", testTenantNamespace, "", "third-uid")
+	secondHost.Annotations, thirdHost.Annotations = nil, nil
+	r, c := newReconciler(t, append(objs, sibling, secondHost, thirdHost)...)
 	first := client.ObjectKey{Namespace: testDPFNamespace, Name: testDeviceName}
 	second := objectRef(sibling)
 	runEvent(t, r, sibling, first, second)
-	if err := c.Create(t.Context(), inventory); err != nil {
-		t.Fatal(err)
-	}
-	runEvent(t, r, inventory, first, second)
-	for _, k := range []client.ObjectKey{first, second} {
-		if got := findMapping(t, c, k.Name); mappedReason(got) != ReasonAmbiguous || got.Status.BareMetalHostRef != nil {
-			t.Fatalf("conflicting host retained on %s", k)
+	checkConflict := func(inventory *bmov1alpha1.HostFirmwareComponents) {
+		t.Helper()
+		runEvent(t, r, inventory, first, second)
+		for _, k := range []client.ObjectKey{first, second} {
+			got := findMapping(t, c, k.Name)
+			if mappedReason(got) != ReasonAmbiguous || got.Status.BareMetalHostRef != nil || got.Status.TenantNodeName != "" {
+				t.Fatalf("%s retained a conflicting association: %#v", k, got.Status)
+			}
 		}
 	}
+	// A duplicate claim for the sibling cannot resolve the original conflict.
+	inventory := firmwareFor(secondHost, secondHost.UID, "nic:"+testSiblingSerial)
+	duplicate := firmwareFor(thirdHost, thirdHost.UID, "nic:"+testSiblingSerial)
+	for _, hfc := range []*bmov1alpha1.HostFirmwareComponents{inventory, duplicate} {
+		if err := c.Create(t.Context(), hfc); err != nil {
+			t.Fatal(err)
+		}
+		checkConflict(hfc)
+	}
+	deleteObject(t, c, duplicate)
+	checkConflict(duplicate)
 	deleteObject(t, c, inventory)
 	runEvent(t, r, inventory, first, second)
 	if mappedReason(findMapping(t, c, first.Name)) != ReasonSynced || mappedReason(findMapping(t, c, second.Name)) != ReasonUnmapped {

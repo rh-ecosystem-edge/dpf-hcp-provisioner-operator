@@ -380,11 +380,13 @@ func (r *Reconciler) siblingConflict(
 		if len(siblingNodes) != 1 || siblingNodes[0].Name != node.Name {
 			continue
 		}
-		bmh, _, _, err := r.firmwareHost(ctx, &sibling, observedSerial(&sibling))
+		bmh, reason, _, err := r.firmwareHost(ctx, &sibling, observedSerial(&sibling))
 		if err != nil {
 			return false, err
 		}
-		if bmh != nil && objectRef(bmh) != ownKey {
+		// An unmatched sibling has no evidence. An ambiguous one has
+		// evidence of another host even though no BMH was selected.
+		if reason == ReasonAmbiguous || (bmh != nil && objectRef(bmh) != ownKey) {
 			return true, nil
 		}
 	}
