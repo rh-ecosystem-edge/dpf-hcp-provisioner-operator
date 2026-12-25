@@ -126,7 +126,7 @@ func TestProjectClearsAStaleNode(t *testing.T) {
 	if mapped := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionMapped); mapped.Reason != ReasonUnmapped {
 		t.Fatalf("Mapped = %s, want Unmapped", mapped.Reason)
 	}
-	if obj.Status.TenantNodeName != "" || obj.Status.Host != "" || obj.Status.MachineRef != nil || obj.Status.Cluster != "" {
+	if obj.Status.TenantNodeName != "" || obj.Status.BareMetalHostRef != nil || obj.Status.MachineRef != nil || obj.Status.Cluster != "" {
 		t.Fatalf("status = %#v, want every link cleared", obj.Status)
 	}
 }

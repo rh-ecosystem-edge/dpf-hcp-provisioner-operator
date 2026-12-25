@@ -182,20 +182,3 @@ func TestNICSerials(t *testing.T) {
 		})
 	}
 }
-
-func TestHasNICSerialRequiresAnExactObservedMatch(t *testing.T) {
-	inventory := components(
-		"nic:MT2536600EMJ",
-		"nic:NIC.Integrated.1-1-1",
-	)
-	for _, observed := range []string{"MT2536600EMJ", "NIC.INTEGRATED.1-1-1"} {
-		if !HasNICSerial(inventory, observed) {
-			t.Fatalf("HasNICSerial(%q) = false, want an exact match", observed)
-		}
-	}
-	for _, observed := range []string{"", "MT2536600EM", "MT2536600EMJX", "1-1-1", "NIC.INTEGRATED.1"} {
-		if HasNICSerial(inventory, observed) {
-			t.Fatalf("HasNICSerial(%q) = true, want no partial or empty match", observed)
-		}
-	}
-}

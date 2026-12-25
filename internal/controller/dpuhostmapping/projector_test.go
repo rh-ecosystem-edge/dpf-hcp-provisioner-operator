@@ -29,6 +29,15 @@ const (
 	testAgentName       = "agent-1"
 	testBMHName         = "nvd-srv-23"
 	testTenantNamespace = "clusters-tenant"
+	testDPFNamespace    = "dpf-operator-system"
+	testSerial          = "MT2536600EMJ"
+	testNICMode         = string(provisioningv1alpha1.NicMode)
+	testDeviceName      = "mt2536600emj"
+	testDeviceUID       = types.UID("device-uid-" + testDeviceName)
+	testDPUName         = "dpu-node-worker-1-mt2536600emj"
+	testDPUNodeName     = "dpu-node-worker-1"
+	testFixtureSince    = "2026-12-02T10:00:00Z"
+	testMachineAPIVer   = "cluster.x-k8s.io/v1beta1"
 )
 
 type hostFixture struct {
@@ -442,18 +451,6 @@ func reconcileProjection(t *testing.T, r *Reconciler) {
 	}
 }
 
-const (
-	testDPFNamespace  = "dpf-operator-system"
-	testSerial        = "MT2536600EMJ"
-	testNICMode       = string(provisioningv1alpha1.NicMode)
-	testDeviceName    = "mt2536600emj"
-	testDeviceUID     = types.UID("device-uid-" + testDeviceName)
-	testDPUName       = "dpu-node-worker-1-mt2536600emj"
-	testDPUNodeName   = "dpu-node-worker-1"
-	testFixtureSince  = "2026-12-02T10:00:00Z"
-	testMachineAPIVer = "cluster.x-k8s.io/v1beta1"
-)
-
 func findProjection(t *testing.T, c client.Client, name string) *operatorv1alpha1.DPUHostMapping {
 	t.Helper()
 	var obj operatorv1alpha1.DPUHostMapping
@@ -515,7 +512,7 @@ func TestProjectCreatesARowForItsDevice(t *testing.T) {
 	if obj.Labels[clusterLabel] != testClusterName || obj.Labels[dpuNodeLabel] != testDPUNodeName {
 		t.Fatalf("labels = %#v", obj.Labels)
 	}
-	if obj.Status.Cluster != testClusterName || obj.Status.Host != testBMHName || obj.Status.TenantNodeName != testNodeName {
+	if obj.Status.Cluster != testClusterName || obj.Status.TenantNodeName != testNodeName {
 		t.Fatalf("status = %#v, want the resolved host", obj.Status)
 	}
 	if obj.Status.Serial != testSerial || obj.Status.DPUMode != "dpu" ||

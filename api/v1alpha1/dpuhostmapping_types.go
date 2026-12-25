@@ -75,10 +75,6 @@ const (
 	// while the DPUNodeMaintenance is being deleted. Deleting it does not
 	// release the hold.
 	DPUHostMappingReasonHoldDeleting = "HoldDeleting"
-	// DPUHostMappingReasonHoldSkipped is the ProvisioningOnHold=False reason
-	// when the node effect was applied before the card's DPU was created, so
-	// DPF never held it and its host may not have been drained.
-	DPUHostMappingReasonHoldSkipped = "HoldSkipped"
 	// DPUHostMappingReasonNoHold is the ProvisioningOnHold=False reason when
 	// no DPUNodeMaintenance for the hold exists.
 	DPUHostMappingReasonNoHold = "NoHold"
@@ -140,9 +136,6 @@ type DPUHostMappingStatus struct {
 	// DPU, for example before provisioning or after the DPU is deleted.
 	// +optional
 	DPUName string `json:"dpuName,omitempty"`
-	// Host is the BareMetalHost name.
-	// +optional
-	Host string `json:"host,omitempty"`
 	// TenantNodeName identifies the worker in the tenant cluster. It is set only
 	// while Mapped is True with reason Synced. An empty value does not mean the server is unused.
 	// +optional
@@ -183,7 +176,7 @@ type DPUHostMappingStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Namespaced,shortName=dhm
 // +kubebuilder:printcolumn:name="Cluster",type=string,JSONPath=`.status.cluster`
-// +kubebuilder:printcolumn:name="Host",type=string,JSONPath=`.status.host`
+// +kubebuilder:printcolumn:name="Host",type=string,JSONPath=`.status.bareMetalHostRef.name`
 // +kubebuilder:printcolumn:name="Node",type=string,JSONPath=`.status.tenantNodeName`
 // +kubebuilder:printcolumn:name="Mapped",type=string,JSONPath=".status.conditions[?(@.type==\"Mapped\")].status"
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=".status.conditions[?(@.type==\"Mapped\")].reason"

@@ -32,9 +32,33 @@ const (
 	rebootRequestedMessage = "DPF is waiting for an external reboot of this host: power-cycle it, " +
 		"then remove the " + provisioningv1alpha1.DPUNodeExternalRebootRequiredAnnotation +
 		" annotation from the DPUNode"
+
+	// maxHoldValueInMessage bounds the raw annotation value echoed into a
+	// condition message. The CRD caps a message at 32768 bytes, and an
+	// annotation can be much larger.
+	maxHoldValueInMessage = 200
+
+	// armedMessage opens the armed message.
+	armedMessage = "DPF is holding this DPU before any disruptive work."
 )
 
-var bmhGVK = bmov1alpha1.GroupVersion.WithKind("BareMetalHost")
+var (
+	bmhGVK = bmov1alpha1.GroupVersion.WithKind("BareMetalHost")
+
+	// ownedLabels are the label keys the operator manages on a row.
+	ownedLabels = []string{clusterLabel, dpuNodeLabel}
+
+	// DPF's free-form reason must fit the Kubernetes condition reason schema.
+	validRebootReason = regexp.MustCompile(`^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$`)
+
+	// outdatedReasons are DPF's drift codes the API publishes as they are.
+	outdatedReasons = []string{
+		operatorv1alpha1.DPUHostMappingReasonOutdatedBFB,
+		operatorv1alpha1.DPUHostMappingReasonOutdatedDPUFlavor,
+		operatorv1alpha1.DPUHostMappingReasonOutdatedSecureBoot,
+		operatorv1alpha1.DPUHostMappingReasonOutdatedBlueFieldSoftware,
+	}
+)
 
 // project reconciles the full row set. Every DPUHostMapping that is not a
 // current row is deleted, so the object set always equals the row set. A
@@ -115,9 +139,6 @@ func (r *Reconciler) updateMapping(ctx context.Context, got *operatorv1alpha1.DP
 	return r.Status().Update(ctx, got)
 }
 
-// ownedLabels are the label keys the operator manages on a row.
-var ownedLabels = []string{clusterLabel, dpuNodeLabel}
-
 // mergeLabels sets the operator's own keys from want, removes the ones want no
 // longer has, and keeps every foreign label, such as Argo CD tracking.
 func mergeLabels(current, want map[string]string) map[string]string {
@@ -142,22 +163,16 @@ func projectionObject(device *provisioningv1alpha1.DPUDevice) operatorv1alpha1.D
 	var obj operatorv1alpha1.DPUHostMapping
 	obj.Namespace, obj.Name = device.Namespace, device.Name
 	obj.Spec.DPUDeviceName = device.Name
-	obj.OwnerReferences = ownerReferences(provisioningv1alpha1.DPUDeviceGroupVersionKind, device.Name, device.UID)
-	return obj
-}
-
-// ownerReferences links the row to its source without blockOwnerDeletion,
-// which would need update on the source's finalizers subresource.
-func ownerReferences(gvk schema.GroupVersionKind, name string, uid types.UID) []metav1.OwnerReference {
-	if uid == "" {
-		return nil
+	if device.UID != "" {
+		// No blockOwnerDeletion: it would need update on the device's finalizers.
+		obj.OwnerReferences = []metav1.OwnerReference{{
+			APIVersion: provisioningv1alpha1.DPUDeviceGroupVersionKind.GroupVersion().String(),
+			Kind:       provisioningv1alpha1.DPUDeviceGroupVersionKind.Kind,
+			Name:       device.Name,
+			UID:        device.UID,
+		}}
 	}
-	return []metav1.OwnerReference{{
-		APIVersion: gvk.GroupVersion().String(),
-		Kind:       gvk.Kind,
-		Name:       name,
-		UID:        uid,
-	}}
+	return obj
 }
 
 func projectionLabels(obj *operatorv1alpha1.DPUHostMapping) map[string]string {
@@ -249,9 +264,6 @@ func rebootCondition(node *provisioningv1alpha1.DPUNode) metav1.Condition {
 	return condition
 }
 
-// DPF's free-form reason must fit the Kubernetes condition reason schema.
-var validRebootReason = regexp.MustCompile(`^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$`)
-
 func rebootFailedCondition(dpu *provisioningv1alpha1.DPU) metav1.Condition {
 	condition := metav1.Condition{
 		Type:   operatorv1alpha1.DPUHostMappingConditionRebootFailed,
@@ -322,21 +334,9 @@ func holdCondition(obj *operatorv1alpha1.DPUHostMapping, hold HoldState, holdVal
 				"then remove this DPU from the maintenance's requestors or delete the DPU; DPF then finishes the "+
 				"deletion and creates a new hold for the replacement, which is released normally.",
 			maintenance)
-	case HoldSkipped:
-		condition.Reason = operatorv1alpha1.DPUHostMappingReasonHoldSkipped
-		condition.Message = fmt.Sprintf(
-			"This DPU is not held: DPUNodeMaintenance %s had already applied its node effect before the DPU was "+
-				"created, and DPF ignores the hold annotation from then on. Its host may not have been drained; "+
-				"check the host and its tenant node now.",
-			maintenance)
 	}
 	return condition
 }
-
-// maxHoldValueInMessage bounds the raw annotation value echoed into a
-// condition message. The CRD caps a message at 32768 bytes, and an annotation
-// can be much larger.
-const maxHoldValueInMessage = 200
 
 func quotedHoldValue(value string) string {
 	runes := []rune(value)
@@ -345,9 +345,6 @@ func quotedHoldValue(value string) string {
 	}
 	return fmt.Sprintf("%q", value)
 }
-
-// armedMessage opens the armed message.
-const armedMessage = "DPF is holding this DPU before any disruptive work."
 
 // drainGuidance tells a person which drain to confirm before the release.
 // Only a Synced mapping names a Node; every other reason says what attribution
@@ -389,14 +386,6 @@ func holdName(ref *operatorv1alpha1.MappedObjectReference) string {
 		return ""
 	}
 	return ref.Namespace + "/" + ref.Name
-}
-
-// outdatedReasons are DPF's drift codes the API publishes as they are.
-var outdatedReasons = []string{
-	operatorv1alpha1.DPUHostMappingReasonOutdatedBFB,
-	operatorv1alpha1.DPUHostMappingReasonOutdatedDPUFlavor,
-	operatorv1alpha1.DPUHostMappingReasonOutdatedSecureBoot,
-	operatorv1alpha1.DPUHostMappingReasonOutdatedBlueFieldSoftware,
 }
 
 // reprovisionCondition reports an outdated DPU. Under OnDelete nothing happens

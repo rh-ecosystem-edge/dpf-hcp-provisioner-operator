@@ -28,6 +28,14 @@ const (
 	agentBMHLabel                      = "agent-install.openshift.io/bmh"
 	agentMachineRefLabel               = "agentMachineRef"
 	agentMachineRefNamespaceAnnotation = "agentMachineRefNamespace"
+
+	// bmhDPUNodeIndexField indexes BMHs by the DPUNode namespace/name in their
+	// explicit host.dpu.hcp.io/dpu-node annotation. BMHs with an absent or
+	// malformed annotation are not indexed.
+	bmhDPUNodeIndexField = "dpuhostmapping-bmh-dpu-node"
+	// hfcNICSerialIndexField indexes HostFirmwareComponents by every normalized
+	// NIC serial in status.components.
+	hfcNICSerialIndexField = "dpuhostmapping-hfc-nic-serial"
 )
 
 var (
@@ -41,11 +49,14 @@ var (
 	agentMachineGVK = schema.GroupVersionKind{
 		Group: "capi-provider.agent-install.openshift.io", Version: "v1beta1", Kind: "AgentMachine",
 	}
-)
+	firmwareComponentsGVK = bmov1alpha1.GroupVersion.WithKind("HostFirmwareComponents")
+	requiredGVKs          = []schema.GroupVersionKind{bmhGVK, agentGVK, machineGVK, agentMachineGVK, firmwareComponentsGVK}
 
-// projectorKey is the single queue key every watched event maps to. The
-// projector recomputes the whole row set from the cache; the queue coalesces.
-var projectorKey = types.NamespacedName{Name: "dpuhostmapping"}
+	// projectorKey is the single queue key every watched event maps to. The
+	// projector recomputes the whole row set from the cache; the queue
+	// coalesces.
+	projectorKey = types.NamespacedName{Name: "dpuhostmapping"}
+)
 
 // Reconciler projects every card-to-host row into a DPUHostMapping object.
 type Reconciler struct {
@@ -71,7 +82,6 @@ func (r *Reconciler) now() metav1.Time {
 // +kubebuilder:rbac:groups=metal3.io,resources=hostfirmwarecomponents,verbs=get;list;watch
 // +kubebuilder:rbac:groups=agent-install.openshift.io,resources=agents,verbs=get;list;watch
 // +kubebuilder:rbac:groups=capi-provider.agent-install.openshift.io,resources=agentmachines,verbs=get;list;watch
-// +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=agentmachines,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machines,verbs=get;list;watch
 
 // Reconcile rebuilds the projection from the informer cache. Every watched
@@ -115,16 +125,6 @@ func nestedString(obj map[string]any, fields ...string) string {
 	}
 	return value
 }
-
-const (
-	// bmhDPUNodeIndexField indexes BMHs by the DPUNode namespace/name in their
-	// explicit host.dpu.hcp.io/dpu-node annotation. BMHs with an absent or
-	// malformed annotation are not indexed.
-	bmhDPUNodeIndexField = "dpuhostmapping-bmh-dpu-node"
-	// hfcNICSerialIndexField indexes HostFirmwareComponents by every
-	// normalized NIC serial in status.components.
-	hfcNICSerialIndexField = "dpuhostmapping-hfc-nic-serial"
-)
 
 func bmhDPUNodeIndex(o client.Object) []string {
 	bmh, ok := o.(*bmov1alpha1.BareMetalHost)
@@ -191,6 +191,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// the row must follow that annotation without waiting for another event.
 		Watches(&provisioningv1alpha1.DPUNodeMaintenance{}, enqueue).
 		Watches(&bmov1alpha1.BareMetalHost{}, enqueue).
+		Watches(&bmov1alpha1.HostFirmwareComponents{}, enqueue).
 		Watches(newUnstructured(agentGVK), enqueue).
 		Watches(newUnstructured(agentMachineGVK), enqueue).
 		Watches(newUnstructured(machineGVK), enqueue).
@@ -203,14 +204,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// removes the projections without a restart.
 		Watches(&operatorv1alpha1.DPFHCPProvisionerConfig{}, enqueue)
 
-	controller = controller.Watches(&bmov1alpha1.HostFirmwareComponents{}, enqueue)
 	return controller.Named("dpuhostmapping").Complete(r)
 }
-
-var (
-	firmwareComponentsGVK = bmov1alpha1.GroupVersion.WithKind("HostFirmwareComponents")
-	requiredGVKs          = []schema.GroupVersionKind{bmhGVK, agentGVK, machineGVK, agentMachineGVK, firmwareComponentsGVK}
-)
 
 // RequiredAPIsServed reports whether the mapping APIs are installed.
 func RequiredAPIsServed(mapper meta.RESTMapper) (bool, error) {

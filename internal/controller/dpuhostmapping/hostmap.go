@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"time"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
@@ -20,45 +19,105 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+const (
+	// Mapping states, exposed as the Mapped condition reason. mappedCondition
+	// derives the condition status from the reason.
+	ReasonSynced       = "Synced"
+	ReasonUnmapped     = "Unmapped"
+	ReasonAmbiguous    = "Ambiguous"
+	ReasonAgentMissing = "AgentMissing"
+	ReasonAgentUnbound = "AgentUnbound"
+	ReasonInvalid      = "Invalid"
+	ReasonNodeJoining  = "NodeJoining"
+)
+
+// SourceRef names a namespaced object the resolver selected.
+type SourceRef = types.NamespacedName
+
+type claimState int
+
+const (
+	claimNone claimState = iota
+	claimUnique
+	claimAmbiguous
+)
+
+type nodeClaim struct {
+	state  claimState
+	bmh    *bmov1alpha1.BareMetalHost
+	detail string
+}
+
+const (
+	// NodeEffectHoldAnnotation arms and releases the node-effect hold on a
+	// DPUNodeMaintenance. DPF writes "true" when the annotation is absent and
+	// then waits until strconv.ParseBool reads false. A value that is already
+	// false when DPF first looks is never overwritten, so a pre-set false
+	// bypasses the hold; an unparsable value stops DPF with an error.
+	NodeEffectHoldAnnotation = "provisioning.dpu.nvidia.com/wait-for-external-nodeeffect"
+	// HoldSuffix names the DPUNodeMaintenance DPF creates for the node-effect
+	// hold: <dpuNode>-hold.
+	HoldSuffix = "-hold"
+
+	// conditionNodeEffectApplied is the DPUNodeMaintenance condition DPF sets
+	// once the node effect is applied. From then on DPF returns before reading
+	// the hold annotation.
+	conditionNodeEffectApplied = string(provisioningv1alpha1.ConditionNodeEffectApplied)
+
+	// ReasonWaitForExternalReboot is the DPUNode RebootInProgress=True reason
+	// DPF sets while it waits for an external reboot. The pinned DPF sets it
+	// together with the DPUNode annotation; its LastTransitionTime is DPF's
+	// request time.
+	ReasonWaitForExternalReboot = "WaitForExternalReboot"
+)
+
+// HoldState is the node-effect hold DPF has on one DPUNode, as DPF itself
+// evaluates it.
+type HoldState string
+
+const (
+	// HoldNone: no DPUNodeMaintenance for the hold exists.
+	HoldNone HoldState = ""
+	// HoldPending: DPF created the object but has not armed the hold yet.
+	HoldPending HoldState = "Pending"
+	// HoldArmed: the DPU is stopped before any disruptive step.
+	HoldArmed HoldState = "Armed"
+	// HoldReleased: the hold is released or the node effect is already applied;
+	// DPF may still be working.
+	HoldReleased HoldState = "Released"
+	// HoldDeleting: the object is being deleted. That does not release the
+	// hold: while requestors remain DPF parks the DPU.
+	HoldDeleting HoldState = "Deleting"
+	// HoldError: the annotation value cannot be parsed and DPF stops with an
+	// error.
+	HoldError HoldState = "Error"
+)
+
 func refKey(ref SourceRef) string { return ref.String() }
 
 // resolveCache lists shared inputs once per run. Agents are indexed by their
-// BMH label, BMH claims by DPUNode namespace/name, and firmware inventory by
-// NIC serial.
+// BMH label and BMH claims by DPUNode namespace/name.
 type resolveCache struct {
-	agents *unstructured.UnstructuredList
-	byBMH  map[string][]unstructured.Unstructured
-	claims map[string][]bmov1alpha1.BareMetalHost
-}
-
-func (c *resolveCache) agentList(ctx context.Context, r *Reconciler) (*unstructured.UnstructuredList, error) {
-	if c.agents != nil {
-		return c.agents, nil
-	}
-	list := newUnstructuredList(agentGVK)
-	if err := r.List(ctx, list); err != nil {
-		return nil, err
-	}
-	c.agents = list
-	return list, nil
+	agentsByBMH map[string][]unstructured.Unstructured
+	claims      map[string][]bmov1alpha1.BareMetalHost
 }
 
 // agentsForBMH returns the Agents whose BMH label names this host. BMHs are
 // reused across re-provisioning, so the label is the only durable link.
 func (c *resolveCache) agentsForBMH(ctx context.Context, r *Reconciler, bmh *bmov1alpha1.BareMetalHost) ([]unstructured.Unstructured, error) {
-	if c.byBMH == nil {
-		list, err := c.agentList(ctx, r)
-		if err != nil {
+	if c.agentsByBMH == nil {
+		list := newUnstructuredList(agentGVK)
+		if err := r.List(ctx, list); err != nil {
 			return nil, err
 		}
-		c.byBMH = make(map[string][]unstructured.Unstructured, len(list.Items))
+		c.agentsByBMH = make(map[string][]unstructured.Unstructured, len(list.Items))
 		for i := range list.Items {
 			agent := &list.Items[i]
 			key := refKey(SourceRef{Namespace: agent.GetNamespace(), Name: agent.GetLabels()[agentBMHLabel]})
-			c.byBMH[key] = append(c.byBMH[key], *agent)
+			c.agentsByBMH[key] = append(c.agentsByBMH[key], *agent)
 		}
 	}
-	return c.byBMH[refKey(objectRef(bmh))], nil
+	return c.agentsByBMH[refKey(objectRef(bmh))], nil
 }
 
 // claimsForNode returns the BMHs whose explicit annotation names this
@@ -77,16 +136,6 @@ func (c *resolveCache) claimsForNode(ctx context.Context, r *Reconciler, node *p
 	}
 	c.claims[key] = bmhs.Items
 	return bmhs.Items, nil
-}
-
-// firmwareForSerial returns the HostFirmwareComponents whose NIC components
-// include the observed serial.
-func (c *resolveCache) firmwareForSerial(ctx context.Context, r *Reconciler, serial string) ([]bmov1alpha1.HostFirmwareComponents, error) {
-	var hfcs bmov1alpha1.HostFirmwareComponentsList
-	if err := r.List(ctx, &hfcs, client.MatchingFields{hfcNICSerialIndexField: serial}); err != nil {
-		return nil, err
-	}
-	return hfcs.Items, nil
 }
 
 // resolveEntries resolves every card (DPUDevice) once. A DPUNode without a
@@ -172,7 +221,7 @@ func rejectInconsistentHosts(entries []operatorv1alpha1.DPUHostMapping) {
 			}
 			obj.Status.BareMetalHostRef = nil
 			obj.Status.AgentRef, obj.Status.AgentMachineRef, obj.Status.MachineRef = nil, nil, nil
-			obj.Status.TenantNodeName, obj.Status.Cluster, obj.Status.Host = "", "", ""
+			obj.Status.TenantNodeName, obj.Status.Cluster = "", ""
 			setMapped(obj, ReasonAmbiguous, fmt.Sprintf(
 				"cards on DPUNode %s resolve to different BareMetalHosts", key))
 		}
@@ -250,8 +299,7 @@ func holdIndex(maintenances []provisioningv1alpha1.DPUNodeMaintenance) map[strin
 
 // applyHold builds the hold and reprovision conditions. The
 // DPUNodeMaintenance is kept in every state, so the hold condition can tell
-// "DPF has not armed it yet", "DPF released it" and "DPF skipped this DPU"
-// from "there is no hold".
+// "DPF has not armed it yet" and "DPF released it" from "there is no hold".
 func applyHold(
 	obj *operatorv1alpha1.DPUHostMapping,
 	holds map[string]*provisioningv1alpha1.DPUNodeMaintenance,
@@ -269,10 +317,10 @@ func applyHold(
 		ref := SourceRef{Namespace: maintenance.Namespace, Name: maintenance.Name}
 		holdRef = &ref
 		holdValue = maintenance.Annotations[NodeEffectHoldAnnotation]
-		hold = HoldOf(maintenance, dpuCreationTime(dpu))
+		hold = HoldOf(maintenance)
 		// The object outlives this DPU's delete only when another requestor
 		// keeps it alive; otherwise the DPU's own requestor goes with the DPU.
-		if _, applied := NodeEffectAppliedAt(maintenance); applied && dpu != nil {
+		if meta.IsStatusConditionTrue(maintenance.Status.Conditions, conditionNodeEffectApplied) && dpu != nil {
 			holdOutlivesDPU = slices.ContainsFunc(
 				maintenance.Spec.Requestor, func(requestor string) bool { return requestor != dpu.Name })
 		}
@@ -308,7 +356,7 @@ func (r *Reconciler) mapDevice(
 	var node *provisioningv1alpha1.DPUNode
 	if len(listing) == 1 {
 		node = listing[0]
-		applyNode(&obj, node)
+		obj.Status.DPUNodeName = node.Name
 	}
 	if err := r.resolveDeviceLink(ctx, &obj, device, observed, listing, cache); err != nil {
 		return operatorv1alpha1.DPUHostMapping{}, err
@@ -323,17 +371,6 @@ func applyInstallation(obj *operatorv1alpha1.DPUHostMapping, dpu *provisioningv1
 		obj.Status.DPUPhase = string(dpu.Status.Phase)
 	}
 	setCondition(obj, rebootFailedCondition(dpu))
-}
-
-func dpuCreationTime(dpu *provisioningv1alpha1.DPU) *metav1.Time {
-	if dpu == nil || dpu.CreationTimestamp.IsZero() {
-		return nil
-	}
-	return &dpu.CreationTimestamp
-}
-
-func applyNode(obj *operatorv1alpha1.DPUHostMapping, node *provisioningv1alpha1.DPUNode) {
-	obj.Status.DPUNodeName = node.Name
 }
 
 // observedSerial is the serial DPF read from the card, normalized. The spec
@@ -371,20 +408,6 @@ func liveSince(node *provisioningv1alpha1.DPUNode) (metav1.Time, bool) {
 		return metav1.Time{}, false
 	}
 	return condition.LastTransitionTime, true
-}
-
-type claimState int
-
-const (
-	claimNone claimState = iota
-	claimUnique
-	claimAmbiguous
-)
-
-type nodeClaim struct {
-	state  claimState
-	bmh    *bmov1alpha1.BareMetalHost
-	detail string
 }
 
 // claimForNode resolves the explicit BMH association for one DPUNode. A
@@ -458,7 +481,6 @@ func (r *Reconciler) resolveDeviceLink(
 func (r *Reconciler) linkForBMH(ctx context.Context, obj *operatorv1alpha1.DPUHostMapping, bmh *bmov1alpha1.BareMetalHost, cache *resolveCache) error {
 	ref := objectRef(bmh)
 	obj.Status.BareMetalHostRef = mappedRef(bmhGVK, &ref)
-	obj.Status.Host = bmh.Name
 	matches, err := cache.agentsForBMH(ctx, r, bmh)
 	if err != nil {
 		return err
@@ -565,8 +587,12 @@ func setMapped(obj *operatorv1alpha1.DPUHostMapping, reason, detail string) {
 		status = metav1.ConditionUnknown
 	}
 	if detail == "" && reason == ReasonSynced {
+		host := ""
+		if ref := obj.Status.BareMetalHostRef; ref != nil {
+			host = ref.Name
+		}
 		detail = fmt.Sprintf("host %s is node %s in cluster %s",
-			obj.Status.Host, obj.Status.TenantNodeName, obj.Status.Cluster)
+			host, obj.Status.TenantNodeName, obj.Status.Cluster)
 	}
 	setCondition(obj, metav1.Condition{
 		Type:    operatorv1alpha1.DPUHostMappingConditionMapped,
@@ -599,13 +625,13 @@ func setCondition(obj *operatorv1alpha1.DPUHostMapping, condition metav1.Conditi
 // to a BMH, then the Agent chain. Only an exact normalized NIC serial match
 // counts; HFC cannot distinguish a serial from an Ironic resource ID.
 func (r *Reconciler) lookupHost(ctx context.Context, obj *operatorv1alpha1.DPUHostMapping, serial string, cache *resolveCache) error {
-	hfcs, err := cache.firmwareForSerial(ctx, r, serial)
-	if err != nil {
+	var hfcs bmov1alpha1.HostFirmwareComponentsList
+	if err := r.List(ctx, &hfcs, client.MatchingFields{hfcNICSerialIndexField: serial}); err != nil {
 		return err
 	}
 	var matches []*bmov1alpha1.BareMetalHost
-	for i := range hfcs {
-		hfc := &hfcs[i]
+	for i := range hfcs.Items {
+		hfc := &hfcs.Items[i]
 		if !hfc.DeletionTimestamp.IsZero() {
 			continue
 		}
@@ -669,80 +695,15 @@ func objectRef(obj client.Object) SourceRef {
 	return client.ObjectKeyFromObject(obj)
 }
 
-const (
-	// Mapping states, exposed as the Mapped condition reason. mappedCondition
-	// derives the condition status from the reason.
-	ReasonSynced       = "Synced"
-	ReasonUnmapped     = "Unmapped"
-	ReasonAmbiguous    = "Ambiguous"
-	ReasonAgentMissing = "AgentMissing"
-	ReasonAgentUnbound = "AgentUnbound"
-	ReasonInvalid      = "Invalid"
-	ReasonNodeJoining  = "NodeJoining"
-)
-
-// SourceRef names a namespaced object the resolver selected.
-type SourceRef = types.NamespacedName
-
-const (
-	// NodeEffectHoldAnnotation arms and releases the node-effect hold on a
-	// DPUNodeMaintenance. DPF writes "true" when the annotation is absent and
-	// then waits until strconv.ParseBool reads false. A value that is already
-	// false when DPF first looks is never overwritten, so a pre-set false
-	// bypasses the hold; an unparsable value stops DPF with an error.
-	NodeEffectHoldAnnotation = "provisioning.dpu.nvidia.com/wait-for-external-nodeeffect"
-	// HoldSuffix names the DPUNodeMaintenance DPF creates for the node-effect
-	// hold: <dpuNode>-hold.
-	HoldSuffix = "-hold"
-
-	// conditionNodeEffectApplied is the DPUNodeMaintenance condition DPF sets
-	// once the node effect is applied. From then on DPF returns before reading
-	// the hold annotation.
-	conditionNodeEffectApplied = string(provisioningv1alpha1.ConditionNodeEffectApplied)
-
-	// skipSlack absorbs clock skew and second-granularity timestamps when the
-	// DPU creation time is compared with the applied time.
-	skipSlack = 5 * time.Second
-)
-
-// HoldState is the node-effect hold DPF has on one DPUNode, as DPF itself
-// evaluates it.
-type HoldState string
-
-const (
-	// HoldNone: no DPUNodeMaintenance for the hold exists.
-	HoldNone HoldState = ""
-	// HoldPending: DPF created the object but has not armed the hold yet.
-	HoldPending HoldState = "Pending"
-	// HoldArmed: the DPU is stopped before any disruptive step.
-	HoldArmed HoldState = "Armed"
-	// HoldReleased: the hold is released or the node effect is already applied;
-	// DPF may still be working.
-	HoldReleased HoldState = "Released"
-	// HoldDeleting: the object is being deleted. That does not release the
-	// hold: while requestors remain DPF parks the DPU.
-	HoldDeleting HoldState = "Deleting"
-	// HoldSkipped: the node effect was applied before this DPU existed, so DPF
-	// never held it.
-	HoldSkipped HoldState = "Skipped"
-	// HoldError: the annotation value cannot be parsed and DPF stops with an
-	// error.
-	HoldError HoldState = "Error"
-)
-
-// HoldOf evaluates the hold the way DPF does. dpuCreated is the creation time
-// of the row's DPU, or nil when the row has no DPU object.
-func HoldOf(maintenance *provisioningv1alpha1.DPUNodeMaintenance, dpuCreated *metav1.Time) HoldState {
+// HoldOf evaluates the hold the way DPF does.
+func HoldOf(maintenance *provisioningv1alpha1.DPUNodeMaintenance) HoldState {
 	if maintenance == nil {
 		return HoldNone
 	}
 	// The applied condition wins: from then on DPF ignores the hold, so a
 	// deletion started afterwards finishes on its own at Node Effect Removal
 	// and is not a stuck object.
-	if applied, ok := NodeEffectAppliedAt(maintenance); ok {
-		if dpuCreated != nil && !applied.IsZero() && dpuCreated.After(applied.Add(skipSlack)) {
-			return HoldSkipped
-		}
+	if meta.IsStatusConditionTrue(maintenance.Status.Conditions, conditionNodeEffectApplied) {
 		return HoldReleased
 	}
 	if !maintenance.DeletionTimestamp.IsZero() {
@@ -763,28 +724,10 @@ func HoldOf(maintenance *provisioningv1alpha1.DPUNodeMaintenance, dpuCreated *me
 	}
 }
 
-// NodeEffectAppliedAt reports whether DPF has applied the node effect of this
-// DPUNodeMaintenance and when the condition last changed.
-func NodeEffectAppliedAt(maintenance *provisioningv1alpha1.DPUNodeMaintenance) (metav1.Time, bool) {
-	if maintenance == nil {
-		return metav1.Time{}, false
-	}
-	condition := meta.FindStatusCondition(maintenance.Status.Conditions, conditionNodeEffectApplied)
-	if condition == nil || condition.Status != metav1.ConditionTrue {
-		return metav1.Time{}, false
-	}
-	return condition.LastTransitionTime, true
-}
-
 // HoldMaintenanceName is the DPUNodeMaintenance DPF creates for the hold.
 func HoldMaintenanceName(dpuNode string) string {
 	return dpuNode + HoldSuffix
 }
-
-// ReasonWaitForExternalReboot is the DPUNode RebootInProgress=True reason DPF
-// sets while it waits for an external reboot. The pinned DPF sets it together
-// with the DPUNode annotation; its LastTransitionTime is DPF's request time.
-const ReasonWaitForExternalReboot = "WaitForExternalReboot"
 
 // IsLiveRequest reports whether a DPUNode currently asks for an external host
 // reboot. DPF signals this with the external method plus the annotation on the

@@ -55,9 +55,6 @@ func TestResolveEntriesStatuses(t *testing.T) {
 				if entry.Status.TenantNodeName != testNodeName {
 					t.Fatalf("node = %q", entry.Status.TenantNodeName)
 				}
-				if entry.Status.Host != testBMHName {
-					t.Fatalf("host = %q", entry.Status.Host)
-				}
 			},
 		},
 		{
@@ -85,7 +82,7 @@ func TestResolveEntriesStatuses(t *testing.T) {
 			wantStatus:  ReasonUnmapped,
 			wantCluster: "",
 			check: func(t *testing.T, entry operatorv1alpha1.DPUHostMapping) {
-				if entry.Status.BareMetalHostRef != nil || entry.Status.AgentRef != nil || entry.Status.Host != "" {
+				if entry.Status.BareMetalHostRef != nil || entry.Status.AgentRef != nil {
 					t.Fatalf("unexpected refs: %#v", entry)
 				}
 			},
@@ -105,9 +102,6 @@ func TestResolveEntriesStatuses(t *testing.T) {
 				if entry.Status.BareMetalHostRef == nil || entry.Status.AgentRef != nil {
 					t.Fatalf("refs = %#v", entry)
 				}
-				if entry.Status.Host != testBMHName {
-					t.Fatalf("host = %q, want the BMH name", entry.Status.Host)
-				}
 			},
 		},
 		{
@@ -119,8 +113,8 @@ func TestResolveEntriesStatuses(t *testing.T) {
 				if entry.Status.AgentRef == nil {
 					t.Fatalf("agent = %#v", entry.Status.AgentRef)
 				}
-				if entry.Status.Host != testBMHName {
-					t.Fatalf("host = %q, want the Agent's bmh label", entry.Status.Host)
+				if entry.Status.BareMetalHostRef == nil || entry.Status.BareMetalHostRef.Name != testBMHName {
+					t.Fatalf("bmh = %#v, want the Agent's bmh label", entry.Status.BareMetalHostRef)
 				}
 				if entry.Status.AgentMachineRef != nil || entry.Status.MachineRef != nil {
 					t.Fatalf("machine chain should not be traversed: %#v", entry)

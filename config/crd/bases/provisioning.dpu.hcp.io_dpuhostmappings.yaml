@@ -20,7 +20,7 @@ spec:
     - jsonPath: .status.cluster
       name: Cluster
       type: string
-    - jsonPath: .status.host
+    - jsonPath: .status.bareMetalHostRef.name
       name: Host
       type: string
     - jsonPath: .status.tenantNodeName
@@ -293,9 +293,6 @@ spec:
                 - name
                 - namespace
                 type: object
-              host:
-                description: Host is the BareMetalHost name.
-                type: string
               machineRef:
                 description: MachineRef is the CAPI Machine that owns the AgentMachine.
                 properties:

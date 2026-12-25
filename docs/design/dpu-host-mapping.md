@@ -26,7 +26,6 @@ status:
   dpuName: dpu-node-7-mt25066004c7
   dpuPhase: Ready
   # Server and tenant worker
-  host: server-1
   bareMetalHostRef:
     apiVersion: metal3.io/v1alpha1
     kind: BareMetalHost
@@ -57,7 +56,7 @@ status:
       lastTransitionTime: "2026-06-01T12:00:00Z"
 ```
 
-`status.host` is the server’s display name. `status.bareMetalHostRef` identifies the matched `BareMetalHost` (BMH) by namespace and name. `status.cluster` and `status.tenantNodeName` identify the tenant cluster and its x86 worker.
+`status.bareMetalHostRef` identifies the matched `BareMetalHost` (BMH) by namespace and name. `status.cluster` and `status.tenantNodeName` identify the tenant cluster and its x86 worker.
 
 A `DPUDevice` represents the card. A `DPU` represents its current installation. Before installation and between deletion and replacement, `dpuName` and `dpuPhase` are absent. The mapping survives and the operator updates the installation details when the new `DPU` appears.
 

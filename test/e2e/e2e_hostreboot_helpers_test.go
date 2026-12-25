@@ -297,7 +297,8 @@ func hrGetProjection(g Gomega) *provisioningv1alpha1.DPUHostMapping {
 func hrExpectProjectionMapped(g Gomega) *metav1.Condition {
 	obj := hrGetProjection(g)
 	g.Expect(obj.Status.Cluster).To(Equal(hrClusterName))
-	g.Expect(obj.Status.Host).To(Equal(hrBMHName))
+	g.Expect(obj.Status.BareMetalHostRef).NotTo(BeNil())
+	g.Expect(obj.Status.BareMetalHostRef.Name).To(Equal(hrBMHName))
 	g.Expect(obj.Status.TenantNodeName).To(Equal(hrNodeName))
 	g.Expect(obj.Spec).To(Equal(provisioningv1alpha1.DPUHostMappingSpec{DPUDeviceName: hrDPUDeviceName}))
 	g.Expect(obj.Status.DPUNodeName).To(Equal(hrDPUNodeName))
@@ -343,7 +344,7 @@ func hrExpectNoProjections(g Gomega) {
 func hrExpectProjectionAmbiguous(g Gomega) {
 	obj := hrGetProjection(g)
 	g.Expect(obj.Status.Cluster).To(BeEmpty(), "a contested serial must not be attributed to a tenant")
-	g.Expect(obj.Status.Host).To(BeEmpty(), "a contested serial must not pick a host")
+	g.Expect(obj.Status.BareMetalHostRef).To(BeNil(), "a contested serial must not pick a host")
 	mapped := meta.FindStatusCondition(obj.Status.Conditions, provisioningv1alpha1.DPUHostMappingConditionMapped)
 	g.Expect(mapped).NotTo(BeNil())
 	g.Expect(mapped.Status).To(Equal(metav1.ConditionFalse))

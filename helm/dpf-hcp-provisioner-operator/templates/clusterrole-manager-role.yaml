@@ -71,7 +71,6 @@ rules:
       - watch
   - apiGroups:
       - capi-provider.agent-install.openshift.io
-      - infrastructure.cluster.x-k8s.io
     resources:
       - agentmachines
     verbs:

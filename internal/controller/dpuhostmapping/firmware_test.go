@@ -61,7 +61,7 @@ func TestResolveEntriesDuplicateExplicitClaimsAreAmbiguous(t *testing.T) {
 		t.Fatalf("entries = %#v, want one", entries)
 	}
 	entry := entries[0]
-	if mappedReason(&entry) != ReasonAmbiguous || entry.Status.BareMetalHostRef != nil || entry.Status.Host != "" || entry.Status.Cluster != "" {
+	if mappedReason(&entry) != ReasonAmbiguous || entry.Status.BareMetalHostRef != nil || entry.Status.Cluster != "" {
 		t.Fatalf("entry = %#v, want Ambiguous with no host", entry)
 	}
 }
@@ -73,7 +73,7 @@ func TestResolveEntriesAnnotatedBMHIsNotUsedForFirmwareFallback(t *testing.T) {
 	// another node. Neither the claim nor the inventory may resolve this card.
 	fixture.bmhDPUNode = "another-node"
 	entry := resolveOne(t, fixture)
-	if mappedReason(&entry) != ReasonUnmapped || entry.Status.BareMetalHostRef != nil || entry.Status.Host != "" {
+	if mappedReason(&entry) != ReasonUnmapped || entry.Status.BareMetalHostRef != nil {
 		t.Fatalf("entry = %#v, want Unmapped", entry)
 	}
 }
@@ -124,7 +124,7 @@ func TestResolveEntriesHFCArrivesLateAndDisappears(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || mappedReason(&entries[0]) != ReasonUnmapped || entries[0].Status.BareMetalHostRef != nil || entries[0].Status.Host != "" {
+	if len(entries) != 1 || mappedReason(&entries[0]) != ReasonUnmapped || entries[0].Status.BareMetalHostRef != nil {
 		t.Fatalf("entries = %#v, want the stale host cleared after HFC deletion", entries)
 	}
 }
@@ -268,7 +268,7 @@ func TestResolveEntriesAgentChurnClearsTheWorker(t *testing.T) {
 	if len(entries) != 1 || mappedReason(&entries[0]) != ReasonAgentMissing || entries[0].Status.TenantNodeName != "" || entries[0].Status.Cluster != "" {
 		t.Fatalf("entries = %#v, want AgentMissing and a cleared worker", entries)
 	}
-	if entries[0].Status.BareMetalHostRef == nil || entries[0].Status.Host != testBMHName {
+	if entries[0].Status.BareMetalHostRef == nil || entries[0].Status.BareMetalHostRef.Name != testBMHName {
 		t.Fatalf("entries = %#v, want the known host retained", entries)
 	}
 }

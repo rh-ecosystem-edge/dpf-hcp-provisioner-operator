@@ -14,10 +14,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+const testNodeName = "e8-9e-49-91-b1-3e"
+
 var (
 	testApplied = time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)
 	testOldDPU  = testApplied.Add(-time.Hour)
-	testNewDPU  = testApplied.Add(time.Hour)
 )
 
 // appliedMaintenance is a hold object whose node effect DPF applied at
@@ -44,13 +45,9 @@ func deletingMaintenance(node string) *provisioningv1alpha1.DPUNodeMaintenance {
 }
 
 func TestHoldOf(t *testing.T) {
-	old := metav1.NewTime(testOldDPU)
-	created := metav1.NewTime(testNewDPU)
-	withinSlack := metav1.NewTime(testApplied.Add(2 * time.Second))
 	for _, test := range []struct {
 		name        string
 		maintenance *provisioningv1alpha1.DPUNodeMaintenance
-		dpuCreated  *metav1.Time
 		want        HoldState
 	}{
 		{name: "no object", want: HoldNone},
@@ -62,10 +59,7 @@ func TestHoldOf(t *testing.T) {
 		{name: "0", maintenance: holdMaintenance("n", "0"), want: HoldReleased},
 		{name: "no is not a boolean", maintenance: holdMaintenance("n", "no"), want: HoldError},
 		{name: "deleting", maintenance: deletingMaintenance("n"), want: HoldDeleting},
-		{name: "applied without a DPU", maintenance: appliedMaintenance("n"), want: HoldReleased},
-		{name: "applied with the held DPU", maintenance: appliedMaintenance("n"), dpuCreated: &old, want: HoldReleased},
-		{name: "applied within the slack", maintenance: appliedMaintenance("n"), dpuCreated: &withinSlack, want: HoldReleased},
-		{name: "applied before the DPU existed", maintenance: appliedMaintenance("n"), dpuCreated: &created, want: HoldSkipped},
+		{name: "applied", maintenance: appliedMaintenance("n"), want: HoldReleased},
 		{
 			name: "applied wins over an armed annotation",
 			maintenance: func() *provisioningv1alpha1.DPUNodeMaintenance {
@@ -77,7 +71,7 @@ func TestHoldOf(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := HoldOf(test.maintenance, test.dpuCreated); got != test.want {
+			if got := HoldOf(test.maintenance); got != test.want {
 				t.Fatalf("HoldOf() = %q, want %q", got, test.want)
 			}
 		})
@@ -128,32 +122,27 @@ func TestProjectEveryHoldState(t *testing.T) {
 	for _, test := range []struct {
 		name        string
 		maintenance *provisioningv1alpha1.DPUNodeMaintenance
-		dpuCreated  time.Time
 		wantStatus  metav1.ConditionStatus
 		wantReason  string
 		wantText    string
 	}{
-		{"no object", nil, testOldDPU, metav1.ConditionFalse, operatorv1alpha1.DPUHostMappingReasonNoHold, ""},
-		{"pending", holdMaintenance(testDPUNodeName, ""), testOldDPU, metav1.ConditionFalse,
+		{"no object", nil, metav1.ConditionFalse, operatorv1alpha1.DPUHostMappingReasonNoHold, ""},
+		{"pending", holdMaintenance(testDPUNodeName, ""), metav1.ConditionFalse,
 			operatorv1alpha1.DPUHostMappingReasonHoldPending, "would bypass the hold"},
-		{"armed", holdMaintenance(testDPUNodeName, "true"), testOldDPU, metav1.ConditionTrue,
+		{"armed", holdMaintenance(testDPUNodeName, "true"), metav1.ConditionTrue,
 			operatorv1alpha1.DPUHostMappingReasonNodeEffectHold, "Confirm that node " + testNodeName + " in cluster " + testClusterName + " is drained"},
-		{"released", holdMaintenance(testDPUNodeName, "false"), testOldDPU, metav1.ConditionFalse,
+		{"released", holdMaintenance(testDPUNodeName, "false"), metav1.ConditionFalse,
 			operatorv1alpha1.DPUHostMappingReasonHoldReleased, "Keep the node cordoned"},
-		{"deleting", deletingMaintenance(testDPUNodeName), testOldDPU, metav1.ConditionFalse,
+		{"deleting", deletingMaintenance(testDPUNodeName), metav1.ConditionFalse,
 			operatorv1alpha1.DPUHostMappingReasonHoldDeleting, "DPUNodeMaintenanceDeleting"},
 		// A malformed hold is not a confirmed pause.
-		{"error", holdMaintenance(testDPUNodeName, "no"), testOldDPU, metav1.ConditionUnknown,
+		{"error", holdMaintenance(testDPUNodeName, "no"), metav1.ConditionUnknown,
 			operatorv1alpha1.DPUHostMappingReasonHoldError, `value "no"`},
-		{"applied with the held DPU", appliedMaintenance(testDPUNodeName), testOldDPU, metav1.ConditionFalse,
+		{"applied", appliedMaintenance(testDPUNodeName), metav1.ConditionFalse,
 			operatorv1alpha1.DPUHostMappingReasonHoldReleased, "Keep the node cordoned"},
-		{"applied before the DPU existed", appliedMaintenance(testDPUNodeName), testNewDPU, metav1.ConditionFalse,
-			operatorv1alpha1.DPUHostMappingReasonHoldSkipped, "This DPU is not held"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			objs := withDPU(fixtureObjects(defaultFixture()), func(dpu *provisioningv1alpha1.DPU) {
-				dpu.CreationTimestamp = metav1.NewTime(test.dpuCreated)
-			})
+			objs := fixtureObjects(defaultFixture())
 			if test.maintenance != nil {
 				objs = append(objs, test.maintenance)
 			}
@@ -460,8 +449,6 @@ func TestProjectHoldErrorMessageIsBounded(t *testing.T) {
 		t.Fatalf("message = %q, want the raw value truncated", hold.Message)
 	}
 }
-
-const testNodeName = "e8-9e-49-91-b1-3e"
 
 func testLiveNode(name, device, since string) provisioningv1alpha1.DPUNode {
 	ts, err := time.Parse(time.RFC3339, since)

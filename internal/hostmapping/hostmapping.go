@@ -54,12 +54,7 @@ func DPUNodeClaim(annotations map[string]string) (namespace, name string, presen
 func NICSerials(components []bmov1alpha1.FirmwareComponentStatus) []string {
 	var out []string
 	for _, component := range components {
-		name := strings.TrimSpace(component.Component)
-		serial, ok := strings.CutPrefix(name, bmov1alpha1.NICComponentPrefix)
-		if !ok {
-			continue
-		}
-		if serial = NormalizeSerial(serial); serial != "" {
+		if serial, ok := nicSerial(component.Component); ok {
 			out = append(out, serial)
 		}
 	}
@@ -67,20 +62,25 @@ func NICSerials(components []bmov1alpha1.FirmwareComponentStatus) []string {
 	return slices.Compact(out)
 }
 
+// nicSerial parses one NIC firmware component name. The whole suffix is the
+// serial: HFC does not distinguish a real serial from an Ironic resource ID.
+func nicSerial(component string) (string, bool) {
+	name := strings.TrimSpace(component)
+	serial, ok := strings.CutPrefix(name, bmov1alpha1.NICComponentPrefix)
+	if !ok {
+		return "", false
+	}
+	serial = NormalizeSerial(serial)
+	return serial, serial != ""
+}
+
 // HasNICSerial reports whether components contain an exact normalized match
 // for observedSerial. observedSerial must already be normalized and nonempty.
 func HasNICSerial(components []bmov1alpha1.FirmwareComponentStatus, observedSerial string) bool {
-	if observedSerial == "" {
-		return false
-	}
-	for _, component := range components {
-		name := strings.TrimSpace(component.Component)
-		serial, ok := strings.CutPrefix(name, bmov1alpha1.NICComponentPrefix)
-		if ok && NormalizeSerial(serial) == observedSerial {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(components, func(component bmov1alpha1.FirmwareComponentStatus) bool {
+		serial, ok := nicSerial(component.Component)
+		return ok && serial == observedSerial
+	})
 }
 
 // IsServed reports whether the cluster serves gvk. A no-match error means the

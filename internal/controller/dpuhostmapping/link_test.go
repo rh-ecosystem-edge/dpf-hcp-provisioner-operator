@@ -43,9 +43,6 @@ func TestResolveLinkExplicitAssociationDoesNotNeedDiscovery(t *testing.T) {
 	if entry.Status.BareMetalHostRef == nil || entry.Status.BareMetalHostRef.Name != testBMHName {
 		t.Fatalf("bmh = %#v, want the explicitly associated BMH", entry.Status.BareMetalHostRef)
 	}
-	if entry.Status.Host != testBMHName {
-		t.Fatalf("host = %q, want the BMH name", entry.Status.Host)
-	}
 }
 
 func TestResolveLinkExplicitAssociationWithMissingAgent(t *testing.T) {
@@ -54,7 +51,7 @@ func TestResolveLinkExplicitAssociationWithMissingAgent(t *testing.T) {
 	fixture.omitAgent = true
 	fixture.bmhDPUNode = testDPUNodeName
 	entry := resolveOne(t, fixture)
-	if mappedReason(&entry) != ReasonAgentMissing || entry.Status.Cluster != "" || entry.Status.BareMetalHostRef == nil || entry.Status.Host != testBMHName {
+	if mappedReason(&entry) != ReasonAgentMissing || entry.Status.Cluster != "" || entry.Status.BareMetalHostRef == nil || entry.Status.BareMetalHostRef.Name != testBMHName {
 		t.Fatalf("entry = %#v, want AgentMissing with the explicit BMH and no tenant", entry)
 	}
 }
@@ -101,7 +98,7 @@ func TestResolveLinkAgentUnbound(t *testing.T) {
 	if mappedReason(&entry) != ReasonAgentUnbound || entry.Status.Cluster != "" {
 		t.Fatalf("entry = %#v, want AgentUnbound and no tenant", entry)
 	}
-	if entry.Status.Host != testBMHName || entry.Status.AgentMachineRef != nil {
+	if entry.Status.BareMetalHostRef == nil || entry.Status.BareMetalHostRef.Name != testBMHName || entry.Status.AgentMachineRef != nil {
 		t.Fatalf("entry = %#v, want host from the Agent label and no machine chain", entry)
 	}
 }
