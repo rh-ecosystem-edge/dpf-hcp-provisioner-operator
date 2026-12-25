@@ -102,7 +102,7 @@ kubectl patch dpfhcpconfig default --type merge -p '{"spec":{"blueFieldOCPLayerR
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `spec.blueFieldOCPLayerRepo` | `string` | `quay.io/edge-infrastructure/bluefield-ocp` | Container registry repository for BlueField RHCOS OCP image layers. The operator queries this repo to find an image tag matching the OCP version. The lookup is skipped when `machineOSURL` is provided in the DPFHCPProvisioner spec. |
-| `spec.dpuHostMappingEnabled` | `bool` | `true` | Enables the DPU-to-host mapping feature: explicit BMH associations, the Metal3 firmware inventory fallback and the `DPUHostMapping` projection the console reads. When `false`, existing `DPUHostMapping` objects are deleted. |
+| `spec.dpuHostMappingEnabled` | `bool` | `true` | Enables the DPU-to-host mapping feature: explicit BMH associations, the Metal3 firmware inventory fallback and the `DPUHostMapping` objects the console reads. When `false`, existing `DPUHostMapping` objects are deleted. |
 
 ### Behavior
 

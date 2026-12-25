@@ -75,7 +75,7 @@ type DPFHCPProvisionerConfigSpec struct {
 
 	// DPUHostMappingEnabled enables the DPU-to-host mapping feature: explicit
 	// BMH associations, the Metal3 firmware inventory fallback and the
-	// DPUHostMapping projections. Disabling it deletes every projection. A
+	// DPUHostMapping objects. Disabling it deletes all of them. A
 	// pointer keeps an explicit false distinct from an unset field (which
 	// defaults to true), so a typed client cannot re-enable the feature by
 	// omitting it.

@@ -69,13 +69,13 @@ func (r *Reconciler) createMapping(ctx context.Context, want operatorv1alpha1.DP
 		}
 		return err
 	}
-	obj.Status = r.projectionStatus(want.Status, nil, obj.Generation)
+	obj.Status = r.mappingStatus(want.Status, nil, obj.Generation)
 	return r.Status().Update(ctx, obj)
 }
 
 // updateMapping brings an existing object to the desired row. The spec is
 // immutable, so a changed identity is a delete; the watch on DPUHostMapping
-// re-runs the projector, which creates the replacement.
+// re-runs the reconciler, which creates the replacement.
 func (r *Reconciler) updateMapping(ctx context.Context, got *operatorv1alpha1.DPUHostMapping, want operatorv1alpha1.DPUHostMapping) error {
 	if !equality.Semantic.DeepEqual(got.Spec, want.Spec) {
 		return client.IgnoreNotFound(r.Delete(ctx, got))
@@ -89,7 +89,7 @@ func (r *Reconciler) updateMapping(ctx context.Context, got *operatorv1alpha1.DP
 			return err
 		}
 	}
-	status := r.projectionStatus(want.Status, got.Status.Conditions, got.Generation)
+	status := r.mappingStatus(want.Status, got.Status.Conditions, got.Generation)
 	if equality.Semantic.DeepEqual(got.Status, status) {
 		return nil
 	}
@@ -114,10 +114,10 @@ func mergeLabels(current, want map[string]string) map[string]string {
 	return merged
 }
 
-// projectionObject places a card row next to its DPUDevice, under the
+// newMapping places a card row next to its DPUDevice, under the
 // device's name and owned by it: deleting the DPU keeps the row, deleting the
 // device garbage-collects it.
-func projectionObject(device *provisioningv1alpha1.DPUDevice) operatorv1alpha1.DPUHostMapping {
+func newMapping(device *provisioningv1alpha1.DPUDevice) operatorv1alpha1.DPUHostMapping {
 	var obj operatorv1alpha1.DPUHostMapping
 	obj.Namespace, obj.Name = device.Namespace, device.Name
 	obj.Spec.DPUDeviceName = device.Name
@@ -133,7 +133,7 @@ func projectionObject(device *provisioningv1alpha1.DPUDevice) operatorv1alpha1.D
 	return obj
 }
 
-func projectionLabels(obj *operatorv1alpha1.DPUHostMapping) map[string]string {
+func mappingLabels(obj *operatorv1alpha1.DPUHostMapping) map[string]string {
 	cluster := obj.Status.Cluster
 	if cluster == "" {
 		cluster = unattributedLabel
@@ -161,10 +161,10 @@ func safeLabelValue(value string) string {
 	return value
 }
 
-// projectionStatus builds the status for a row. current holds the conditions
+// mappingStatus builds the status for a row. current holds the conditions
 // already on the object; a condition whose status is unchanged keeps its
 // lastTransitionTime, so an unchanged row compares equal and is not written.
-func (r *Reconciler) projectionStatus(
+func (r *Reconciler) mappingStatus(
 	status operatorv1alpha1.DPUHostMappingStatus,
 	current []metav1.Condition,
 	generation int64,
@@ -203,7 +203,7 @@ func mappedRef(gvk schema.GroupVersionKind, ref *SourceRef) *operatorv1alpha1.Ma
 
 // rebootCondition is independent of the mapping health. While DPF asks for a
 // reboot, lastTransitionTime is DPF's own request time when DPF records one;
-// otherwise withTransition stamps when the projector first saw the request.
+// otherwise withTransition stamps when the reconciler first saw the request.
 func rebootCondition(node *provisioningv1alpha1.DPUNode) metav1.Condition {
 	condition := metav1.Condition{
 		Type:   operatorv1alpha1.DPUHostMappingConditionRebootRequired,
@@ -249,7 +249,7 @@ func rebootFailedCondition(dpu *provisioningv1alpha1.DPU) metav1.Condition {
 // still reports the hold, and the message then gives the release guidance for
 // the mapping reason. A malformed hold is Unknown, never a confirmed pause, and
 // its message only says how to restore the hold, never how to release it.
-// lastTransitionTime is when the projector first observed the status, because
+// lastTransitionTime is when the reconciler first observed the status, because
 // DPF does not record a time for the hold.
 func holdCondition(obj *operatorv1alpha1.DPUHostMapping, hold HoldState, holdValue string) metav1.Condition {
 	condition := metav1.Condition{

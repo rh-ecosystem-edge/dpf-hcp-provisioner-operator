@@ -209,7 +209,7 @@ func TestResolveEntriesStatuses(t *testing.T) {
 	}
 }
 
-// The projector matches against firmware inventory only. A serial that
+// The reconciler matches against firmware inventory only. A serial that
 // appears only in another annotation is not evidence.
 func TestResolveEntriesMatchesOnlyFirmwareInventory(t *testing.T) {
 	fixture := defaultFixture()

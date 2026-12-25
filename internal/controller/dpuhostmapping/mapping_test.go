@@ -429,14 +429,14 @@ func disabledDPUHostMappingConfig() *operatorv1alpha1.DPFHCPProvisionerConfig {
 	}
 }
 
-func reconcileProjection(t *testing.T, r *Reconciler) {
+func reconcileMapping(t *testing.T, r *Reconciler) {
 	t.Helper()
-	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: projectorKey}); err != nil {
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: syncAllKey}); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func findProjection(t *testing.T, c client.Client, name string) *operatorv1alpha1.DPUHostMapping {
+func findMapping(t *testing.T, c client.Client, name string) *operatorv1alpha1.DPUHostMapping {
 	t.Helper()
 	var obj operatorv1alpha1.DPUHostMapping
 	err := c.Get(context.Background(), types.NamespacedName{Namespace: testDPFNamespace, Name: name}, &obj)
@@ -449,7 +449,7 @@ func findProjection(t *testing.T, c client.Client, name string) *operatorv1alpha
 	return &obj
 }
 
-func managedProjections(t *testing.T, c client.Client) []operatorv1alpha1.DPUHostMapping {
+func managedMappings(t *testing.T, c client.Client) []operatorv1alpha1.DPUHostMapping {
 	t.Helper()
 	var list operatorv1alpha1.DPUHostMappingList
 	if err := c.List(context.Background(), &list); err != nil {
@@ -474,13 +474,13 @@ func staleMapping(namespace, name string) *operatorv1alpha1.DPUHostMapping {
 	}
 }
 
-func TestProjectCreatesARowForItsDevice(t *testing.T) {
+func TestMappingCreatesARowForItsDevice(t *testing.T) {
 	r, c := newReconciler(t, fixtureObjects(defaultFixture())...)
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
-	obj := findProjection(t, c, testDeviceName)
+	obj := findMapping(t, c, testDeviceName)
 	if obj == nil {
-		t.Fatalf("projections = %#v", managedProjections(t, c))
+		t.Fatalf("mappings = %#v", managedMappings(t, c))
 	}
 	if obj.Spec != (operatorv1alpha1.DPUHostMappingSpec{DPUDeviceName: testDeviceName}) {
 		t.Fatalf("spec = %#v, want only the DPUDevice", obj.Spec)
@@ -542,7 +542,7 @@ func TestMappedConditionStatusFollowsTheReason(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.reason, func(t *testing.T) {
 			obj := mappingFor(test.reason, "", "")
-			status := (&Reconciler{}).projectionStatus(obj.Status, nil, 3)
+			status := (&Reconciler{}).mappingStatus(obj.Status, nil, 3)
 			got := meta.FindStatusCondition(status.Conditions, operatorv1alpha1.DPUHostMappingConditionMapped)
 			if got == nil || got.Status != test.want || got.Reason != test.reason || got.ObservedGeneration != 3 {
 				t.Fatalf("Mapped = %#v, want %s/%s gen 3", got, test.want, test.reason)
@@ -552,12 +552,12 @@ func TestMappedConditionStatusFollowsTheReason(t *testing.T) {
 }
 
 // Only a Synced mapping publishes a drain target, whatever the resolver kept.
-func TestProjectionStatusPublishesNodeOnlyWhenSynced(t *testing.T) {
+func TestMappingStatusPublishesNodeOnlyWhenSynced(t *testing.T) {
 	r := &Reconciler{}
 	for _, reason := range []string{ReasonSynced, ReasonInvalid, ReasonAmbiguous, ReasonNodeJoining} {
 		t.Run(reason, func(t *testing.T) {
 			obj := mappingFor(reason, "", testNodeName)
-			status := r.projectionStatus(obj.Status, nil, 1)
+			status := r.mappingStatus(obj.Status, nil, 1)
 			if want := map[bool]string{true: testNodeName}[reason == ReasonSynced]; status.TenantNodeName != want {
 				t.Fatalf("node = %q, want %q", status.TenantNodeName, want)
 			}
@@ -565,7 +565,7 @@ func TestProjectionStatusPublishesNodeOnlyWhenSynced(t *testing.T) {
 	}
 }
 
-func TestProjectMappedConditionFollowsTheReason(t *testing.T) {
+func TestMappingMappedConditionFollowsTheReason(t *testing.T) {
 	for _, test := range []struct {
 		name       string
 		mutate     func(*hostFixture)
@@ -581,11 +581,11 @@ func TestProjectMappedConditionFollowsTheReason(t *testing.T) {
 			fixture := defaultFixture()
 			test.mutate(&fixture)
 			r, c := newReconciler(t, fixtureObjects(fixture)...)
-			reconcileProjection(t, r)
+			reconcileMapping(t, r)
 
-			obj := findProjection(t, c, testDeviceName)
+			obj := findMapping(t, c, testDeviceName)
 			if obj == nil {
-				t.Fatal("projection missing")
+				t.Fatal("mapping missing")
 			}
 			mapped := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionMapped)
 			if mapped.Status != test.wantStatus || mapped.Reason != test.wantReason {
@@ -604,7 +604,7 @@ func TestProjectMappedConditionFollowsTheReason(t *testing.T) {
 // Otherwise it is when the operator first observed the request. The DPU's
 // Rebooted=False/WaitingForManualPowerCycleOrReboot condition is never used:
 // it survives on a Ready DPU and its time does not move on a new request.
-func TestProjectRebootTransitionTime(t *testing.T) {
+func TestMappingRebootTransitionTime(t *testing.T) {
 	observed := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
 	for _, test := range []struct {
 		name   string
@@ -633,17 +633,17 @@ func TestProjectRebootTransitionTime(t *testing.T) {
 			clock := observed
 			r, c := newReconciler(t, fixtureObjects(fixture)...)
 			r.Now = func() time.Time { return clock }
-			reconcileProjection(t, r)
+			reconcileMapping(t, r)
 
-			reboot := condition(t, findProjection(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionRebootRequired)
+			reboot := condition(t, findMapping(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionRebootRequired)
 			if reboot.Status != metav1.ConditionTrue || !reboot.LastTransitionTime.Time.Equal(test.want) {
 				t.Fatalf("RebootRequired = %s at %s, want True at %s", reboot.Status, reboot.LastTransitionTime.UTC(), test.want)
 			}
 
 			// A later run keeps the first time while the request stands.
 			clock = clock.Add(time.Hour)
-			reconcileProjection(t, r)
-			reboot = condition(t, findProjection(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionRebootRequired)
+			reconcileMapping(t, r)
+			reboot = condition(t, findMapping(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionRebootRequired)
 			if !reboot.LastTransitionTime.Time.Equal(test.want) {
 				t.Fatalf("RebootRequired lastTransitionTime moved to %s, want %s", reboot.LastTransitionTime.UTC(), test.want)
 			}
@@ -651,10 +651,10 @@ func TestProjectRebootTransitionTime(t *testing.T) {
 	}
 }
 
-func TestProjectClearsRebootWithoutTouchingMapped(t *testing.T) {
+func TestMappingClearsRebootWithoutTouchingMapped(t *testing.T) {
 	r, c := newReconciler(t, fixtureObjects(defaultFixture())...)
-	reconcileProjection(t, r)
-	before := condition(t, findProjection(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionMapped)
+	reconcileMapping(t, r)
+	before := condition(t, findMapping(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionMapped)
 
 	var node provisioningv1alpha1.DPUNode
 	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testDPFNamespace, Name: testDPUNodeName}, &node); err != nil {
@@ -664,9 +664,9 @@ func TestProjectClearsRebootWithoutTouchingMapped(t *testing.T) {
 	if err := c.Update(context.Background(), &node); err != nil {
 		t.Fatal(err)
 	}
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
-	obj := findProjection(t, c, testDeviceName)
+	obj := findMapping(t, c, testDeviceName)
 	reboot := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionRebootRequired)
 	if reboot.Status != metav1.ConditionFalse || reboot.Reason != operatorv1alpha1.DPUHostMappingReasonNoRebootRequested {
 		t.Fatalf("RebootRequired = %#v, want False", reboot)
@@ -694,14 +694,14 @@ func holdMaintenance(node, value string) *provisioningv1alpha1.DPUNodeMaintenanc
 	}
 }
 
-func TestProjectProvisioningOnHoldIndependentOfTheMapping(t *testing.T) {
+func TestMappingProvisioningOnHoldIndependentOfTheMapping(t *testing.T) {
 	// An unattributed held DPU still reports the hold, and names no node.
 	fixture := defaultFixture()
 	fixture.agentUnbound = true
 	r, c := newReconciler(t, append(fixtureObjects(fixture), holdMaintenance(testDPUNodeName, "true"))...)
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
-	obj := findProjection(t, c, testDeviceName)
+	obj := findMapping(t, c, testDeviceName)
 	drain := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionProvisioningOnHold)
 	if drain.Status != metav1.ConditionTrue {
 		t.Fatalf("ProvisioningOnHold = %s, want True for an unattributed hold", drain.Status)
@@ -714,7 +714,7 @@ func TestProjectProvisioningOnHoldIndependentOfTheMapping(t *testing.T) {
 	}
 }
 
-func TestProjectRebootFailureClearsOnRetry(t *testing.T) {
+func TestMappingRebootFailureClearsOnRetry(t *testing.T) {
 	fixture := defaultFixture()
 	fixture.live = false
 	r, c := newReconciler(t, fixtureObjects(fixture)...)
@@ -735,8 +735,8 @@ func TestProjectRebootFailureClearsOnRetry(t *testing.T) {
 		if err := c.Update(t.Context(), &dpu); err != nil {
 			t.Fatal(err)
 		}
-		reconcileProjection(t, r)
-		obj := findProjection(t, c, testDeviceName)
+		reconcileMapping(t, r)
+		obj := findMapping(t, c, testDeviceName)
 		got := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionRebootFailed)
 		if got.Status != tc.status || got.Reason != tc.reason || obj.Status.TenantNodeName != testNodeName {
 			t.Fatalf("%s: unexpected mapping: %#v", tc.phase, obj.Status)
@@ -744,7 +744,7 @@ func TestProjectRebootFailureClearsOnRetry(t *testing.T) {
 	}
 }
 
-func TestProjectReprovisionPending(t *testing.T) {
+func TestMappingReprovisionPending(t *testing.T) {
 	drift := time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
 	fixture := defaultFixture()
 	objs := fixtureObjects(fixture)
@@ -758,9 +758,9 @@ func TestProjectReprovisionPending(t *testing.T) {
 		}
 	}
 	r, c := newReconciler(t, objs...)
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
-	reprovision := condition(t, findProjection(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionReprovisionPending)
+	reprovision := condition(t, findMapping(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionReprovisionPending)
 	if reprovision.Status != metav1.ConditionTrue ||
 		reprovision.Reason != provisioningv1alpha1.DPUOutdatedReasonBFB {
 		t.Fatalf("ReprovisionPending = %s/%s, want True/%s",
@@ -771,23 +771,23 @@ func TestProjectReprovisionPending(t *testing.T) {
 	}
 }
 
-func TestProjectPublishesTheDPUPhase(t *testing.T) {
+func TestMappingPublishesTheDPUPhase(t *testing.T) {
 	fixture := defaultFixture()
 	fixture.dpuPhase = string(provisioningv1alpha1.DPUOSInstalling)
 	r, c := newReconciler(t, fixtureObjects(fixture)...)
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
-	obj := findProjection(t, c, testDeviceName)
+	obj := findMapping(t, c, testDeviceName)
 	if obj.Status.DPUPhase != string(provisioningv1alpha1.DPUOSInstalling) {
 		t.Fatalf("DPUPhase = %q, want %q", obj.Status.DPUPhase, provisioningv1alpha1.DPUOSInstalling)
 	}
 }
 
-func TestProjectReprovisionPendingFalseWhenUpToDate(t *testing.T) {
+func TestMappingReprovisionPendingFalseWhenUpToDate(t *testing.T) {
 	r, c := newReconciler(t, fixtureObjects(defaultFixture())...)
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
-	reprovision := condition(t, findProjection(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionReprovisionPending)
+	reprovision := condition(t, findMapping(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionReprovisionPending)
 	if reprovision.Status != metav1.ConditionFalse ||
 		reprovision.Reason != operatorv1alpha1.DPUHostMappingReasonUpToDate {
 		t.Fatalf("ReprovisionPending = %s/%s, want False/%s",
@@ -795,33 +795,33 @@ func TestProjectReprovisionPendingFalseWhenUpToDate(t *testing.T) {
 	}
 }
 
-func TestProjectDeletesEverythingNotDesired(t *testing.T) {
-	// The whole type is the projector's output: any DPUHostMapping that is not
+func TestMappingDeletesEverythingNotDesired(t *testing.T) {
+	// The whole type is the reconciler's output: any DPUHostMapping that is not
 	// a current row goes away, whoever created it.
 	stale := staleMapping(testDPFNamespace, "dpu-node-worker-9-old")
 	foreign := staleMapping("other", "user-owned")
 	objs := append(fixtureObjects(defaultFixture()), stale, foreign)
 	r, c := newReconciler(t, objs...)
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
-	got := managedProjections(t, c)
+	got := managedMappings(t, c)
 	if len(got) != 1 || got[0].Name != testDeviceName {
-		t.Fatalf("projections = %#v, want only the current row", got)
+		t.Fatalf("mappings = %#v, want only the current row", got)
 	}
 }
 
-func TestProjectRemovesEverythingWhenDisabled(t *testing.T) {
+func TestMappingRemovesEverythingWhenDisabled(t *testing.T) {
 	stale := staleMapping(testDPFNamespace, testDeviceName)
 	objs := append(fixtureObjects(defaultFixture()), stale, disabledDPUHostMappingConfig())
 	r, c := newReconciler(t, objs...)
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
-	if got := managedProjections(t, c); len(got) != 0 {
-		t.Fatalf("projections = %#v, want none while disabled", got)
+	if got := managedMappings(t, c); len(got) != 0 {
+		t.Fatalf("mappings = %#v, want none while disabled", got)
 	}
 }
 
-func TestProjectDisabledDoesNotReadMappingAPIs(t *testing.T) {
+func TestMappingDisabledDoesNotReadMappingAPIs(t *testing.T) {
 	stale := staleMapping(testDPFNamespace, testDeviceName)
 	r, c := newReconcilerWithInterceptor(t, interceptor.Funcs{
 		List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
@@ -831,22 +831,22 @@ func TestProjectDisabledDoesNotReadMappingAPIs(t *testing.T) {
 			return cl.List(ctx, list, opts...)
 		},
 	}, stale, disabledDPUHostMappingConfig())
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
-	if got := managedProjections(t, c); len(got) != 0 {
-		t.Fatalf("projections = %#v, want none while disabled", got)
+	if got := managedMappings(t, c); len(got) != 0 {
+		t.Fatalf("mappings = %#v, want none while disabled", got)
 	}
 }
 
-func TestProjectUnattributedRow(t *testing.T) {
+func TestMappingUnattributedRow(t *testing.T) {
 	fixture := defaultFixture()
 	fixture.agentUnbound = true
 	r, c := newReconciler(t, fixtureObjects(fixture)...)
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
-	obj := findProjection(t, c, testDeviceName)
+	obj := findMapping(t, c, testDeviceName)
 	if obj == nil {
-		t.Fatal("projection missing")
+		t.Fatal("mapping missing")
 	}
 	if obj.Status.Cluster != "" {
 		t.Fatalf("cluster = %q, want unattributed", obj.Status.Cluster)
@@ -859,15 +859,15 @@ func TestProjectUnattributedRow(t *testing.T) {
 // Automatic matching needs only the device's observed serial. A device no
 // DPUNode lists still names its server and worker; it just carries no DPUNode
 // signals.
-func TestProjectDeviceWithoutADPUNode(t *testing.T) {
+func TestMappingDeviceWithoutADPUNode(t *testing.T) {
 	fixture := defaultFixture()
 	fixture.unlisted = true
 	r, c := newReconciler(t, fixtureObjects(fixture)...)
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
-	obj := findProjection(t, c, testDeviceName)
+	obj := findMapping(t, c, testDeviceName)
 	if obj == nil {
-		t.Fatalf("projections = %#v, want the device row", managedProjections(t, c))
+		t.Fatalf("mappings = %#v, want the device row", managedMappings(t, c))
 	}
 	if mapped := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionMapped); mapped.Reason != ReasonSynced {
 		t.Fatalf("Mapped = %s (%s), want Synced from the serial alone", mapped.Reason, mapped.Message)
@@ -883,23 +883,23 @@ func TestProjectDeviceWithoutADPUNode(t *testing.T) {
 	}
 }
 
-func TestProjectNoRowWithoutADevice(t *testing.T) {
+func TestMappingNoRowWithoutADevice(t *testing.T) {
 	fixture := defaultFixture()
 	fixture.omitDevice = true
 	r, c := newReconciler(t, fixtureObjects(fixture)...)
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
-	if rows := managedProjections(t, c); len(rows) != 0 {
-		t.Fatalf("projections = %#v, want none without a DPUDevice", rows)
+	if rows := managedMappings(t, c); len(rows) != 0 {
+		t.Fatalf("mappings = %#v, want none without a DPUDevice", rows)
 	}
 }
 
 // Sharing a DPUNode is not evidence that two cards share a server: each card
 // resolves through its own serial and keeps its own drain target.
-func TestProjectResolvesCardsOnOneDPUNodeIndependently(t *testing.T) {
+func TestMappingResolvesCardsOnOneDPUNodeIndependently(t *testing.T) {
 	r, c := newReconciler(t, fixtureObjects(defaultFixture())...)
-	reconcileProjection(t, r)
-	if obj := findProjection(t, c, testDeviceName); obj == nil || obj.Status.TenantNodeName != testNodeName {
+	reconcileMapping(t, r)
+	if obj := findMapping(t, c, testDeviceName); obj == nil || obj.Status.TenantNodeName != testNodeName {
 		t.Fatalf("expected the original drain target, got %#v", obj)
 	}
 
@@ -927,9 +927,9 @@ func TestProjectResolvesCardsOnOneDPUNodeIndependently(t *testing.T) {
 	if err := c.Update(context.Background(), &node); err != nil {
 		t.Fatal(err)
 	}
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
-	rows := managedProjections(t, c)
+	rows := managedMappings(t, c)
 	if len(rows) != 2 {
 		t.Fatalf("got %d rows, want one per card", len(rows))
 	}
@@ -949,18 +949,18 @@ func TestProjectResolvesCardsOnOneDPUNodeIndependently(t *testing.T) {
 	}
 }
 
-func TestProjectIsIdempotent(t *testing.T) {
+func TestMappingIsIdempotent(t *testing.T) {
 	// A later run must not rewrite an unchanged row: conditions keep their
 	// transition time instead of taking the new clock.
 	clock := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
 	r, c := newReconciler(t, fixtureObjects(defaultFixture())...)
 	r.Now = func() time.Time { return clock }
-	reconcileProjection(t, r)
-	before := findProjection(t, c, testDeviceName)
+	reconcileMapping(t, r)
+	before := findMapping(t, c, testDeviceName)
 
 	clock = clock.Add(time.Hour)
-	reconcileProjection(t, r)
-	after := findProjection(t, c, testDeviceName)
+	reconcileMapping(t, r)
+	after := findMapping(t, c, testDeviceName)
 	if before.ResourceVersion != after.ResourceVersion {
 		t.Fatalf("second reconcile rewrote the object (%s -> %s)", before.ResourceVersion, after.ResourceVersion)
 	}
@@ -970,7 +970,7 @@ func TestProjectIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestProjectRecreatesARowWhoseSpecChanged(t *testing.T) {
+func TestMappingRecreatesARowWhoseSpecChanged(t *testing.T) {
 	// The spec is immutable on the cluster; a changed identity is a delete and
 	// a create, not an update.
 	wrong := staleMapping(testDPFNamespace, testDeviceName)
@@ -978,18 +978,18 @@ func TestProjectRecreatesARowWhoseSpecChanged(t *testing.T) {
 	objs := append(fixtureObjects(defaultFixture()), wrong)
 	r, c := newReconciler(t, objs...)
 
-	reconcileProjection(t, r)
-	if findProjection(t, c, testDeviceName) != nil {
+	reconcileMapping(t, r)
+	if findMapping(t, c, testDeviceName) != nil {
 		t.Fatal("the row with the old spec survived the first run")
 	}
-	reconcileProjection(t, r)
-	obj := findProjection(t, c, testDeviceName)
+	reconcileMapping(t, r)
+	obj := findMapping(t, c, testDeviceName)
 	if obj == nil || obj.Spec.DPUDeviceName != testDeviceName {
 		t.Fatalf("row = %#v, want it recreated with the current spec", obj)
 	}
 }
 
-func TestProjectRepairsLabelsAndOwner(t *testing.T) {
+func TestMappingRepairsLabelsAndOwner(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		mutate func(*operatorv1alpha1.DPUHostMapping)
@@ -1003,15 +1003,15 @@ func TestProjectRepairsLabelsAndOwner(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			r, c := newReconciler(t, fixtureObjects(defaultFixture())...)
-			reconcileProjection(t, r)
-			obj := findProjection(t, c, testDeviceName)
+			reconcileMapping(t, r)
+			obj := findMapping(t, c, testDeviceName)
 			test.mutate(obj)
 			if err := c.Update(context.Background(), obj); err != nil {
 				t.Fatal(err)
 			}
 
-			reconcileProjection(t, r)
-			obj = findProjection(t, c, testDeviceName)
+			reconcileMapping(t, r)
+			obj = findMapping(t, c, testDeviceName)
 			if obj.Labels[clusterLabel] != testClusterName || len(obj.OwnerReferences) != 1 {
 				t.Fatalf("labels = %#v owners = %#v, want them repaired", obj.Labels, obj.OwnerReferences)
 			}
@@ -1019,18 +1019,18 @@ func TestProjectRepairsLabelsAndOwner(t *testing.T) {
 	}
 }
 
-func TestProjectWritesStatusAfterAMetadataRepair(t *testing.T) {
+func TestMappingWritesStatusAfterAMetadataRepair(t *testing.T) {
 	bare := staleMapping(testDPFNamespace, testDeviceName)
 	objs := append(fixtureObjects(defaultFixture()), bare)
 	r, c := newReconciler(t, objs...)
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
-	if mapped := condition(t, findProjection(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionMapped); mapped.Status != metav1.ConditionTrue {
+	if mapped := condition(t, findMapping(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionMapped); mapped.Status != metav1.ConditionTrue {
 		t.Fatalf("Mapped = %#v, want the status written after the metadata update", mapped)
 	}
 }
 
-func TestProjectKeepsGoingPastAFailedRow(t *testing.T) {
+func TestMappingKeepsGoingPastAFailedRow(t *testing.T) {
 	failCreate := interceptor.Funcs{
 		Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
 			return errors.New("injected create failure")
@@ -1040,10 +1040,10 @@ func TestProjectKeepsGoingPastAFailedRow(t *testing.T) {
 	objs := append(fixtureObjects(defaultFixture()), stale)
 	r, c := newReconcilerWithInterceptor(t, failCreate, objs...)
 
-	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: projectorKey}); err == nil {
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: syncAllKey}); err == nil {
 		t.Fatal("Reconcile succeeded, want the create failure returned")
 	}
-	if findProjection(t, c, "dpu-node-worker-9-old") != nil {
+	if findMapping(t, c, "dpu-node-worker-9-old") != nil {
 		t.Fatal("a failed create stopped the stale row from being deleted")
 	}
 }

@@ -163,7 +163,7 @@ func TestResolveLinkMalformedOrDanglingClaimDoesNotFallBack(t *testing.T) {
 // ClusterDeployment reference from the AgentCluster in the hosted control-plane
 // namespace. The tenant is the ClusterDeployment name; its namespace is not
 // checked.
-func TestProjectAttributesAnAgentBoundFromAnotherNamespace(t *testing.T) {
+func TestMappingAttributesAnAgentBoundFromAnotherNamespace(t *testing.T) {
 	const (
 		hardwareNamespace = "hardware"
 		hcpNamespace      = "clusters-foo"
@@ -192,11 +192,11 @@ func TestProjectAttributesAnAgentBoundFromAnotherNamespace(t *testing.T) {
 				}
 			}
 			r, c := newReconciler(t, objs...)
-			reconcileProjection(t, r)
+			reconcileMapping(t, r)
 
-			obj := findProjection(t, c, testDeviceName)
+			obj := findMapping(t, c, testDeviceName)
 			if obj == nil {
-				t.Fatalf("projections = %#v, want the DPU row", managedProjections(t, c))
+				t.Fatalf("mappings = %#v, want the DPU row", managedMappings(t, c))
 			}
 			mapped := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionMapped)
 			if mapped.Status != metav1.ConditionTrue || mapped.Reason != ReasonSynced {
@@ -245,8 +245,8 @@ func TestMachineInfrastructureIdentity(t *testing.T) {
 				}
 			}
 			r, c := newReconciler(t, objs...)
-			reconcileProjection(t, r)
-			m := findProjection(t, c, testDeviceName)
+			reconcileMapping(t, r)
+			m := findMapping(t, c, testDeviceName)
 			if mappedReason(m) != tc.want || (tc.want == ReasonInvalid && m.Status.TenantNodeName != "") {
 				t.Fatalf("want %s, got %#v", tc.want, m.Status)
 			}

@@ -133,7 +133,7 @@ func (r *Reconciler) mapDevice(
 	dpu *provisioningv1alpha1.DPU,
 	listing []provisioningv1alpha1.DPUNode,
 ) (operatorv1alpha1.DPUHostMapping, error) {
-	obj := projectionObject(device)
+	obj := newMapping(device)
 	obj.Status.DPUMode = string(device.Status.DPUMode)
 	obj.Status.Serial = device.Spec.SerialNumber
 	observed := observedSerial(device)
@@ -317,7 +317,7 @@ func mappedReason(obj *operatorv1alpha1.DPUHostMapping) string {
 	return ""
 }
 
-// setCondition upserts without stamping a transition time. The projector fills
+// setCondition upserts without stamping a transition time. The reconciler fills
 // it from the current object so an unchanged condition does not cause a write.
 func setCondition(obj *operatorv1alpha1.DPUHostMapping, condition metav1.Condition) {
 	for i := range obj.Status.Conditions {

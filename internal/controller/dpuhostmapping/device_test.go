@@ -29,16 +29,16 @@ func deleteObject(t *testing.T, c client.Client, obj client.Object) {
 }
 
 // A card in NIC mode is visible with its mode before any DPU exists.
-func TestProjectNICModeCardBeforeProvisioning(t *testing.T) {
+func TestMappingNICModeCardBeforeProvisioning(t *testing.T) {
 	fixture := defaultFixture()
 	fixture.dpuMode = testNICMode
 	fixture.omitDPU = true
 	r, c := newReconciler(t, fixtureObjects(fixture)...)
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
-	obj := findProjection(t, c, testDeviceName)
+	obj := findMapping(t, c, testDeviceName)
 	if obj == nil {
-		t.Fatalf("projections = %#v, want the card row", managedProjections(t, c))
+		t.Fatalf("mappings = %#v, want the card row", managedMappings(t, c))
 	}
 	if obj.Status.DPUMode != testNICMode || obj.Status.DPUName != "" || obj.Status.DPUPhase != "" {
 		t.Fatalf("status = %#v, want mode nic and no installation", obj.Status)
@@ -50,13 +50,13 @@ func TestProjectNICModeCardBeforeProvisioning(t *testing.T) {
 
 // A device listed by two DPUNodes has no single DPUNode. The membership is
 // ambiguous, so the card is not attributed. No DPUNode-only rows are created.
-func TestProjectDeviceListedByTwoDPUNodes(t *testing.T) {
+func TestMappingDeviceListedByTwoDPUNodes(t *testing.T) {
 	r, c := newReconciler(t, append(fixtureObjects(defaultFixture()), secondNodeListing())...)
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
-	obj := findProjection(t, c, testDeviceName)
+	obj := findMapping(t, c, testDeviceName)
 	if obj == nil {
-		t.Fatalf("projections = %#v, want the card row", managedProjections(t, c))
+		t.Fatalf("mappings = %#v, want the card row", managedMappings(t, c))
 	}
 	if mapped := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionMapped); mapped.Reason != ReasonAmbiguous {
 		t.Fatalf("Mapped = %s (%s), want Ambiguous", mapped.Reason, mapped.Message)
@@ -64,21 +64,21 @@ func TestProjectDeviceListedByTwoDPUNodes(t *testing.T) {
 	if obj.Status.DPUNodeName != "" || obj.Status.TenantNodeName != "" || obj.Status.BareMetalHostRef != nil {
 		t.Fatalf("status = %#v, want no DPUNode, worker or host", obj.Status)
 	}
-	if rows := managedProjections(t, c); len(rows) != 1 {
-		t.Fatalf("projections = %#v, want only the card row", rows)
+	if rows := managedMappings(t, c); len(rows) != 1 {
+		t.Fatalf("mappings = %#v, want only the card row", rows)
 	}
 }
 
 // An explicit association on one of two DPUNodes that list the device cannot
 // be applied to the card without guessing, and it never falls back to
 // firmware inventory.
-func TestProjectExplicitAssociationOnADeviceListedByTwoDPUNodesIsAmbiguous(t *testing.T) {
+func TestMappingExplicitAssociationOnADeviceListedByTwoDPUNodesIsAmbiguous(t *testing.T) {
 	fixture := defaultFixture()
 	fixture.bmhDPUNode = testDPUNodeName
 	r, c := newReconciler(t, append(fixtureObjects(fixture), secondNodeListing())...)
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
-	obj := findProjection(t, c, testDeviceName)
+	obj := findMapping(t, c, testDeviceName)
 	mapped := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionMapped)
 	if mapped.Reason != ReasonAmbiguous || obj.Status.TenantNodeName != "" || obj.Status.BareMetalHostRef != nil {
 		t.Fatalf("Mapped = %s, node %q, BMH %v; want Ambiguous with no drain target and no fallback",
@@ -88,12 +88,12 @@ func TestProjectExplicitAssociationOnADeviceListedByTwoDPUNodesIsAmbiguous(t *te
 
 // A broken mapping clears the previous Node but keeps the references it still
 // resolves.
-func TestProjectClearsAStaleNode(t *testing.T) {
+func TestMappingClearsAStaleNode(t *testing.T) {
 	fixture := defaultFixture()
 	fixture.live = false
 	r, c := newReconciler(t, fixtureObjects(fixture)...)
-	reconcileProjection(t, r)
-	if obj := findProjection(t, c, testDeviceName); obj.Status.TenantNodeName != testNodeName {
+	reconcileMapping(t, r)
+	if obj := findMapping(t, c, testDeviceName); obj.Status.TenantNodeName != testNodeName {
 		t.Fatalf("node = %q, want %q", obj.Status.TenantNodeName, testNodeName)
 	}
 
@@ -106,8 +106,8 @@ func TestProjectClearsAStaleNode(t *testing.T) {
 	if err := c.Update(context.Background(), machine); err != nil {
 		t.Fatal(err)
 	}
-	reconcileProjection(t, r)
-	obj := findProjection(t, c, testDeviceName)
+	reconcileMapping(t, r)
+	obj := findMapping(t, c, testDeviceName)
 	if obj.Status.TenantNodeName != "" || obj.Status.MachineRef == nil || obj.Status.Cluster != testClusterName {
 		t.Fatalf("status = %#v, want no Node but the Machine and cluster kept", obj.Status)
 	}
@@ -121,8 +121,8 @@ func TestProjectClearsAStaleNode(t *testing.T) {
 	if err := c.Update(context.Background(), &hfc); err != nil {
 		t.Fatal(err)
 	}
-	reconcileProjection(t, r)
-	obj = findProjection(t, c, testDeviceName)
+	reconcileMapping(t, r)
+	obj = findMapping(t, c, testDeviceName)
 	if mapped := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionMapped); mapped.Reason != ReasonUnmapped {
 		t.Fatalf("Mapped = %s, want Unmapped", mapped.Reason)
 	}
@@ -133,19 +133,19 @@ func TestProjectClearsAStaleNode(t *testing.T) {
 
 // Deleting the installation keeps the card's mapping; deleting the device
 // removes it.
-func TestProjectMappingFollowsTheDeviceNotTheDPU(t *testing.T) {
+func TestMappingFollowsTheDeviceNotTheDPU(t *testing.T) {
 	fixture := defaultFixture()
 	fixture.live = false
 	r, c := newReconciler(t, fixtureObjects(fixture)...)
-	reconcileProjection(t, r)
-	before := findProjection(t, c, testDeviceName)
+	reconcileMapping(t, r)
+	before := findMapping(t, c, testDeviceName)
 	if before == nil || before.Status.DPUName != testDPUName {
 		t.Fatalf("row = %#v, want the DPU named", before)
 	}
 
 	deleteObject(t, c, &provisioningv1alpha1.DPU{ObjectMeta: metav1.ObjectMeta{Namespace: testDPFNamespace, Name: testDPUName}})
-	reconcileProjection(t, r)
-	after := findProjection(t, c, testDeviceName)
+	reconcileMapping(t, r)
+	after := findMapping(t, c, testDeviceName)
 	if after == nil || after.UID != before.UID {
 		t.Fatalf("row = %#v, want the same object kept", after)
 	}
@@ -154,20 +154,20 @@ func TestProjectMappingFollowsTheDeviceNotTheDPU(t *testing.T) {
 	}
 
 	deleteObject(t, c, &provisioningv1alpha1.DPUDevice{ObjectMeta: metav1.ObjectMeta{Namespace: testDPFNamespace, Name: testDeviceName}})
-	reconcileProjection(t, r)
-	if rows := managedProjections(t, c); len(rows) != 0 {
-		t.Fatalf("projections = %#v, want none once the device is gone", rows)
+	reconcileMapping(t, r)
+	if rows := managedMappings(t, c); len(rows) != 0 {
+		t.Fatalf("mappings = %#v, want none once the device is gone", rows)
 	}
 }
 
 // A hold belongs to the DPUNode and shows on its card even without a DPU.
-func TestProjectHoldOnACardWithoutADPU(t *testing.T) {
+func TestMappingHoldOnACardWithoutADPU(t *testing.T) {
 	fixture := defaultFixture()
 	fixture.omitDPU = true
 	r, c := newReconciler(t, append(fixtureObjects(fixture), holdMaintenance(testDPUNodeName, "true"))...)
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
-	obj := findProjection(t, c, testDeviceName)
+	obj := findMapping(t, c, testDeviceName)
 	hold := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionProvisioningOnHold)
 	if hold.Status != metav1.ConditionTrue || hold.Reason != operatorv1alpha1.DPUHostMappingReasonNodeEffectHold {
 		t.Fatalf("ProvisioningOnHold = %s/%s, want True/NodeEffectHold", hold.Status, hold.Reason)
@@ -240,7 +240,7 @@ func TestSelectInstallationIgnoresListOrder(t *testing.T) {
 // While a deleted DPU and its replacement coexist, the card row shows the
 // replacement whatever order the API lists them in, and keeps it on the next
 // run.
-func TestProjectShowsTheReplacementDPU(t *testing.T) {
+func TestMappingShowsTheReplacementDPU(t *testing.T) {
 	older := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct{ deleting, replacement string }{
 		{deleting: "a-deleting", replacement: "b-replacement"},
@@ -254,8 +254,8 @@ func TestProjectShowsTheReplacementDPU(t *testing.T) {
 			replacement := installationDPU(tc.replacement, older.Add(time.Hour), false)
 			r, c := newReconciler(t, append(fixtureObjects(fixture), &old, &replacement)...)
 			for range 2 {
-				reconcileProjection(t, r)
-				obj := findProjection(t, c, testDeviceName)
+				reconcileMapping(t, r)
+				obj := findMapping(t, c, testDeviceName)
 				if obj == nil || obj.Status.DPUName != tc.replacement || obj.Status.DPUPhase != "phase-"+tc.replacement {
 					t.Fatalf("row = %#v, want the replacement DPU", obj)
 				}
@@ -267,7 +267,7 @@ func TestProjectShowsTheReplacementDPU(t *testing.T) {
 // Every automatic match needs a Ready device. A device that stops being Ready
 // loses the drain target with the explicit waiting message; an explicit BMH
 // association is not affected.
-func TestProjectDeviceNotReadyClearsTheAutomaticTarget(t *testing.T) {
+func TestMappingDeviceNotReadyClearsTheAutomaticTarget(t *testing.T) {
 	for _, explicit := range []bool{false, true} {
 		t.Run(map[bool]string{false: "automatic", true: "explicit"}[explicit], func(t *testing.T) {
 			fixture := defaultFixture()
@@ -276,8 +276,8 @@ func TestProjectDeviceNotReadyClearsTheAutomaticTarget(t *testing.T) {
 				fixture.bmhDPUNode = testDPUNodeName
 			}
 			r, c := newReconciler(t, fixtureObjects(fixture)...)
-			reconcileProjection(t, r)
-			if obj := findProjection(t, c, testDeviceName); obj.Status.TenantNodeName != testNodeName {
+			reconcileMapping(t, r)
+			if obj := findMapping(t, c, testDeviceName); obj.Status.TenantNodeName != testNodeName {
 				t.Fatalf("status = %#v, want Synced to the worker first", obj.Status)
 			}
 
@@ -289,9 +289,9 @@ func TestProjectDeviceNotReadyClearsTheAutomaticTarget(t *testing.T) {
 			if err := c.Update(context.Background(), &device); err != nil {
 				t.Fatal(err)
 			}
-			reconcileProjection(t, r)
+			reconcileMapping(t, r)
 
-			obj := findProjection(t, c, testDeviceName)
+			obj := findMapping(t, c, testDeviceName)
 			mapped := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionMapped)
 			if explicit {
 				if mapped.Reason != ReasonSynced || obj.Status.TenantNodeName != testNodeName {
@@ -311,7 +311,7 @@ func TestProjectDeviceNotReadyClearsTheAutomaticTarget(t *testing.T) {
 }
 
 // A DPUNode that lists one device twice still has only that device's card row.
-func TestProjectDeviceListedTwiceBySameDPUNode(t *testing.T) {
+func TestMappingDeviceListedTwiceBySameDPUNode(t *testing.T) {
 	objs := fixtureObjects(defaultFixture())
 	for _, obj := range objs {
 		if node, ok := obj.(*provisioningv1alpha1.DPUNode); ok {
@@ -319,11 +319,11 @@ func TestProjectDeviceListedTwiceBySameDPUNode(t *testing.T) {
 		}
 	}
 	r, c := newReconciler(t, append(objs, holdMaintenance(testDPUNodeName, "true"))...)
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
-	rows := managedProjections(t, c)
+	rows := managedMappings(t, c)
 	if len(rows) != 1 || rows[0].Name != testDeviceName {
-		t.Fatalf("projections = %#v, want only the card row", rows)
+		t.Fatalf("mappings = %#v, want only the card row", rows)
 	}
 	obj := &rows[0]
 	if obj.Status.DPUNodeName != testDPUNodeName || obj.Status.TenantNodeName != testNodeName {

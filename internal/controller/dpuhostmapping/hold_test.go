@@ -117,7 +117,7 @@ func withDPU(objs []client.Object, edit func(*provisioningv1alpha1.DPU)) []clien
 	return objs
 }
 
-func TestProjectEveryHoldState(t *testing.T) {
+func TestMappingEveryHoldState(t *testing.T) {
 	observed := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
 	for _, test := range []struct {
 		name        string
@@ -148,9 +148,9 @@ func TestProjectEveryHoldState(t *testing.T) {
 			}
 			r, c := newReconciler(t, objs...)
 			r.Now = func() time.Time { return observed }
-			reconcileProjection(t, r)
+			reconcileMapping(t, r)
 
-			obj := findProjection(t, c, testDeviceName)
+			obj := findMapping(t, c, testDeviceName)
 			drain := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionProvisioningOnHold)
 			if drain.Status != test.wantStatus || drain.Reason != test.wantReason {
 				t.Fatalf("ProvisioningOnHold = %s/%s, want %s/%s", drain.Status, drain.Reason, test.wantStatus, test.wantReason)
@@ -171,8 +171,8 @@ func TestProjectEveryHoldState(t *testing.T) {
 			}
 			// An unchanged hold keeps the first time.
 			r.Now = func() time.Time { return observed.Add(time.Hour) }
-			reconcileProjection(t, r)
-			again := condition(t, findProjection(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionProvisioningOnHold)
+			reconcileMapping(t, r)
+			again := condition(t, findMapping(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionProvisioningOnHold)
 			if !again.LastTransitionTime.Time.Equal(observed) {
 				t.Fatalf("ProvisioningOnHold time moved to %s", again.LastTransitionTime.UTC())
 			}
@@ -265,11 +265,11 @@ func setOutdated(objs []client.Object, reason string, since time.Time) []client.
 	})
 }
 
-func TestProjectReprovisionPendingKeepsItsTimeWhenDPFChangesTheReason(t *testing.T) {
+func TestMappingReprovisionPendingKeepsItsTimeWhenDPFChangesTheReason(t *testing.T) {
 	first := time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
 	objs := setOutdated(fixtureObjects(defaultFixture()), provisioningv1alpha1.DPUOutdatedReasonBFB, first)
 	r, c := newReconciler(t, objs...)
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
 	// DPF moves to another drift code and resets its own time.
 	var dpu provisioningv1alpha1.DPU
@@ -281,9 +281,9 @@ func TestProjectReprovisionPendingKeepsItsTimeWhenDPFChangesTheReason(t *testing
 	if err := c.Update(context.Background(), &dpu); err != nil {
 		t.Fatal(err)
 	}
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
-	reprovision := condition(t, findProjection(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionReprovisionPending)
+	reprovision := condition(t, findMapping(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionReprovisionPending)
 	if reprovision.Reason != "OutdatedDPUFlavor" {
 		t.Fatalf("reason = %s, want the new drift code", reprovision.Reason)
 	}
@@ -292,7 +292,7 @@ func TestProjectReprovisionPendingKeepsItsTimeWhenDPFChangesTheReason(t *testing
 	}
 }
 
-func TestProjectReprovisionPendingReasons(t *testing.T) {
+func TestMappingReprovisionPendingReasons(t *testing.T) {
 	for _, test := range []struct{ dpf, want string }{
 		{provisioningv1alpha1.DPUOutdatedReasonBFB, "OutdatedBFB"},
 		{provisioningv1alpha1.DPUOutdatedReasonDPUFlavor, "OutdatedDPUFlavor"},
@@ -303,15 +303,15 @@ func TestProjectReprovisionPendingReasons(t *testing.T) {
 	} {
 		t.Run(test.want+"/"+test.dpf, func(t *testing.T) {
 			r, c := newReconciler(t, setOutdated(fixtureObjects(defaultFixture()), test.dpf, testOldDPU)...)
-			reconcileProjection(t, r)
-			if got := condition(t, findProjection(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionReprovisionPending).Reason; got != test.want {
+			reconcileMapping(t, r)
+			if got := condition(t, findMapping(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionReprovisionPending).Reason; got != test.want {
 				t.Fatalf("reason = %q, want %q", got, test.want)
 			}
 		})
 	}
 }
 
-func TestProjectReprovisionPendingWarnsOfAnAppliedHold(t *testing.T) {
+func TestMappingReprovisionPendingWarnsOfAnAppliedHold(t *testing.T) {
 	appliedWith := func(requestors ...string) *provisioningv1alpha1.DPUNodeMaintenance {
 		maintenance := appliedMaintenance(testDPUNodeName)
 		maintenance.Spec.Requestor = requestors
@@ -339,9 +339,9 @@ func TestProjectReprovisionPendingWarnsOfAnAppliedHold(t *testing.T) {
 				objs = append(objs, test.maintenance)
 			}
 			r, c := newReconciler(t, objs...)
-			reconcileProjection(t, r)
+			reconcileMapping(t, r)
 
-			message := condition(t, findProjection(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionReprovisionPending).Message
+			message := condition(t, findMapping(t, c, testDeviceName), operatorv1alpha1.DPUHostMappingConditionReprovisionPending).Message
 			if got := strings.Contains(message, "lets its replacement skip the hold"); got != test.warn {
 				t.Fatalf("message = %q, want warning %v", message, test.warn)
 			}
@@ -352,18 +352,18 @@ func TestProjectReprovisionPendingWarnsOfAnAppliedHold(t *testing.T) {
 	}
 }
 
-func TestProjectMergesLabels(t *testing.T) {
+func TestMappingMergesLabels(t *testing.T) {
 	r, c := newReconciler(t, fixtureObjects(defaultFixture())...)
-	reconcileProjection(t, r)
-	obj := findProjection(t, c, testDeviceName)
+	reconcileMapping(t, r)
+	obj := findMapping(t, c, testDeviceName)
 	obj.Labels["argocd.argoproj.io/instance"] = "dpf"
 	obj.Labels[clusterLabel] = "someone-else"
 	if err := c.Update(context.Background(), obj); err != nil {
 		t.Fatal(err)
 	}
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
-	obj = findProjection(t, c, testDeviceName)
+	obj = findMapping(t, c, testDeviceName)
 	if obj.Labels["argocd.argoproj.io/instance"] != "dpf" {
 		t.Fatalf("labels = %#v, want the foreign label kept", obj.Labels)
 	}
@@ -386,7 +386,7 @@ func TestMergeLabels(t *testing.T) {
 	}
 }
 
-func TestProjectIsIdempotentWithDPFTimes(t *testing.T) {
+func TestMappingIsIdempotentWithDPFTimes(t *testing.T) {
 	// The row carries DPF's reboot request time and drift time, plus an armed
 	// hold; a later run with a moved clock must not rewrite it.
 	clock := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
@@ -395,12 +395,12 @@ func TestProjectIsIdempotentWithDPFTimes(t *testing.T) {
 	objs = withDPU(objs, func(dpu *provisioningv1alpha1.DPU) { dpu.CreationTimestamp = metav1.NewTime(testOldDPU) })
 	r, c := newReconciler(t, append(objs, holdMaintenance(testDPUNodeName, "true"))...)
 	r.Now = func() time.Time { return clock }
-	reconcileProjection(t, r)
-	before := findProjection(t, c, testDeviceName)
+	reconcileMapping(t, r)
+	before := findMapping(t, c, testDeviceName)
 
 	clock = clock.Add(time.Hour)
-	reconcileProjection(t, r)
-	after := findProjection(t, c, testDeviceName)
+	reconcileMapping(t, r)
+	after := findMapping(t, c, testDeviceName)
 	if before.ResourceVersion != after.ResourceVersion {
 		t.Fatalf("second reconcile rewrote the object (%s -> %s)", before.ResourceVersion, after.ResourceVersion)
 	}
@@ -434,13 +434,13 @@ func TestHoldErrorMessageDoesNotGuideARelease(t *testing.T) {
 	}
 }
 
-func TestProjectHoldErrorMessageIsBounded(t *testing.T) {
+func TestMappingHoldErrorMessageIsBounded(t *testing.T) {
 	long := strings.Repeat("x", 40000)
 	objs := append(fixtureObjects(defaultFixture()), holdMaintenance(testDPUNodeName, long))
 	r, c := newReconciler(t, objs...)
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 
-	obj := findProjection(t, c, testDeviceName)
+	obj := findMapping(t, c, testDeviceName)
 	hold := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionProvisioningOnHold)
 	if len(hold.Message) > 32768 {
 		t.Fatalf("message is %d bytes, want at most the CRD limit of 32768", len(hold.Message))

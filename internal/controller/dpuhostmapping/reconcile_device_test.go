@@ -29,7 +29,7 @@ func TestRouteDeviceAndDependencies(t *testing.T) {
 	key := client.ObjectKey{Namespace: testDPFNamespace, Name: testDeviceName}
 	// Start with no mapping, exactly as the device watch does.
 	runEvent(t, r, testDevice(testDeviceName, defaultFixture()), key)
-	m := findProjection(t, c, key.Name)
+	m := findMapping(t, c, key.Name)
 	if m == nil || m.Status.TenantNodeName != testNodeName {
 		t.Fatal("initial device event did not resolve the worker")
 	}
@@ -72,7 +72,7 @@ func TestLateWorkerDependencies(t *testing.T) {
 	runEvent(t, r, testDevice(testDeviceName, f), key)
 	check := func(want string) {
 		t.Helper()
-		m := findProjection(t, c, key.Name)
+		m := findMapping(t, c, key.Name)
 		if mappedReason(m) != want || (m.Status.TenantNodeName == testNodeName) != (want == ReasonSynced) {
 			t.Fatalf("want %s, got %#v", want, m.Status)
 		}
@@ -108,7 +108,7 @@ func TestNewRoutingLinksTriggerOneRecheck(t *testing.T) {
 	r, c := newReconciler(t, fixtureObjects(f)...)
 	key := client.ObjectKey{Namespace: testDPFNamespace, Name: testDeviceName}
 	runEvent(t, r, testDevice(testDeviceName, f), key)
-	row := findProjection(t, c, key.Name)
+	row := findMapping(t, c, key.Name)
 	before := row.DeepCopy()
 	before.Status = operatorv1alpha1.DPUHostMappingStatus{}
 	// The Agent can arrive while our status write is in flight.
@@ -119,11 +119,11 @@ func TestNewRoutingLinksTriggerOneRecheck(t *testing.T) {
 			}
 		}
 	}
-	if !projectionWatchPredicate().Update(event.UpdateEvent{ObjectOld: before, ObjectNew: row}) {
+	if !mappingWatchPredicate().Update(event.UpdateEvent{ObjectOld: before, ObjectNew: row}) {
 		t.Fatal("new links did not trigger recheck")
 	}
 	runEvent(t, r, row, key)
-	if findProjection(t, c, key.Name).Status.TenantNodeName != testNodeName {
+	if findMapping(t, c, key.Name).Status.TenantNodeName != testNodeName {
 		t.Fatal("missed Agent")
 	}
 }
@@ -149,13 +149,13 @@ func TestFirmwareEventRechecksSiblings(t *testing.T) {
 	}
 	runEvent(t, r, inventory, first, second)
 	for _, k := range []client.ObjectKey{first, second} {
-		if got := findProjection(t, c, k.Name); mappedReason(got) != ReasonAmbiguous || got.Status.BareMetalHostRef != nil {
+		if got := findMapping(t, c, k.Name); mappedReason(got) != ReasonAmbiguous || got.Status.BareMetalHostRef != nil {
 			t.Fatalf("conflicting host retained on %s", k)
 		}
 	}
 	deleteObject(t, c, inventory)
 	runEvent(t, r, inventory, first, second)
-	if mappedReason(findProjection(t, c, first.Name)) != ReasonSynced || mappedReason(findProjection(t, c, second.Name)) != ReasonUnmapped {
+	if mappedReason(findMapping(t, c, first.Name)) != ReasonSynced || mappedReason(findMapping(t, c, second.Name)) != ReasonUnmapped {
 		t.Fatal("removing the conflicting inventory did not recover both cards")
 	}
 }
@@ -185,7 +185,7 @@ func TestExplicitClaimMovesBetweenNodes(t *testing.T) {
 	// EnqueueRequestsFromMapFunc delivers both sides of the update.
 	runEvent(t, r, &old, first)
 	runEvent(t, r, next, second)
-	if mappedReason(findProjection(t, c, first.Name)) != ReasonUnmapped || mappedReason(findProjection(t, c, second.Name)) != ReasonSynced {
+	if mappedReason(findMapping(t, c, first.Name)) != ReasonUnmapped || mappedReason(findMapping(t, c, second.Name)) != ReasonSynced {
 		t.Fatal("claim change did not move the worker")
 	}
 }
@@ -200,11 +200,11 @@ func TestSharedAgentReferenceRechecksBothHosts(t *testing.T) {
 	r, c := newReconciler(t, append(fixtureObjects(first), fixtureObjects(second)...)...)
 	a := client.ObjectKey{Namespace: testDPFNamespace, Name: strings.ToLower(first.serial)}
 	b := client.ObjectKey{Namespace: testDPFNamespace, Name: strings.ToLower(second.serial)}
-	reconcileProjection(t, r)
+	reconcileMapping(t, r)
 	check := func(reason string) {
 		t.Helper()
 		for _, f := range []hostFixture{first, second} {
-			m := findProjection(t, c, strings.ToLower(f.serial))
+			m := findMapping(t, c, strings.ToLower(f.serial))
 			want := ""
 			if reason == ReasonSynced {
 				want = f.nodeRef
@@ -233,7 +233,7 @@ func TestSharedAgentReferenceRechecksBothHosts(t *testing.T) {
 	}
 	change("")
 	runEvent(t, r, agent, b)
-	if m := findProjection(t, c, b.Name); mappedReason(m) != ReasonInvalid || m.Status.TenantNodeName != "" {
+	if m := findMapping(t, c, b.Name); mappedReason(m) != ReasonInvalid || m.Status.TenantNodeName != "" {
 		t.Fatalf("missing Agent reference namespace must clear the worker: %#v", m.Status)
 	}
 	change(testTenantNamespace)
@@ -257,7 +257,7 @@ func TestMachineReferenceChanges(t *testing.T) {
 	}
 	check := func(reason string) {
 		t.Helper()
-		m := findProjection(t, c, key.Name)
+		m := findMapping(t, c, key.Name)
 		if mappedReason(m) != reason || (reason == ReasonSynced && m.Status.TenantNodeName != testNodeName) ||
 			(reason != ReasonSynced && (m.Status.TenantNodeName != "" || m.Status.MachineRef != nil || m.Status.AgentMachineRef != nil)) {
 			t.Fatalf("want %s, got %#v", reason, m.Status)
@@ -279,7 +279,7 @@ func TestMachineReferenceChanges(t *testing.T) {
 	deleteObject(t, c, machine)
 	runEvent(t, r, machine, key)
 	check(ReasonSynced)
-	m := findProjection(t, c, key.Name)
+	m := findMapping(t, c, key.Name)
 	if m.Status.MachineRef == nil || m.Status.AgentMachineRef == nil || m.Status.MachineRef.Name != other.GetName() || m.Status.AgentMachineRef.Name != f.machineName {
 		t.Fatalf("resolved by Machine name instead of infrastructureRef: %#v", m.Status)
 	}

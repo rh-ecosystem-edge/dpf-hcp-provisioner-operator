@@ -221,7 +221,7 @@ func main() {
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "4ebdb3db.dpu.hcp.io",
-		// The projector reads Agent and Machine as unstructured
+		// The mapping controller reads Agent and Machine as unstructured
 		// objects. Without this the client bypasses the informers it already
 		// runs and calls the apiserver on every reconcile.
 		NewClient: func(config *rest.Config, options crclient.Options) (crclient.Client, error) {

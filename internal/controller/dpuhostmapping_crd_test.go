@@ -28,13 +28,13 @@ import (
 	provisioningv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
 )
 
-// The DPUHostMapping projector relies on these API server guarantees: the
+// The DPUHostMapping reconciler relies on these API server guarantees: the
 // spec is immutable, a row names its DPUDevice, and status is written only
 // through the status subresource.
 var _ = Describe("DPUHostMapping CRD Schema Validation", func() {
 	ctx := context.Background()
 
-	newMapping := func(name string, spec provisioningv1alpha1.DPUHostMappingSpec) *provisioningv1alpha1.DPUHostMapping {
+	testMapping := func(name string, spec provisioningv1alpha1.DPUHostMappingSpec) *provisioningv1alpha1.DPUHostMapping {
 		return &provisioningv1alpha1.DPUHostMapping{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
 			Spec:       spec,
@@ -46,13 +46,13 @@ var _ = Describe("DPUHostMapping CRD Schema Validation", func() {
 	})
 
 	It("rejects an empty DPUDevice name", func() {
-		err := k8sClient.Create(ctx, newMapping("empty-device", provisioningv1alpha1.DPUHostMappingSpec{}))
+		err := k8sClient.Create(ctx, testMapping("empty-device", provisioningv1alpha1.DPUHostMappingSpec{}))
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "got %v", err)
 		Expect(err.Error()).To(ContainSubstring("spec.dpuDeviceName"))
 	})
 
 	It("rejects a spec change", func() {
-		obj := newMapping("mt25066004c7", provisioningv1alpha1.DPUHostMappingSpec{DPUDeviceName: "mt25066004c7"})
+		obj := testMapping("mt25066004c7", provisioningv1alpha1.DPUHostMappingSpec{DPUDeviceName: "mt25066004c7"})
 		Expect(k8sClient.Create(ctx, obj)).To(Succeed())
 
 		obj.Spec.DPUDeviceName = "mt25066004c8"
@@ -62,7 +62,7 @@ var _ = Describe("DPUHostMapping CRD Schema Validation", func() {
 	})
 
 	It("ignores status on create and accepts it through the status subresource", func() {
-		obj := newMapping("mt25066004c9", provisioningv1alpha1.DPUHostMappingSpec{DPUDeviceName: "mt25066004c9"})
+		obj := testMapping("mt25066004c9", provisioningv1alpha1.DPUHostMappingSpec{DPUDeviceName: "mt25066004c9"})
 		obj.Status.Cluster = "tenant"
 		Expect(k8sClient.Create(ctx, obj)).To(Succeed())
 		Expect(obj.Status.Cluster).To(BeEmpty())

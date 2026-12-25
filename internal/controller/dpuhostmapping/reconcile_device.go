@@ -98,7 +98,7 @@ func (r *Reconciler) resolveDevice(ctx context.Context, device *provisioningv1al
 }
 
 func (r *Reconciler) syncMapping(ctx context.Context, want operatorv1alpha1.DPUHostMapping) error {
-	want.Labels = projectionLabels(&want)
+	want.Labels = mappingLabels(&want)
 	key := objectRef(&want)
 	var got operatorv1alpha1.DPUHostMapping
 	if err := r.Get(ctx, key, &got); err != nil {
@@ -252,7 +252,7 @@ func (r *Reconciler) requestsForObject(ctx context.Context, obj client.Object) [
 		// Map functions cannot return errors. Repair a missed cache lookup via
 		// the retryable full pass, never by silently dropping a change.
 		log.FromContext(ctx).Error(err, "Routing mapping update", "object", objectRef(obj))
-		keys.Insert(projectorKey)
+		keys.Insert(syncAllKey)
 	}
 	out := make([]reconcile.Request, 0, len(keys))
 	for key := range keys {
@@ -274,7 +274,7 @@ func (r *Reconciler) route(ctx context.Context, obj client.Object, keys sets.Set
 			links = append(links, "node/"+o.Namespace+"/"+o.Status.DPUNodeName)
 		}
 	case *operatorv1alpha1.DPFHCPProvisionerConfig:
-		keys.Insert(projectorKey)
+		keys.Insert(syncAllKey)
 	case *provisioningv1alpha1.DPUDevice:
 		keys.Insert(objectRef(o))
 		includeSiblings = true

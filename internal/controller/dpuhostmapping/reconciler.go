@@ -54,10 +54,10 @@ var (
 	requiredGVKs          = []schema.GroupVersionKind{bmhGVK, agentGVK, machineGVK, firmwareComponentsGVK}
 
 	// A device key always has a namespace. Reserve this key for a full resync.
-	projectorKey = types.NamespacedName{Name: "dpuhostmapping"}
+	syncAllKey = types.NamespacedName{Name: "dpuhostmapping"}
 )
 
-// Reconciler projects every card-to-host row into a DPUHostMapping object.
+// Reconciler reconciles one DPUDevice into its DPUHostMapping object.
 type Reconciler struct {
 	client.Client
 	// Now stamps condition transitions. Leave it nil to use the wall clock.
@@ -82,14 +82,14 @@ func (r *Reconciler) now() metav1.Time {
 // +kubebuilder:rbac:groups=agent-install.openshift.io,resources=agents,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cluster.x-k8s.io,resources=machines,verbs=get;list;watch
 
-// Reconcile projects one DPUDevice. The special projectorKey is the rare
+// Reconcile reconciles one DPUDevice. The special syncAllKey is the rare
 // full fan-out path used by the feature-flag watch and tests.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	enabled, err := common.DPUHostMappingEnabled(ctx, r.Client)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if req.NamespacedName == projectorKey {
+	if req.NamespacedName == syncAllKey {
 		return ctrl.Result{}, r.syncAll(ctx, enabled)
 	}
 	if !enabled {
@@ -183,7 +183,7 @@ func hostLinkChanged(e event.UpdateEvent) bool {
 
 // Recheck new index entries once to catch dependency events delivered before
 // the mapping informer observed our write. Ignore other status updates.
-func projectionWatchPredicate() predicate.Funcs {
+func mappingWatchPredicate() predicate.Funcs {
 	return predicate.Funcs{
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			if e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() {
@@ -244,9 +244,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(newUnstructured(machineGVK), requests, hostLinks).
 		// Repair deleted mappings and recheck changed routing keys.
 		Watches(&operatorv1alpha1.DPUHostMapping{}, requests,
-			builder.WithPredicates(projectionWatchPredicate())).
+			builder.WithPredicates(mappingWatchPredicate())).
 		// The feature flag lives on the operator config; fan out to every device
-		// so disabling removes the projections without a restart.
+		// so disabling removes the mappings without a restart.
 		Watches(&operatorv1alpha1.DPFHCPProvisionerConfig{}, requests, toggle)
 
 	return controller.Named("dpuhostmapping").Complete(r)
