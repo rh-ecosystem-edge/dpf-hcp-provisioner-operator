@@ -2,13 +2,10 @@ package dpuhostmapping
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
@@ -19,16 +16,10 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
-	clusterLabel = "host.dpu.hcp.io/cluster"
-	dpuNodeLabel = "host.dpu.hcp.io/dpu-node"
-
-	unattributedLabel = "unattributed"
-
 	rebootRequestedMessage = "Check DPUNode.status.rebootMethod for the required host operation. " +
 		"Only after verifying completion, remove the " + provisioningv1alpha1.DPUNodeExternalRebootRequiredAnnotation +
 		" annotation from the DPUNode."
@@ -47,9 +38,6 @@ const (
 
 var (
 	bmhGVK = bmov1alpha1.GroupVersion.WithKind("BareMetalHost")
-
-	// ownedLabels are the label keys the operator manages on a row.
-	ownedLabels = []string{clusterLabel, dpuNodeLabel}
 
 	// DPF's free-form reason must fit the Kubernetes condition reason schema.
 	validRebootReason = regexp.MustCompile(`^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$`)
@@ -85,10 +73,7 @@ func (r *Reconciler) updateMapping(ctx context.Context, got *operatorv1alpha1.DP
 	if !equality.Semantic.DeepEqual(got.Spec, want.Spec) {
 		return client.IgnoreNotFound(r.Delete(ctx, got))
 	}
-	labels := mergeLabels(got.Labels, want.Labels)
-	if !equality.Semantic.DeepEqual(got.Labels, labels) ||
-		!equality.Semantic.DeepEqual(got.OwnerReferences, want.OwnerReferences) {
-		got.Labels = labels
+	if !equality.Semantic.DeepEqual(got.OwnerReferences, want.OwnerReferences) {
 		got.OwnerReferences = want.OwnerReferences
 		if err := r.Update(ctx, got); err != nil {
 			return err
@@ -100,23 +85,6 @@ func (r *Reconciler) updateMapping(ctx context.Context, got *operatorv1alpha1.DP
 	}
 	got.Status = status
 	return r.Status().Update(ctx, got)
-}
-
-// mergeLabels sets the operator's own keys from want, removes the ones want no
-// longer has, and keeps every foreign label, such as Argo CD tracking.
-func mergeLabels(current, want map[string]string) map[string]string {
-	merged := make(map[string]string, len(current)+len(want))
-	for key, value := range current {
-		merged[key] = value
-	}
-	for _, key := range ownedLabels {
-		if value, ok := want[key]; ok {
-			merged[key] = value
-		} else {
-			delete(merged, key)
-		}
-	}
-	return merged
 }
 
 // newMapping places a card row next to its DPUDevice, under the
@@ -136,34 +104,6 @@ func newMapping(device *provisioningv1alpha1.DPUDevice) operatorv1alpha1.DPUHost
 		}}
 	}
 	return obj
-}
-
-func mappingLabels(obj *operatorv1alpha1.DPUHostMapping) map[string]string {
-	cluster := obj.Status.Cluster
-	if cluster == "" {
-		cluster = unattributedLabel
-	}
-	labels := map[string]string{
-		clusterLabel: safeLabelValue(cluster),
-	}
-	if obj.Status.DPUNodeName != "" {
-		labels[dpuNodeLabel] = safeLabelValue(obj.Status.DPUNodeName)
-	}
-	return labels
-}
-
-// safeLabelValue keeps a value valid (label values cap at 63 and must start and
-// end with an alphanumeric character).
-func safeLabelValue(value string) string {
-	value = strings.Trim(value, "-_.")
-	if value == "" {
-		return "none"
-	}
-	if len(value) > validation.LabelValueMaxLength {
-		sum := sha256.Sum256([]byte(value))
-		value = value[:50] + "-" + hex.EncodeToString(sum[:6])
-	}
-	return value
 }
 
 // mappingStatus builds the status for a row. current holds the conditions

@@ -202,8 +202,8 @@ func TestMappingAttributesAnAgentBoundFromAnotherNamespace(t *testing.T) {
 			if mapped.Status != metav1.ConditionTrue || mapped.Reason != ReasonSynced {
 				t.Fatalf("Mapped = %s/%s (%s), want True/Synced", mapped.Status, mapped.Reason, mapped.Message)
 			}
-			if obj.Status.Cluster != tenant || obj.Labels[clusterLabel] != tenant {
-				t.Fatalf("cluster = %q label = %q, want %q", obj.Status.Cluster, obj.Labels[clusterLabel], tenant)
+			if obj.Status.Cluster != tenant {
+				t.Fatalf("cluster = %q, want %q", obj.Status.Cluster, tenant)
 			}
 			if ref := obj.Status.AgentRef; ref == nil || ref.Namespace != hardwareNamespace {
 				t.Fatalf("agentRef = %#v, want the Agent in %s", ref, hardwareNamespace)

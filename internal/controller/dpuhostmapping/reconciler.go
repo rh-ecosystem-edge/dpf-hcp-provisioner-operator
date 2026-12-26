@@ -192,7 +192,6 @@ func mappingWatchPredicate() predicate.Funcs {
 				return true
 			}
 			return !slices.Equal(mappingLinks(e.ObjectOld), mappingLinks(e.ObjectNew)) ||
-				!equality.Semantic.DeepEqual(e.ObjectOld.GetLabels(), e.ObjectNew.GetLabels()) ||
 				!equality.Semantic.DeepEqual(e.ObjectOld.GetAnnotations(), e.ObjectNew.GetAnnotations()) ||
 				!equality.Semantic.DeepEqual(e.ObjectOld.GetOwnerReferences(), e.ObjectNew.GetOwnerReferences())
 		},

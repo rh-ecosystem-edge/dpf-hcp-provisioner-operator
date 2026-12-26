@@ -359,40 +359,6 @@ func TestReprovisionMessageLimit(t *testing.T) {
 	}
 }
 
-func TestMappingMergesLabels(t *testing.T) {
-	r, c := newReconciler(t, fixtureObjects(defaultFixture())...)
-	reconcileMapping(t, r)
-	obj := findMapping(t, c, testDeviceName)
-	obj.Labels["argocd.argoproj.io/instance"] = "dpf"
-	obj.Labels[clusterLabel] = "someone-else"
-	if err := c.Update(context.Background(), obj); err != nil {
-		t.Fatal(err)
-	}
-	reconcileMapping(t, r)
-
-	obj = findMapping(t, c, testDeviceName)
-	if obj.Labels["argocd.argoproj.io/instance"] != "dpf" {
-		t.Fatalf("labels = %#v, want the foreign label kept", obj.Labels)
-	}
-	if obj.Labels[clusterLabel] != testClusterName || obj.Labels[dpuNodeLabel] != testDPUNodeName {
-		t.Fatalf("labels = %#v, want the operator's own labels repaired", obj.Labels)
-	}
-}
-
-func TestMergeLabels(t *testing.T) {
-	got := mergeLabels(
-		map[string]string{clusterLabel: "old", dpuNodeLabel: "gone", "team": "infra"},
-		map[string]string{clusterLabel: "new"},
-	)
-	want := map[string]string{clusterLabel: "new", "team": "infra"}
-	if len(got) != len(want) || got[clusterLabel] != "new" || got["team"] != "infra" {
-		t.Fatalf("mergeLabels() = %#v, want %#v", got, want)
-	}
-	if _, ok := got[dpuNodeLabel]; ok {
-		t.Fatalf("mergeLabels() kept the owned label the row no longer wants: %#v", got)
-	}
-}
-
 func TestMappingIsIdempotentWithDPFTimes(t *testing.T) {
 	// The row carries DPF's reboot request time and drift time, plus an armed
 	// hold; a later run with a moved clock must not rewrite it.

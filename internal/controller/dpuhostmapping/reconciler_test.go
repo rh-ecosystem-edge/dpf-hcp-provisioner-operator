@@ -93,7 +93,7 @@ func TestMappingWatchPredicate(t *testing.T) {
 	base := &operatorv1alpha1.DPUHostMapping{
 		ObjectMeta: metav1.ObjectMeta{
 			Generation:      2,
-			Labels:          map[string]string{clusterLabel: testClusterName},
+			Labels:          map[string]string{"example.com/keep": "true"},
 			Annotations:     map[string]string{"example.com/keep": "true"},
 			OwnerReferences: []metav1.OwnerReference{{Name: "owner"}},
 		},
@@ -108,8 +108,8 @@ func TestMappingWatchPredicate(t *testing.T) {
 	if update(func(obj *operatorv1alpha1.DPUHostMapping) { obj.Status.Cluster = other }) {
 		t.Fatal("a status-only write must not enqueue the controller")
 	}
-	if !update(func(obj *operatorv1alpha1.DPUHostMapping) { obj.Labels[clusterLabel] = other }) {
-		t.Fatal("a label edit must enqueue the controller")
+	if update(func(obj *operatorv1alpha1.DPUHostMapping) { obj.Labels["example.com/keep"] = other }) {
+		t.Fatal("a label edit must not enqueue the controller")
 	}
 	if !update(func(obj *operatorv1alpha1.DPUHostMapping) { obj.OwnerReferences = nil }) {
 		t.Fatal("an owner-reference edit must enqueue the controller")

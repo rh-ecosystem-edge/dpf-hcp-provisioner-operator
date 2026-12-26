@@ -102,7 +102,6 @@ func (r *Reconciler) resolveDevice(ctx context.Context, device *provisioningv1al
 }
 
 func (r *Reconciler) syncMapping(ctx context.Context, want operatorv1alpha1.DPUHostMapping) error {
-	want.Labels = mappingLabels(&want)
 	key := objectRef(&want)
 	var got operatorv1alpha1.DPUHostMapping
 	if err := r.Get(ctx, key, &got); err != nil {

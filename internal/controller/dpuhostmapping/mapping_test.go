@@ -494,9 +494,6 @@ func TestMappingCreatesARowForItsDevice(t *testing.T) {
 	if len(obj.OwnerReferences) != 1 || obj.OwnerReferences[0] != wantOwner {
 		t.Fatalf("ownerReferences = %#v, want %#v without blockOwnerDeletion", obj.OwnerReferences, wantOwner)
 	}
-	if obj.Labels[clusterLabel] != testClusterName || obj.Labels[dpuNodeLabel] != testDPUNodeName {
-		t.Fatalf("labels = %#v", obj.Labels)
-	}
 	if obj.Status.Cluster != testClusterName || obj.Status.TenantNodeName != testNodeName {
 		t.Fatalf("status = %#v, want the resolved host", obj.Status)
 	}
@@ -866,9 +863,6 @@ func TestMappingUnattributedRow(t *testing.T) {
 	if obj.Status.Cluster != "" {
 		t.Fatalf("cluster = %q, want unattributed", obj.Status.Cluster)
 	}
-	if obj.Labels[clusterLabel] != unattributedLabel {
-		t.Fatalf("cluster label = %q, want %q", obj.Labels[clusterLabel], unattributedLabel)
-	}
 }
 
 // Automatic matching needs only the device's observed serial. A device no
@@ -889,9 +883,6 @@ func TestMappingDeviceWithoutADPUNode(t *testing.T) {
 	}
 	if obj.Status.TenantNodeName != testNodeName || obj.Status.DPUNodeName != "" {
 		t.Fatalf("status = %#v, want the worker and no DPUNode", obj.Status)
-	}
-	if _, ok := obj.Labels[dpuNodeLabel]; ok {
-		t.Fatalf("labels = %#v, want no dpu-node label", obj.Labels)
 	}
 	if reboot := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionRebootRequired); reboot.Status != metav1.ConditionFalse {
 		t.Fatalf("RebootRequired = %s, want False: no DPUNode lists this device", reboot.Status)
@@ -1004,33 +995,19 @@ func TestMappingRecreatesARowWhoseSpecChanged(t *testing.T) {
 	}
 }
 
-func TestMappingRepairsLabelsAndOwner(t *testing.T) {
-	for _, test := range []struct {
-		name   string
-		mutate func(*operatorv1alpha1.DPUHostMapping)
-	}{
-		{"edited label", func(obj *operatorv1alpha1.DPUHostMapping) {
-			obj.Labels[clusterLabel] = "someone-else"
-		}},
-		{"missing owner", func(obj *operatorv1alpha1.DPUHostMapping) {
-			obj.OwnerReferences = nil
-		}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			r, c := newReconciler(t, fixtureObjects(defaultFixture())...)
-			reconcileMapping(t, r)
-			obj := findMapping(t, c, testDeviceName)
-			test.mutate(obj)
-			if err := c.Update(context.Background(), obj); err != nil {
-				t.Fatal(err)
-			}
+func TestMappingRepairsOwner(t *testing.T) {
+	r, c := newReconciler(t, fixtureObjects(defaultFixture())...)
+	reconcileMapping(t, r)
+	obj := findMapping(t, c, testDeviceName)
+	obj.OwnerReferences = nil
+	if err := c.Update(context.Background(), obj); err != nil {
+		t.Fatal(err)
+	}
 
-			reconcileMapping(t, r)
-			obj = findMapping(t, c, testDeviceName)
-			if obj.Labels[clusterLabel] != testClusterName || len(obj.OwnerReferences) != 1 {
-				t.Fatalf("labels = %#v owners = %#v, want them repaired", obj.Labels, obj.OwnerReferences)
-			}
-		})
+	reconcileMapping(t, r)
+	obj = findMapping(t, c, testDeviceName)
+	if len(obj.OwnerReferences) != 1 {
+		t.Fatalf("ownerReferences = %#v, want the owner repaired", obj.OwnerReferences)
 	}
 }
 
@@ -1060,19 +1037,5 @@ func TestMappingKeepsGoingPastAFailedRow(t *testing.T) {
 	}
 	if findMapping(t, c, "dpu-node-worker-9-old") != nil {
 		t.Fatal("a failed create stopped the stale row from being deleted")
-	}
-}
-
-func TestSafeLabelValue(t *testing.T) {
-	if got := safeLabelValue("_unattributed"); got != "unattributed" {
-		t.Fatalf("safeLabelValue = %q, want unattributed", got)
-	}
-	if got := safeLabelValue(""); got != "none" {
-		t.Fatalf("safeLabelValue = %q, want none", got)
-	}
-	long := strings.Repeat("x", 100)
-	got := safeLabelValue(long)
-	if len(got) > 63 || got[0] == '-' || got[len(got)-1] == '-' {
-		t.Fatalf("safeLabelValue length = %d value = %q", len(got), got)
 	}
 }
