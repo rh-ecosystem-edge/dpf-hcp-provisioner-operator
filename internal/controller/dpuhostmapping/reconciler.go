@@ -138,10 +138,12 @@ func hfcNICSerialIndex(o client.Object) []string {
 	return hostmapping.NICSerials(hfc.Status.Components)
 }
 
-// hostLinkChanged filters updates to the fields used for worker attribution.
-// A delete and recreate under the same name can arrive as a single update.
+// hostLinkChanged skips updates that cannot change a DPUHostMapping.
 func hostLinkChanged(e event.UpdateEvent) bool {
 	old, next := e.ObjectOld, e.ObjectNew
+	// A replacement BMH can have the same name but a new UID, invalidating
+	// inventory owned by the old BMH. A terminating Agent stops matching
+	// as soon as deletion starts, even if finalizers delay the delete event.
 	if old.GetUID() != next.GetUID() || old.GetDeletionTimestamp().IsZero() != next.GetDeletionTimestamp().IsZero() {
 		return true
 	}
