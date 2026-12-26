@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -248,54 +249,60 @@ func rebootFailedCondition(dpu *provisioningv1alpha1.DPU) metav1.Condition {
 	return condition
 }
 
-// holdCondition reports DPF's node-effect hold as DPF evaluates it. It is
-// independent of the mapping: a held card whose host cannot be attributed
-// still reports the hold, and the message then gives the release guidance for
-// the mapping reason. A malformed hold is Unknown, never a confirmed pause, and
-// its message only says how to restore the hold, never how to release it.
-// lastTransitionTime is when the reconciler first observed the status, because
-// DPF does not record a time for the hold.
-func holdCondition(obj *operatorv1alpha1.DPUHostMapping, hold HoldState, holdValue string) metav1.Condition {
+// holdCondition reports the hold even when the worker is unknown.
+// The worker mapping only affects the drain guidance for an armed hold.
+func holdCondition(obj *operatorv1alpha1.DPUHostMapping, maintenance *provisioningv1alpha1.DPUNodeMaintenance) metav1.Condition {
 	condition := metav1.Condition{
 		Type:   operatorv1alpha1.DPUHostMappingConditionProvisioningOnHold,
 		Status: metav1.ConditionFalse,
 	}
-	if hold == HoldNone {
+	if maintenance == nil {
 		condition.Reason = operatorv1alpha1.DPUHostMappingReasonNoHold
 		return condition
 	}
-	maintenance := holdName(obj.Status.HoldRef)
-	switch hold {
-	case HoldArmed:
-		condition.Status = metav1.ConditionTrue
-		condition.Reason = operatorv1alpha1.DPUHostMappingReasonNodeEffectHold
-		condition.Message = armedMessage + " " + drainGuidance(obj)
-	case HoldError:
-		condition.Status = metav1.ConditionUnknown
-		condition.Reason = operatorv1alpha1.DPUHostMappingReasonHoldError
-		condition.Message = fmt.Sprintf(
-			"The %s value %s on DPUNodeMaintenance %s cannot be parsed as a boolean, so DPF stops at this hold "+
-				"with an error and the hold state is unknown. Set %s=true to restore the hold; once this row reports "+
-				"NodeEffectHold, follow its drain guidance before any release.",
-			NodeEffectHoldAnnotation, quotedHoldValue(holdValue), maintenance, NodeEffectHoldAnnotation)
-	case HoldPending:
-		condition.Reason = operatorv1alpha1.DPUHostMappingReasonHoldPending
-		condition.Message = fmt.Sprintf(
-			"DPF created DPUNodeMaintenance %s but has not armed the hold yet. "+
-				"Do not set %s=false now: DPF never overwrites a value that is already false, so it would bypass the hold.",
-			maintenance, NodeEffectHoldAnnotation)
-	case HoldReleased:
-		condition.Reason = operatorv1alpha1.DPUHostMappingReasonHoldReleased
-		condition.Message = "The hold is released or the maintenance is applied, and DPF may still be working on this host. " +
-			"Keep the node cordoned until the DPU is Ready."
-	case HoldDeleting:
+
+	// A false annotation releases the hold. Once DPF applies the node effect,
+	// the hold stays released even during deletion or if the annotation changes.
+	condition.Reason = operatorv1alpha1.DPUHostMappingReasonHoldReleased
+	condition.Message = "The hold is released or the maintenance is applied, and DPF may still be working on this host. " +
+		"Keep the node cordoned until the DPU is Ready."
+	if meta.IsStatusConditionTrue(maintenance.Status.Conditions, conditionNodeEffectApplied) {
+		return condition
+	}
+	name := holdName(obj.Status.HoldRef)
+	if !maintenance.DeletionTimestamp.IsZero() {
 		condition.Reason = operatorv1alpha1.DPUHostMappingReasonHoldDeleting
 		condition.Message = fmt.Sprintf(
 			"DPUNodeMaintenance %s is being deleted and will not clear on its own while requestors remain: "+
 				"DPF skips the deletion and the DPU stays parked in DPUNodeMaintenanceDeleting. Drain the host, "+
 				"then remove this DPU from the maintenance's requestors or delete the DPU; DPF then finishes the "+
 				"deletion and creates a new hold for the replacement, which is released normally.",
-			maintenance)
+			name)
+		return condition
+	}
+	value, present := maintenance.Annotations[NodeEffectHoldAnnotation]
+	if !present {
+		condition.Reason = operatorv1alpha1.DPUHostMappingReasonHoldPending
+		condition.Message = fmt.Sprintf(
+			"DPF created DPUNodeMaintenance %s but has not armed the hold yet. "+
+				"Do not set %s=false now: DPF never overwrites a value that is already false, so it would bypass the hold.",
+			name, NodeEffectHoldAnnotation)
+		return condition
+	}
+	armed, err := strconv.ParseBool(value)
+	switch {
+	case err != nil:
+		condition.Status = metav1.ConditionUnknown
+		condition.Reason = operatorv1alpha1.DPUHostMappingReasonHoldError
+		condition.Message = fmt.Sprintf(
+			"The %s value %s on DPUNodeMaintenance %s cannot be parsed as a boolean, so DPF stops at this hold "+
+				"with an error and the hold state is unknown. Set %s=true to restore the hold; once this row reports "+
+				"NodeEffectHold, follow its drain guidance before any release.",
+			NodeEffectHoldAnnotation, quotedHoldValue(value), name, NodeEffectHoldAnnotation)
+	case armed:
+		condition.Status = metav1.ConditionTrue
+		condition.Reason = operatorv1alpha1.DPUHostMappingReasonNodeEffectHold
+		condition.Message = armedMessage + " " + drainGuidance(obj)
 	}
 	return condition
 }
@@ -340,9 +347,6 @@ func clusterHint(obj *operatorv1alpha1.DPUHostMapping) string {
 	return " (cluster " + obj.Status.Cluster + ")"
 }
 
-// holdName names a DPUNodeMaintenance the operator read the hold from. Only
-// call it when the object has one: every hold state except HoldNone comes from
-// a DPUNodeMaintenance that applyHold found.
 func holdName(ref *operatorv1alpha1.MappedObjectReference) string {
 	if ref == nil {
 		return ""

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
@@ -56,28 +55,6 @@ const (
 	ReasonWaitForExternalReboot = "WaitForExternalReboot"
 )
 
-// HoldState is the node-effect hold DPF has on one DPUNode, as DPF itself
-// evaluates it.
-type HoldState string
-
-const (
-	// HoldNone: no DPUNodeMaintenance for the hold exists.
-	HoldNone HoldState = ""
-	// HoldPending: DPF created the object but has not armed the hold yet.
-	HoldPending HoldState = "Pending"
-	// HoldArmed: the DPU is stopped before any disruptive step.
-	HoldArmed HoldState = "Armed"
-	// HoldReleased: the hold is released or the node effect is already applied;
-	// DPF may still be working.
-	HoldReleased HoldState = "Released"
-	// HoldDeleting: the object is being deleted. That does not release the
-	// hold: while requestors remain DPF parks the DPU.
-	HoldDeleting HoldState = "Deleting"
-	// HoldError: the annotation value cannot be parsed and DPF stops with an
-	// error.
-	HoldError HoldState = "Error"
-)
-
 // preferInstallation reports whether candidate should replace current: a DPU
 // not being deleted wins, then the newer creation time, then the smaller name.
 func preferInstallation(candidate, current *provisioningv1alpha1.DPU) bool {
@@ -90,23 +67,17 @@ func preferInstallation(candidate, current *provisioningv1alpha1.DPU) bool {
 	return candidate.Name < current.Name
 }
 
-// applyHold builds the hold and reprovision conditions. The
-// DPUNodeMaintenance is kept in every state, so the hold condition can tell
-// "DPF has not armed it yet" and "DPF released it" from "there is no hold".
+// applyHold keeps the maintenance reference until DPF removes the object.
 func applyHold(
 	obj *operatorv1alpha1.DPUHostMapping,
 	maintenance *provisioningv1alpha1.DPUNodeMaintenance,
 	dpu *provisioningv1alpha1.DPU,
 ) {
-	hold := HoldNone
-	holdValue := ""
-	var holdRef *SourceRef
+	obj.Status.HoldRef = nil
 	holdOutlivesDPU := false
 	if maintenance != nil {
-		ref := SourceRef{Namespace: maintenance.Namespace, Name: maintenance.Name}
-		holdRef = &ref
-		holdValue = maintenance.Annotations[NodeEffectHoldAnnotation]
-		hold = HoldOf(maintenance)
+		ref := objectRef(maintenance)
+		obj.Status.HoldRef = mappedRef(provisioningv1alpha1.DPUNodeMaintenanceGroupVersionKind, &ref)
 		// The object outlives this DPU's delete only when another requestor
 		// keeps it alive; otherwise the DPU's own requestor goes with the DPU.
 		if meta.IsStatusConditionTrue(maintenance.Status.Conditions, conditionNodeEffectApplied) && dpu != nil {
@@ -114,8 +85,7 @@ func applyHold(
 				maintenance.Spec.Requestor, func(requestor string) bool { return requestor != dpu.Name })
 		}
 	}
-	obj.Status.HoldRef = mappedRef(provisioningv1alpha1.DPUNodeMaintenanceGroupVersionKind, holdRef)
-	setCondition(obj, holdCondition(obj, hold, holdValue))
+	setCondition(obj, holdCondition(obj, maintenance))
 	var outdated *provisioningv1alpha1.DPUOutdated
 	if dpu != nil {
 		outdated = dpu.Status.Outdated
@@ -350,35 +320,6 @@ func hfcOwnedByBMH(hfc *bmov1alpha1.HostFirmwareComponents, bmh *bmov1alpha1.Bar
 
 func objectRef(obj client.Object) SourceRef {
 	return client.ObjectKeyFromObject(obj)
-}
-
-// HoldOf evaluates the hold the way DPF does.
-func HoldOf(maintenance *provisioningv1alpha1.DPUNodeMaintenance) HoldState {
-	if maintenance == nil {
-		return HoldNone
-	}
-	// The applied condition wins: from then on DPF ignores the hold, so a
-	// deletion started afterwards finishes on its own at Node Effect Removal
-	// and is not a stuck object.
-	if meta.IsStatusConditionTrue(maintenance.Status.Conditions, conditionNodeEffectApplied) {
-		return HoldReleased
-	}
-	if !maintenance.DeletionTimestamp.IsZero() {
-		return HoldDeleting
-	}
-	value, ok := maintenance.Annotations[NodeEffectHoldAnnotation]
-	if !ok {
-		return HoldPending
-	}
-	hold, err := strconv.ParseBool(value)
-	switch {
-	case err != nil:
-		return HoldError
-	case hold:
-		return HoldArmed
-	default:
-		return HoldReleased
-	}
 }
 
 // HoldMaintenanceName is the DPUNodeMaintenance DPF creates for the hold.

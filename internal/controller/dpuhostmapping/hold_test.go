@@ -45,40 +45,6 @@ func deletingMaintenance(node string) *provisioningv1alpha1.DPUNodeMaintenance {
 	return maintenance
 }
 
-func TestHoldOf(t *testing.T) {
-	for _, test := range []struct {
-		name        string
-		maintenance *provisioningv1alpha1.DPUNodeMaintenance
-		want        HoldState
-	}{
-		{name: "no object", want: HoldNone},
-		{name: "annotation absent is pending", maintenance: holdMaintenance("n", ""), want: HoldPending},
-		{name: "true", maintenance: holdMaintenance("n", "true"), want: HoldArmed},
-		{name: "1", maintenance: holdMaintenance("n", "1"), want: HoldArmed},
-		{name: "True", maintenance: holdMaintenance("n", "True"), want: HoldArmed},
-		{name: "false", maintenance: holdMaintenance("n", "false"), want: HoldReleased},
-		{name: "0", maintenance: holdMaintenance("n", "0"), want: HoldReleased},
-		{name: "no is not a boolean", maintenance: holdMaintenance("n", "no"), want: HoldError},
-		{name: "deleting", maintenance: deletingMaintenance("n"), want: HoldDeleting},
-		{name: "applied", maintenance: appliedMaintenance("n"), want: HoldReleased},
-		{
-			name: "applied wins over an armed annotation",
-			maintenance: func() *provisioningv1alpha1.DPUNodeMaintenance {
-				m := appliedMaintenance("n")
-				m.Annotations[NodeEffectHoldAnnotation] = "true"
-				return m
-			}(),
-			want: HoldReleased,
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if got := HoldOf(test.maintenance); got != test.want {
-				t.Fatalf("HoldOf() = %q, want %q", got, test.want)
-			}
-		})
-	}
-}
-
 func TestHoldForDeviceMatchesTheExactName(t *testing.T) {
 	hold := holdMaintenance(testDPUNodeName, "true")
 	custom := hold.DeepCopy()
@@ -118,7 +84,14 @@ func withDPU(objs []client.Object, edit func(*provisioningv1alpha1.DPU)) []clien
 	return objs
 }
 
-func TestMappingEveryHoldState(t *testing.T) {
+func TestMappingHoldCondition(t *testing.T) {
+	applied := appliedMaintenance(testDPUNodeName)
+	applied.Annotations[NodeEffectHoldAnnotation] = "true"
+	appliedDeleting := deletingMaintenance(testDPUNodeName)
+	appliedDeleting.Status.Conditions = applied.Status.Conditions
+	empty := holdMaintenance(testDPUNodeName, "")
+	empty.Annotations[NodeEffectHoldAnnotation] = ""
+
 	observed := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
 	for _, test := range []struct {
 		name        string
@@ -132,6 +105,18 @@ func TestMappingEveryHoldState(t *testing.T) {
 			operatorv1alpha1.DPUHostMappingReasonHoldPending, "would bypass the hold"},
 		{"armed", holdMaintenance(testDPUNodeName, "true"), metav1.ConditionTrue,
 			operatorv1alpha1.DPUHostMappingReasonNodeEffectHold, "Confirm that node " + testNodeName + " in cluster " + testClusterName + " is drained"},
+		{"armed numeric", holdMaintenance(testDPUNodeName, "1"), metav1.ConditionTrue,
+			operatorv1alpha1.DPUHostMappingReasonNodeEffectHold, armedMessage},
+		{"armed mixed case", holdMaintenance(testDPUNodeName, "True"), metav1.ConditionTrue,
+			operatorv1alpha1.DPUHostMappingReasonNodeEffectHold, armedMessage},
+		{"released numeric", holdMaintenance(testDPUNodeName, "0"), metav1.ConditionFalse,
+			operatorv1alpha1.DPUHostMappingReasonHoldReleased, "Keep the node cordoned"},
+		{"empty annotation", empty, metav1.ConditionUnknown,
+			operatorv1alpha1.DPUHostMappingReasonHoldError, `value ""`},
+		{"applied overrides annotation", applied, metav1.ConditionFalse,
+			operatorv1alpha1.DPUHostMappingReasonHoldReleased, "Keep the node cordoned"},
+		{"applied overrides deletion", appliedDeleting, metav1.ConditionFalse,
+			operatorv1alpha1.DPUHostMappingReasonHoldReleased, "Keep the node cordoned"},
 		{"released", holdMaintenance(testDPUNodeName, "false"), metav1.ConditionFalse,
 			operatorv1alpha1.DPUHostMappingReasonHoldReleased, "Keep the node cordoned"},
 		{"deleting", deletingMaintenance(testDPUNodeName), metav1.ConditionFalse,
@@ -441,7 +426,7 @@ func TestHoldErrorMessageDoesNotGuideARelease(t *testing.T) {
 				Namespace: testDPFNamespace,
 				Name:      HoldMaintenanceName(testDPUNodeName),
 			}
-			message := holdCondition(&obj, HoldError, "maybe").Message
+			message := holdCondition(&obj, holdMaintenance(testDPUNodeName, "maybe")).Message
 			for _, want := range []string{`value "maybe"`, NodeEffectHoldAnnotation + "=true", "NodeEffectHold"} {
 				if !strings.Contains(message, want) {
 					t.Fatalf("message = %q, want it to contain %q", message, want)
