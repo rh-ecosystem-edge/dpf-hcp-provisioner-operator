@@ -113,9 +113,8 @@ oc -n dpf-hcp-provisioner-system get deploy,svc dpu-host-reboot-plugin
 oc get clusterrole dpu-host-reboot-plugin-viewer
 oc -n dpf-hcp-provisioner-system get job dpu-host-reboot-plugin-patcher
 
-# The projected rows, all tenants and one tenant:
+# The mapping rows and one row:
 oc get dpuhostmappings -A -o wide
-oc get dhm -A -l host.dpu.hcp.io/cluster=<tenant>
 oc -n dpf-operator-system get dhm <dpu-name> -o yaml
 ```
 
