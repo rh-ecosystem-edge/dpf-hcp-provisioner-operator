@@ -10,7 +10,6 @@ import (
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	operatorv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
-	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/hostmapping"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -51,12 +50,13 @@ type hostFixture struct {
 	nodeRef     string
 	extraBMH    bool
 	// unlisted leaves the device out of the DPUNode's spec.dpus.
-	unlisted    bool
-	live        bool
-	omitBMH     bool
-	omitAgent   bool
-	omitMachine bool
-	omitNodeRef bool
+	unlisted bool
+	// rebootRequested adds DPF's external-reboot request to the DPUNode.
+	rebootRequested bool
+	omitBMH         bool
+	omitAgent       bool
+	omitMachine     bool
+	omitNodeRef     bool
 
 	// omitNodeCondition leaves only the annotation on the DPUNode, without the
 	// RebootInProgress=True/WaitForExternalReboot condition DPF sets with it.
@@ -71,7 +71,7 @@ type hostFixture struct {
 	shadowNode bool
 	// agentUnbound leaves the Agent without a cluster binding.
 	agentUnbound bool
-	// omitDPU removes the DPU installation; the device and its row stay.
+	// omitDPU removes the DPU object; the device and its mapping stay.
 	omitDPU bool
 	// omitDevice removes the DPUDevice (and its DPU) while the DPUNode still
 	// lists it.
@@ -105,14 +105,14 @@ type hostFixture struct {
 
 func defaultFixture() hostFixture {
 	return hostFixture{
-		bmhName:     testBMHName,
-		nodeName:    "dpu-node-worker-1",
-		serial:      testSerial,
-		agentName:   testAgentName,
-		machineName: "tenant-workers-zjx7t-6xq4z",
-		mcName:      testClusterName,
-		nodeRef:     testNodeName,
-		live:        true,
+		bmhName:         testBMHName,
+		nodeName:        "dpu-node-worker-1",
+		serial:          testSerial,
+		agentName:       testAgentName,
+		machineName:     "tenant-workers-zjx7t-6xq4z",
+		mcName:          testClusterName,
+		nodeRef:         testNodeName,
+		rebootRequested: true,
 	}
 }
 
@@ -132,9 +132,9 @@ func fixtureObjects(f hostFixture) []client.Object {
 	if !f.omitBMH {
 		annotations := map[string]string{}
 		if f.bmhDPUNode != "" {
-			annotations[hostmapping.BMHDPUNodeAnnotation] = testDPFNamespace + "/" + f.bmhDPUNode
+			annotations[BMHDPUNodeAnnotation] = testDPFNamespace + "/" + f.bmhDPUNode
 		} else if f.bmhAnnotationPresent {
-			annotations[hostmapping.BMHDPUNodeAnnotation] = ""
+			annotations[BMHDPUNodeAnnotation] = ""
 		}
 		bmh := &bmov1alpha1.BareMetalHost{
 			ObjectMeta: metav1.ObjectMeta{
@@ -261,7 +261,7 @@ func fixtureObjects(f hostFixture) []client.Object {
 	if !f.unlisted {
 		node.Spec.DPUs = []provisioningv1alpha1.DPURef{{Name: device}}
 	}
-	if f.live {
+	if f.rebootRequested {
 		node.Spec.NodeRebootMethod = &provisioningv1alpha1.NodeRebootMethod{External: &provisioningv1alpha1.External{}}
 		node.Annotations = map[string]string{
 			provisioningv1alpha1.DPUNodeExternalRebootRequiredAnnotation: "",
@@ -279,8 +279,8 @@ func fixtureObjects(f hostFixture) []client.Object {
 	objs = append(objs, node)
 
 	if f.shadowNode {
-		// Same name in another namespace, live: the map must not bind this DPU
-		// to it.
+		// Same name in another namespace, also requesting a reboot: the map
+		// must not bind this DPU to it.
 		objs = append(objs, &provisioningv1alpha1.DPUNode{
 			ObjectMeta: metav1.ObjectMeta{Name: f.nodeName, Namespace: "other"},
 			Spec: provisioningv1alpha1.DPUNodeSpec{
@@ -728,7 +728,7 @@ func TestMappingProvisioningOnHoldIndependentOfTheMapping(t *testing.T) {
 
 func TestMappingRebootFailureClearsOnRetry(t *testing.T) {
 	fixture := defaultFixture()
-	fixture.live = false
+	fixture.rebootRequested = false
 	r, c := newReconciler(t, fixtureObjects(fixture)...)
 	var dpu provisioningv1alpha1.DPU
 	if err := c.Get(t.Context(), types.NamespacedName{Namespace: testDPFNamespace, Name: testDPUName}, &dpu); err != nil {
@@ -976,22 +976,25 @@ func TestMappingIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestMappingRecreatesARowWhoseSpecChanged(t *testing.T) {
-	// The spec is immutable on the cluster; a changed identity is a delete and
-	// a create, not an update.
+func TestMappingLeavesAConflictingRowAlone(t *testing.T) {
 	wrong := staleMapping(testDPFNamespace, testDeviceName)
 	wrong.Spec = operatorv1alpha1.DPUHostMappingSpec{DPUDeviceName: "another-device"}
-	objs := append(fixtureObjects(defaultFixture()), wrong)
-	r, c := newReconciler(t, objs...)
+	r, c := newReconciler(t, append(fixtureObjects(defaultFixture()), wrong)...)
 
 	reconcileMapping(t, r)
-	if findMapping(t, c, testDeviceName) != nil {
-		t.Fatal("the row with the old spec survived the first run")
-	}
-	reconcileMapping(t, r)
 	obj := findMapping(t, c, testDeviceName)
+	if obj == nil || obj.Spec.DPUDeviceName != "another-device" {
+		t.Fatalf("row = %#v, want the conflicting object left untouched", obj)
+	}
+	if len(obj.OwnerReferences) != 0 || len(obj.Status.Conditions) != 0 {
+		t.Fatalf("the controller adopted the conflicting object: %#v", obj)
+	}
+
+	deleteObject(t, c, obj)
+	reconcileMapping(t, r)
+	obj = findMapping(t, c, testDeviceName)
 	if obj == nil || obj.Spec.DPUDeviceName != testDeviceName {
-		t.Fatalf("row = %#v, want it recreated with the current spec", obj)
+		t.Fatalf("row = %#v, want the correct row after the conflict is removed", obj)
 	}
 }
 

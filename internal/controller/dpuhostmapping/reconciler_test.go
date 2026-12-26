@@ -8,7 +8,6 @@ import (
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	operatorv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
-	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/hostmapping"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -88,7 +87,7 @@ func (failingRESTMapper) RESTMapping(schema.GroupKind, ...string) (*meta.RESTMap
 
 // The controller repairs metadata, so a metadata-only edit must enqueue it.
 // Its own status writes must not, or the watch would loop.
-func TestMappingWatchPredicate(t *testing.T) {
+func TestMappingObjectPredicate(t *testing.T) {
 	const other = "other"
 	base := &operatorv1alpha1.DPUHostMapping{
 		ObjectMeta: metav1.ObjectMeta{
@@ -98,7 +97,7 @@ func TestMappingWatchPredicate(t *testing.T) {
 			OwnerReferences: []metav1.OwnerReference{{Name: "owner"}},
 		},
 	}
-	predicate := mappingWatchPredicate()
+	predicate := mappingObjectPredicate()
 	update := func(mutate func(*operatorv1alpha1.DPUHostMapping)) bool {
 		next := base.DeepCopy()
 		mutate(next)
@@ -119,10 +118,10 @@ func TestMappingWatchPredicate(t *testing.T) {
 	}
 }
 
-func TestHostLinkChanged(t *testing.T) {
+func TestMappingSourceChanged(t *testing.T) {
 	check := func(name string, old, next client.Object, want bool) {
 		t.Helper()
-		if got := hostLinkChanged(event.UpdateEvent{ObjectOld: old, ObjectNew: next}); got != want {
+		if got := mappingSourceChanged(event.UpdateEvent{ObjectOld: old, ObjectNew: next}); got != want {
 			t.Errorf("%s: enqueue = %t, want %t", name, got, want)
 		}
 	}
@@ -147,10 +146,10 @@ func TestHostLinkChanged(t *testing.T) {
 	host := bmh.DeepCopy()
 	host.Status.PoweredOn = true
 	check("power state", bmh, host, false)
-	host.Annotations = map[string]string{hostmapping.BMHDPUNodeAnnotation: ""}
+	host.Annotations = map[string]string{BMHDPUNodeAnnotation: ""}
 	check("empty claim blocks fallback", bmh, host, true)
 	claimed := host.DeepCopy()
-	claimed.Annotations[hostmapping.BMHDPUNodeAnnotation] = testDPFNamespace + "/" + testDPUNodeName
+	claimed.Annotations[BMHDPUNodeAnnotation] = testDPFNamespace + "/" + testDPUNodeName
 	check("claim corrected", host, claimed, true)
 
 	hfc := firmwareFor(bmh, bmh.UID, "bios", "nic:"+testSerial)

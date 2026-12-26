@@ -119,7 +119,7 @@ func TestNewRoutingLinksTriggerOneRecheck(t *testing.T) {
 			}
 		}
 	}
-	if !mappingWatchPredicate().Update(event.UpdateEvent{ObjectOld: before, ObjectNew: row}) {
+	if !mappingObjectPredicate().Update(event.UpdateEvent{ObjectOld: before, ObjectNew: row}) {
 		t.Fatal("new links did not trigger recheck")
 	}
 	runEvent(t, r, row, key)
@@ -142,7 +142,7 @@ func TestFirmwareEventRechecksSiblings(t *testing.T) {
 	secondHost.Annotations, thirdHost.Annotations = nil, nil
 	r, c := newReconciler(t, append(objs, sibling, secondHost, thirdHost)...)
 	first := client.ObjectKey{Namespace: testDPFNamespace, Name: testDeviceName}
-	second := objectRef(sibling)
+	second := objectKey(sibling)
 	runEvent(t, r, sibling, first, second)
 	checkConflict := func(inventory *bmov1alpha1.HostFirmwareComponents) {
 		t.Helper()

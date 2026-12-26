@@ -9,7 +9,6 @@ import (
 
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	operatorv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
-	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/hostmapping"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -423,7 +422,7 @@ func TestMappingHoldErrorMessageIsBounded(t *testing.T) {
 	}
 }
 
-func testLiveNode(name, device, since string) provisioningv1alpha1.DPUNode {
+func testRebootRequestedNode(name, device, since string) provisioningv1alpha1.DPUNode {
 	ts, err := time.Parse(time.RFC3339, since)
 	if err != nil {
 		panic(err)
@@ -455,30 +454,30 @@ func testLiveNode(name, device, since string) provisioningv1alpha1.DPUNode {
 }
 
 func TestNormalizeSerial(t *testing.T) {
-	if got := hostmapping.NormalizeSerial("  mt2536600emj "); got != testSerial {
-		t.Fatalf("hostmapping.NormalizeSerial() = %q, want MT2536600EMJ", got)
+	if got := NormalizeSerial("  mt2536600emj "); got != testSerial {
+		t.Fatalf("NormalizeSerial() = %q, want MT2536600EMJ", got)
 	}
 }
 
-func TestIsLiveRequest(t *testing.T) {
-	live := testLiveNode("dpu-node-worker-1", "mt2536600emj", "2026-12-02T10:00:00Z")
+func TestExternalRebootRequested(t *testing.T) {
+	requested := testRebootRequestedNode("dpu-node-worker-1", "mt2536600emj", "2026-12-02T10:00:00Z")
 	// The annotation alone decides; the condition DPF sets with it is
 	// descriptive and must not gate the signal.
-	live.Status.Conditions = nil
+	requested.Status.Conditions = nil
 
-	script := live.DeepCopy()
+	script := requested.DeepCopy()
 	script.Spec.NodeRebootMethod = &provisioningv1alpha1.NodeRebootMethod{
 		Script: &provisioningv1alpha1.Script{Name: "custom-reboot-script"},
 	}
-	noAnnotation := live.DeepCopy()
+	noAnnotation := requested.DeepCopy()
 	noAnnotation.Annotations = nil
-	falseCondition := live.DeepCopy()
+	falseCondition := requested.DeepCopy()
 	falseCondition.Status.Conditions = []metav1.Condition{{
 		Type:   string(provisioningv1alpha1.DPUNodeConditionRebootInProgress),
 		Status: metav1.ConditionFalse,
 		Reason: ReasonWaitForExternalReboot,
 	}}
-	deleting := live.DeepCopy()
+	deleting := requested.DeepCopy()
 	now := metav1.Now()
 	deleting.DeletionTimestamp = &now
 
@@ -488,7 +487,7 @@ func TestIsLiveRequest(t *testing.T) {
 		want bool
 	}{
 		{name: "nil", node: nil, want: false},
-		{name: "annotation without a condition", node: &live, want: true},
+		{name: "annotation without a condition", node: &requested, want: true},
 		{name: "descriptive condition does not gate", node: falseCondition, want: true},
 		{name: "script method", node: script, want: false},
 		{name: "missing DPF annotation", node: noAnnotation, want: false},
@@ -496,29 +495,29 @@ func TestIsLiveRequest(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := IsLiveRequest(tt.node); got != tt.want {
-				t.Fatalf("IsLiveRequest() = %v, want %v", got, tt.want)
+			if got := ExternalRebootRequested(tt.node); got != tt.want {
+				t.Fatalf("ExternalRebootRequested() = %v, want %v", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestLiveSince(t *testing.T) {
-	live := testLiveNode("dpu-node-worker-1", "mt2536600emj", "2026-12-02T10:00:00Z")
-	if _, ok := liveSince(&live); !ok {
-		t.Fatal("liveSince() = false for the DPF wait condition")
+func TestExternalRebootRequestTime(t *testing.T) {
+	requested := testRebootRequestedNode("dpu-node-worker-1", "mt2536600emj", "2026-12-02T10:00:00Z")
+	if _, ok := externalRebootRequestTime(&requested); !ok {
+		t.Fatal("externalRebootRequestTime() = false for the DPF wait condition")
 	}
 
-	idle := live.DeepCopy()
+	idle := requested.DeepCopy()
 	idle.Status.Conditions[0].Status = metav1.ConditionFalse
-	if _, ok := liveSince(idle); ok {
-		t.Fatal("liveSince() used the idle DPUNode condition")
+	if _, ok := externalRebootRequestTime(idle); ok {
+		t.Fatal("externalRebootRequestTime() used the idle DPUNode condition")
 	}
 
-	wrongReason := live.DeepCopy()
+	wrongReason := requested.DeepCopy()
 	wrongReason.Status.Conditions[0].Reason = "DPUNodeRebootInProgress"
-	if _, ok := liveSince(wrongReason); ok {
-		t.Fatal("liveSince() used an unrelated condition reason")
+	if _, ok := externalRebootRequestTime(wrongReason); ok {
+		t.Fatal("externalRebootRequestTime() used an unrelated condition reason")
 	}
 }
 

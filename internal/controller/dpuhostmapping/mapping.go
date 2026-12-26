@@ -16,7 +16,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"sigs.k8s.io/controller-runtime/pkg/client"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 const (
@@ -66,12 +67,15 @@ func (r *Reconciler) createMapping(ctx context.Context, want operatorv1alpha1.DP
 	return r.Status().Update(ctx, obj)
 }
 
-// updateMapping brings an existing object to the desired row. The spec is
-// immutable, so a changed identity is a delete; the watch on DPUHostMapping
-// re-runs the reconciler, which creates the replacement.
+// updateMapping brings an existing object to the desired mapping. An object
+// with a different immutable spec is left alone: the name is occupied, and
+// deleting it could destroy someone else's object. The mapping watch
+// reconciles again when it goes away.
 func (r *Reconciler) updateMapping(ctx context.Context, got *operatorv1alpha1.DPUHostMapping, want operatorv1alpha1.DPUHostMapping) error {
 	if !equality.Semantic.DeepEqual(got.Spec, want.Spec) {
-		return client.IgnoreNotFound(r.Delete(ctx, got))
+		log.FromContext(ctx).Info("DPUHostMapping name is occupied by an object with a different spec; leaving it untouched",
+			"object", objectKey(got), "spec", got.Spec.DPUDeviceName, "want", want.Spec.DPUDeviceName)
+		return nil
 	}
 	if !equality.Semantic.DeepEqual(got.OwnerReferences, want.OwnerReferences) {
 		got.OwnerReferences = want.OwnerReferences
@@ -87,9 +91,9 @@ func (r *Reconciler) updateMapping(ctx context.Context, got *operatorv1alpha1.DP
 	return r.Status().Update(ctx, got)
 }
 
-// newMapping places a card row next to its DPUDevice, under the
-// device's name and owned by it: deleting the DPU keeps the row, deleting the
-// device garbage-collects it.
+// newMapping places a card's mapping next to its DPUDevice, under the
+// device's name and owned by it: deleting the DPU keeps the mapping, deleting
+// the device garbage-collects it.
 func newMapping(device *provisioningv1alpha1.DPUDevice) operatorv1alpha1.DPUHostMapping {
 	var obj operatorv1alpha1.DPUHostMapping
 	obj.Namespace, obj.Name = device.Namespace, device.Name
@@ -106,9 +110,10 @@ func newMapping(device *provisioningv1alpha1.DPUDevice) operatorv1alpha1.DPUHost
 	return obj
 }
 
-// mappingStatus builds the status for a row. current holds the conditions
+// mappingStatus builds the status for a mapping. current holds the conditions
 // already on the object; a condition whose status is unchanged keeps its
-// lastTransitionTime, so an unchanged row compares equal and is not written.
+// lastTransitionTime, so an unchanged mapping compares equal and is not
+// written.
 func (r *Reconciler) mappingStatus(
 	status operatorv1alpha1.DPUHostMappingStatus,
 	current []metav1.Condition,
@@ -134,7 +139,7 @@ func (r *Reconciler) mappingStatus(
 	return status
 }
 
-func mappedRef(gvk schema.GroupVersionKind, ref *SourceRef) *operatorv1alpha1.MappedObjectReference {
+func mappedRef(gvk schema.GroupVersionKind, ref *types.NamespacedName) *operatorv1alpha1.MappedObjectReference {
 	if ref == nil {
 		return nil
 	}
@@ -155,13 +160,13 @@ func rebootCondition(node *provisioningv1alpha1.DPUNode) metav1.Condition {
 		Status: metav1.ConditionFalse,
 		Reason: operatorv1alpha1.DPUHostMappingReasonNoRebootRequested,
 	}
-	if !IsLiveRequest(node) {
+	if !ExternalRebootRequested(node) {
 		return condition
 	}
 	condition.Status = metav1.ConditionTrue
 	condition.Reason = operatorv1alpha1.DPUHostMappingReasonExternalRebootRequested
 	condition.Message = rebootRequestedMessage
-	if since, ok := liveSince(node); ok {
+	if since, ok := externalRebootRequestTime(node); ok {
 		condition.LastTransitionTime = since.Rfc3339Copy()
 	}
 	return condition
@@ -209,7 +214,7 @@ func holdCondition(obj *operatorv1alpha1.DPUHostMapping, maintenance *provisioni
 	if meta.IsStatusConditionTrue(maintenance.Status.Conditions, conditionNodeEffectApplied) {
 		return condition
 	}
-	name := holdName(obj.Status.HoldRef)
+	name := holdRefString(obj.Status.HoldRef)
 	if !maintenance.DeletionTimestamp.IsZero() {
 		condition.Reason = operatorv1alpha1.DPUHostMappingReasonHoldDeleting
 		condition.Message = fmt.Sprintf(
@@ -257,10 +262,10 @@ func quotedHoldValue(value string) string {
 
 // drainGuidance tells a person which drain to confirm before the release.
 // Only a Synced mapping names a Node; every other reason says what attribution
-// can and cannot prove. A Synced row always has a cluster and a Node, so
+// can and cannot prove. A Synced mapping always has a cluster and a Node, so
 // neither is re-checked here.
 func drainGuidance(obj *operatorv1alpha1.DPUHostMapping) string {
-	release := fmt.Sprintf("%s=false on DPUNodeMaintenance %s", NodeEffectHoldAnnotation, holdName(obj.Status.HoldRef))
+	release := fmt.Sprintf("%s=false on DPUNodeMaintenance %s", NodeEffectHoldAnnotation, holdRefString(obj.Status.HoldRef))
 	switch mappedReason(obj) {
 	case ReasonSynced:
 		return fmt.Sprintf("Confirm that node %s in cluster %s is drained, then release the hold by setting %s.",
@@ -287,7 +292,8 @@ func clusterHint(obj *operatorv1alpha1.DPUHostMapping) string {
 	return " (cluster " + obj.Status.Cluster + ")"
 }
 
-func holdName(ref *operatorv1alpha1.MappedObjectReference) string {
+// holdRefString formats a mapped reference as namespace/name.
+func holdRefString(ref *operatorv1alpha1.MappedObjectReference) string {
 	if ref == nil {
 		return ""
 	}
@@ -295,8 +301,8 @@ func holdName(ref *operatorv1alpha1.MappedObjectReference) string {
 }
 
 // reprovisionCondition reports an outdated DPU. Under OnDelete nothing happens
-// until the DPU object is deleted, so the row is the warning that a drain is
-// needed before that delete. When the hold object is already applied, a
+// until the DPU object is deleted, so the mapping is the warning that a drain
+// is needed before that delete. When the hold object is already applied, a
 // replacement DPU would not be held at all, and the message says so.
 func reprovisionCondition(
 	obj *operatorv1alpha1.DPUHostMapping,
@@ -320,7 +326,7 @@ func reprovisionCondition(
 		warning = fmt.Sprintf(
 			"Warning: DPUNodeMaintenance %s already has its node effect applied and stays while requestors remain. "+
 				"Deleting this DPU now lets its replacement skip the hold; drain the host before deleting the DPU.",
-			holdName(obj.Status.HoldRef))
+			holdRefString(obj.Status.HoldRef))
 		if message != "" {
 			warning = " " + warning
 		}

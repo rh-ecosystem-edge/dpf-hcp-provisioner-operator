@@ -8,7 +8,6 @@ import (
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	operatorv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
-	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/hostmapping"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -21,22 +20,22 @@ import (
 )
 
 const (
-	dpunodeByDeviceIndexField = "dpuhostmapping-dpunode-device"
+	dpuNodeByDeviceIndexField = "dpuhostmapping-dpu-node-device"
 	dpuByDeviceIndexField     = "dpuhostmapping-dpu-device"
-	mappingLinkIndexField     = "dpuhostmapping-link"
+	mappingRoutingIndexField  = "dpuhostmapping-routing"
 	agentBMHIndexField        = "dpuhostmapping-agent-bmh"
-	infrastructureIndexField  = "dpuhostmapping-infrastructure"
+	agentMachineIndexField    = "dpuhostmapping-agent-machine"
 )
 
-// Config changes and cache errors use this full pass. Use per-row deletes
-// so disabling works with the operator's existing RBAC.
+// Config changes and cache errors use this full pass. Use per-mapping
+// deletes so disabling works with the operator's existing RBAC.
 func (r *Reconciler) syncAll(ctx context.Context, enabled bool) error {
 	var mappings operatorv1alpha1.DPUHostMappingList
 	if err := r.List(ctx, &mappings); err != nil {
 		return err
 	}
 	if !enabled {
-		// The rows are already in hand; delete each one instead of
+		// The mappings are already in hand; delete each one instead of
 		// re-reading it first.
 		errs := make([]error, 0, len(mappings.Items))
 		for i := range mappings.Items {
@@ -51,10 +50,10 @@ func (r *Reconciler) syncAll(ctx context.Context, enabled bool) error {
 	}
 	keys := sets.New[client.ObjectKey]()
 	for i := range mappings.Items {
-		keys.Insert(objectRef(&mappings.Items[i]))
+		keys.Insert(objectKey(&mappings.Items[i]))
 	}
 	for i := range devices.Items {
-		keys.Insert(objectRef(&devices.Items[i]))
+		keys.Insert(objectKey(&devices.Items[i]))
 	}
 	errs := make([]error, 0, len(keys))
 	for key := range keys {
@@ -72,20 +71,20 @@ func (r *Reconciler) syncDevice(ctx context.Context, key types.NamespacedName) e
 		}
 		return err
 	}
-	obj, err := r.resolveDevice(ctx, &device)
+	obj, err := r.mappingForDevice(ctx, &device)
 	if err != nil {
 		return err
 	}
 	return r.syncMapping(ctx, obj)
 }
 
-func (r *Reconciler) resolveDevice(ctx context.Context, device *provisioningv1alpha1.DPUDevice) (operatorv1alpha1.DPUHostMapping, error) {
+func (r *Reconciler) mappingForDevice(ctx context.Context, device *provisioningv1alpha1.DPUDevice) (operatorv1alpha1.DPUHostMapping, error) {
 	var obj operatorv1alpha1.DPUHostMapping
-	nodes, err := r.nodesForDevice(ctx, objectRef(device))
+	nodes, err := r.nodesForDevice(ctx, objectKey(device))
 	if err != nil {
 		return obj, err
 	}
-	dpu, err := r.installationForDevice(ctx, device)
+	dpu, err := r.currentDPUForDevice(ctx, device)
 	if err != nil {
 		return obj, err
 	}
@@ -102,7 +101,7 @@ func (r *Reconciler) resolveDevice(ctx context.Context, device *provisioningv1al
 }
 
 func (r *Reconciler) syncMapping(ctx context.Context, want operatorv1alpha1.DPUHostMapping) error {
-	key := objectRef(&want)
+	key := objectKey(&want)
 	var got operatorv1alpha1.DPUHostMapping
 	if err := r.Get(ctx, key, &got); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -123,11 +122,11 @@ func (r *Reconciler) deleteMapping(ctx context.Context, key types.NamespacedName
 
 func (r *Reconciler) nodesForDevice(ctx context.Context, key client.ObjectKey) ([]provisioningv1alpha1.DPUNode, error) {
 	var list provisioningv1alpha1.DPUNodeList
-	err := r.List(ctx, &list, client.InNamespace(key.Namespace), client.MatchingFields{dpunodeByDeviceIndexField: key.Name})
+	err := r.List(ctx, &list, client.InNamespace(key.Namespace), client.MatchingFields{dpuNodeByDeviceIndexField: key.Name})
 	return list.Items, err
 }
 
-func (r *Reconciler) installationForDevice(ctx context.Context, device *provisioningv1alpha1.DPUDevice) (*provisioningv1alpha1.DPU, error) {
+func (r *Reconciler) currentDPUForDevice(ctx context.Context, device *provisioningv1alpha1.DPUDevice) (*provisioningv1alpha1.DPU, error) {
 	var list provisioningv1alpha1.DPUList
 	if err := r.List(ctx, &list,
 		client.InNamespace(device.Namespace),
@@ -135,14 +134,14 @@ func (r *Reconciler) installationForDevice(ctx context.Context, device *provisio
 	); err != nil {
 		return nil, err
 	}
-	return selectInstallation(list.Items), nil
+	return selectCurrentDPU(list.Items), nil
 }
 
-func selectInstallation(dpus []provisioningv1alpha1.DPU) *provisioningv1alpha1.DPU {
+func selectCurrentDPU(dpus []provisioningv1alpha1.DPU) *provisioningv1alpha1.DPU {
 	var selected *provisioningv1alpha1.DPU
 	for i := range dpus {
 		candidate := &dpus[i]
-		if selected == nil || preferInstallation(candidate, selected) {
+		if selected == nil || preferDPU(candidate, selected) {
 			selected = candidate
 		}
 	}
@@ -175,7 +174,7 @@ func (r *Reconciler) holdForDevice(
 	return &maintenance, nil
 }
 
-func dpunodeByDeviceIndex(obj client.Object) []string {
+func dpuNodeByDeviceIndex(obj client.Object) []string {
 	node := obj.(*provisioningv1alpha1.DPUNode)
 	names := make([]string, 0, len(node.Spec.DPUs))
 	for _, d := range node.Spec.DPUs {
@@ -197,7 +196,7 @@ func agentBMHIndex(obj client.Object) []string {
 
 // Agents can live in a shared hardware namespace. CAPI infrastructure
 // references, in contrast, are always local to the Machine namespace.
-func infrastructureKey(o *unstructured.Unstructured) client.ObjectKey {
+func agentMachineKey(o *unstructured.Unstructured) client.ObjectKey {
 	var ns, name string
 	switch o.GroupVersionKind() {
 	case agentGVK:
@@ -219,34 +218,46 @@ func infrastructureKey(o *unstructured.Unstructured) client.ObjectKey {
 	return client.ObjectKey{Namespace: ns, Name: name}
 }
 
-func infrastructureIndex(o client.Object) []string {
-	if key := infrastructureKey(o.(*unstructured.Unstructured)); key.Name != "" && o.GetDeletionTimestamp().IsZero() {
+func agentMachineIndex(o client.Object) []string {
+	if key := agentMachineKey(o.(*unstructured.Unstructured)); key.Name != "" && o.GetDeletionTimestamp().IsZero() {
 		return []string{key.String()}
 	}
 	return nil
 }
 
-func (r *Reconciler) agentsForInfrastructure(ctx context.Context, key client.ObjectKey) ([]unstructured.Unstructured, error) {
+func (r *Reconciler) agentsForAgentMachine(ctx context.Context, key client.ObjectKey) ([]unstructured.Unstructured, error) {
 	agents := newUnstructuredList(agentGVK)
-	err := r.List(ctx, agents, client.MatchingFields{infrastructureIndexField: key.String()})
+	err := r.List(ctx, agents, client.MatchingFields{agentMachineIndexField: key.String()})
 	return agents.Items, err
 }
 
 // The index only routes events. Resolution reads the current source objects.
-func mappingLinks(obj client.Object) []string {
+func mappingRoutingKeys(obj client.Object) []string {
 	m := obj.(*operatorv1alpha1.DPUHostMapping)
-	s := &m.Status
-	var links []string
-	if s.DPUNodeName != "" {
-		links = append(links, "node/"+m.Namespace+"/"+s.DPUNodeName)
+	status := &m.Status
+	var keys []string
+	if status.DPUNodeName != "" {
+		keys = append(keys, nodeRoutingKey(m.Namespace, status.DPUNodeName))
 	}
-	if s.Serial != "" {
-		links = append(links, "nic/"+hostmapping.NormalizeSerial(s.Serial))
+	if status.Serial != "" {
+		keys = append(keys, nicRoutingKey(status.Serial))
 	}
-	if b := s.BareMetalHostRef; b != nil {
-		links = append(links, "host/"+b.Namespace+"/"+b.Name)
+	if b := status.BareMetalHostRef; b != nil {
+		keys = append(keys, hostRoutingKey(b.Namespace, b.Name))
 	}
-	return links
+	return keys
+}
+
+func nodeRoutingKey(namespace, name string) string {
+	return "node/" + namespace + "/" + name
+}
+
+func nicRoutingKey(serial string) string {
+	return "nic/" + NormalizeSerial(serial)
+}
+
+func hostRoutingKey(namespace, name string) string {
+	return "host/" + namespace + "/" + name
 }
 
 func (r *Reconciler) requestsForObject(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -254,7 +265,7 @@ func (r *Reconciler) requestsForObject(ctx context.Context, obj client.Object) [
 	if err := r.route(ctx, obj, keys); err != nil {
 		// Map functions cannot return errors. Repair a missed cache lookup via
 		// the retryable full pass, never by silently dropping a change.
-		log.FromContext(ctx).Error(err, "Routing mapping update", "object", objectRef(obj))
+		log.FromContext(ctx).Error(err, "Routing mapping update", "object", objectKey(obj))
 		keys.Insert(syncAllKey)
 	}
 	out := make([]reconcile.Request, 0, len(keys))
@@ -267,19 +278,19 @@ func (r *Reconciler) requestsForObject(ctx context.Context, obj client.Object) [
 // controller-runtime calls route for both sides of an update. Hardware
 // changes can also invalidate other cards on the same node.
 func (r *Reconciler) route(ctx context.Context, obj client.Object, keys sets.Set[client.ObjectKey]) error {
-	var links []string
+	var routingKeys []string
 	var serials []string
 	includeSiblings := false
 	switch o := obj.(type) {
 	case *operatorv1alpha1.DPUHostMapping:
-		keys.Insert(objectRef(o))
+		keys.Insert(objectKey(o))
 		if o.Status.DPUNodeName != "" {
-			links = append(links, "node/"+o.Namespace+"/"+o.Status.DPUNodeName)
+			routingKeys = append(routingKeys, nodeRoutingKey(o.Namespace, o.Status.DPUNodeName))
 		}
 	case *operatorv1alpha1.DPFHCPProvisionerConfig:
 		keys.Insert(syncAllKey)
 	case *provisioningv1alpha1.DPUDevice:
-		keys.Insert(objectRef(o))
+		keys.Insert(objectKey(o))
 		includeSiblings = true
 	case *provisioningv1alpha1.DPU:
 		if name := o.Spec.DPUDeviceName; name != "" {
@@ -289,14 +300,14 @@ func (r *Reconciler) route(ctx context.Context, obj client.Object, keys sets.Set
 		addNodeDevices(keys, o)
 	case *provisioningv1alpha1.DPUNodeMaintenance:
 		if o.Name == HoldMaintenanceName(o.Spec.DPUNodeName) {
-			links = append(links, "node/"+o.Namespace+"/"+o.Spec.DPUNodeName)
+			routingKeys = append(routingKeys, nodeRoutingKey(o.Namespace, o.Spec.DPUNodeName))
 		}
 	case *bmov1alpha1.BareMetalHost:
-		if ns, name, present := hostmapping.DPUNodeClaim(o.Annotations); present {
-			links = append(links, "node/"+ns+"/"+name)
+		if ns, name, present := DPUNodeClaim(o.Annotations); present {
+			routingKeys = append(routingKeys, nodeRoutingKey(ns, name))
 		} else {
 			var hfc bmov1alpha1.HostFirmwareComponents
-			if err := r.Get(ctx, objectRef(o), &hfc); err != nil {
+			if err := r.Get(ctx, objectKey(o), &hfc); err != nil {
 				return client.IgnoreNotFound(err)
 			}
 			serials = hfcNICSerialIndex(&hfc)
@@ -307,30 +318,30 @@ func (r *Reconciler) route(ctx context.Context, obj client.Object, keys sets.Set
 		// Always include the event's own host, even after a delete or
 		// relabel. Peers sharing the reference can enter or leave ambiguity.
 		if o.GroupVersionKind() == agentGVK {
-			links = append(links, agentHostLink(o))
+			routingKeys = append(routingKeys, agentBMHRoutingKey(o))
 		}
-		if ref := infrastructureKey(o); ref.Name != "" {
-			agents, err := r.agentsForInfrastructure(ctx, ref)
+		if ref := agentMachineKey(o); ref.Name != "" {
+			agents, err := r.agentsForAgentMachine(ctx, ref)
 			if err != nil {
 				return err
 			}
 			for i := range agents {
-				if o.GroupVersionKind() != agentGVK || objectRef(&agents[i]) != objectRef(o) {
-					links = append(links, agentHostLink(&agents[i]))
+				if o.GroupVersionKind() != agentGVK || objectKey(&agents[i]) != objectKey(o) {
+					routingKeys = append(routingKeys, agentBMHRoutingKey(&agents[i]))
 				}
 			}
 		}
 	}
 	for _, serial := range serials {
-		links = append(links, "nic/"+serial)
+		routingKeys = append(routingKeys, nicRoutingKey(serial))
 	}
-	for _, link := range links {
-		var rows operatorv1alpha1.DPUHostMappingList
-		if err := r.List(ctx, &rows, client.MatchingFields{mappingLinkIndexField: link}); err != nil {
+	for _, routingKey := range routingKeys {
+		var mappings operatorv1alpha1.DPUHostMappingList
+		if err := r.List(ctx, &mappings, client.MatchingFields{mappingRoutingIndexField: routingKey}); err != nil {
 			return err
 		}
-		for i := range rows.Items {
-			keys.Insert(objectRef(&rows.Items[i]))
+		for i := range mappings.Items {
+			keys.Insert(objectKey(&mappings.Items[i]))
 		}
 	}
 	if includeSiblings || len(serials) > 0 {
@@ -353,8 +364,8 @@ func addNodeDevices(keys sets.Set[client.ObjectKey], node *provisioningv1alpha1.
 	}
 }
 
-func agentHostLink(agent client.Object) string {
-	return "host/" + agent.GetNamespace() + "/" + agent.GetLabels()[agentBMHLabel]
+func agentBMHRoutingKey(agent client.Object) string {
+	return hostRoutingKey(agent.GetNamespace(), agent.GetLabels()[agentBMHLabel])
 }
 
 func (r *Reconciler) siblingConflict(
@@ -363,7 +374,7 @@ func (r *Reconciler) siblingConflict(
 	node *provisioningv1alpha1.DPUNode,
 	own *bmov1alpha1.BareMetalHost,
 ) (bool, error) {
-	ownKey := objectRef(own)
+	ownKey := objectKey(own)
 	for _, ref := range node.Spec.DPUs {
 		if ref.Name == device.Name {
 			continue
@@ -383,13 +394,13 @@ func (r *Reconciler) siblingConflict(
 		if len(siblingNodes) != 1 || siblingNodes[0].Name != node.Name {
 			continue
 		}
-		bmh, reason, _, err := r.firmwareHost(ctx, &sibling, observedSerial(&sibling))
+		bmh, reason, _, err := r.bmhForFirmwareSerial(ctx, &sibling, observedSerial(&sibling))
 		if err != nil {
 			return false, err
 		}
 		// An unmatched sibling has no evidence. An ambiguous one has
 		// evidence of another host even though no BMH was selected.
-		if reason == ReasonAmbiguous || (bmh != nil && objectRef(bmh) != ownKey) {
+		if reason == ReasonAmbiguous || (bmh != nil && objectKey(bmh) != ownKey) {
 			return true, nil
 		}
 	}
@@ -406,13 +417,13 @@ func (r *Reconciler) resolveBMH(
 		return nil, ReasonAmbiguous, fmt.Sprintf("%d DPUNodes list this card", len(nodes)), nil
 	}
 	if len(nodes) == 0 {
-		return r.firmwareHost(ctx, device, serial)
+		return r.bmhForFirmwareSerial(ctx, device, serial)
 	}
 	// An explicit claim covers the entire node. Only firmware matches can
 	// disagree across siblings.
 	node := &nodes[0]
 	var claims bmov1alpha1.BareMetalHostList
-	if err := r.List(ctx, &claims, client.MatchingFields{bmhDPUNodeIndexField: objectRef(node).String()}); err != nil {
+	if err := r.List(ctx, &claims, client.MatchingFields{bmhDPUNodeIndexField: objectKey(node).String()}); err != nil {
 		return nil, "", "", err
 	}
 	var host *bmov1alpha1.BareMetalHost
@@ -428,7 +439,7 @@ func (r *Reconciler) resolveBMH(
 	if host != nil {
 		return host, "", "", nil
 	}
-	host, reason, detail, err := r.firmwareHost(ctx, device, serial)
+	host, reason, detail, err := r.bmhForFirmwareSerial(ctx, device, serial)
 	if err != nil || host == nil {
 		return host, reason, detail, err
 	}
@@ -439,7 +450,7 @@ func (r *Reconciler) resolveBMH(
 	return host, "", "", err
 }
 
-func (r *Reconciler) firmwareHost(ctx context.Context, device *provisioningv1alpha1.DPUDevice, serial string) (*bmov1alpha1.BareMetalHost, string, string, error) {
+func (r *Reconciler) bmhForFirmwareSerial(ctx context.Context, device *provisioningv1alpha1.DPUDevice, serial string) (*bmov1alpha1.BareMetalHost, string, string, error) {
 	if serial == "" || !meta.IsStatusConditionTrue(device.Status.Conditions, string(provisioningv1alpha1.ConditionDpuDeviceReady)) {
 		return nil, ReasonUnmapped, "waiting for the DPUDevice to be Ready with an observed serial", nil
 	}
@@ -466,7 +477,7 @@ func (r *Reconciler) firmwareHost(ctx context.Context, device *provisioningv1alp
 		if !bmh.DeletionTimestamp.IsZero() || !hfcOwnedByBMH(hfc, bmh) {
 			continue
 		}
-		if _, _, present := hostmapping.DPUNodeClaim(bmh.Annotations); present {
+		if _, _, present := DPUNodeClaim(bmh.Annotations); present {
 			continue
 		}
 		if match != nil {

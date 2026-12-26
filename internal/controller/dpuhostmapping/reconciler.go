@@ -9,7 +9,6 @@ import (
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	operatorv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/common"
-	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/hostmapping"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -123,7 +122,7 @@ func bmhDPUNodeIndex(o client.Object) []string {
 	if !ok {
 		return nil
 	}
-	namespace, name, present := hostmapping.DPUNodeClaim(bmh.Annotations)
+	namespace, name, present := DPUNodeClaim(bmh.Annotations)
 	if !present || namespace == "" || name == "" {
 		return nil
 	}
@@ -135,11 +134,11 @@ func hfcNICSerialIndex(o client.Object) []string {
 	if !ok {
 		return nil
 	}
-	return hostmapping.NICSerials(hfc.Status.Components)
+	return NICSerials(hfc.Status.Components)
 }
 
-// hostLinkChanged skips updates that cannot change a DPUHostMapping.
-func hostLinkChanged(e event.UpdateEvent) bool {
+// mappingSourceChanged skips updates that cannot change a DPUHostMapping.
+func mappingSourceChanged(e event.UpdateEvent) bool {
 	old, next := e.ObjectOld, e.ObjectNew
 	// A replacement BMH can have the same name but a new UID, invalidating
 	// inventory owned by the old BMH. A terminating Agent stops matching
@@ -156,9 +155,9 @@ func hostLinkChanged(e event.UpdateEvent) bool {
 			meta.IsStatusConditionTrue(prev.Status.Conditions, ready) != meta.IsStatusConditionTrue(curr.Status.Conditions, ready)
 	case *bmov1alpha1.BareMetalHost:
 		// Even an empty claim suppresses firmware matching.
-		a, had := prev.Annotations[hostmapping.BMHDPUNodeAnnotation]
-		b, has := next.GetAnnotations()[hostmapping.BMHDPUNodeAnnotation]
-		return had != has || a != b
+		oldClaim, oldPresent := prev.Annotations[BMHDPUNodeAnnotation]
+		newClaim, newPresent := next.GetAnnotations()[BMHDPUNodeAnnotation]
+		return oldPresent != newPresent || oldClaim != newClaim
 	case *bmov1alpha1.HostFirmwareComponents:
 		return !equality.Semantic.DeepEqual(prev.OwnerReferences, next.GetOwnerReferences()) ||
 			!slices.Equal(hfcNICSerialIndex(prev), hfcNICSerialIndex(next))
@@ -185,13 +184,13 @@ func hostLinkChanged(e event.UpdateEvent) bool {
 
 // Recheck new index entries once to catch dependency events delivered before
 // the mapping informer observed our write. Ignore other status updates.
-func mappingWatchPredicate() predicate.Funcs {
+func mappingObjectPredicate() predicate.Funcs {
 	return predicate.Funcs{
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			if e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() {
 				return true
 			}
-			return !slices.Equal(mappingLinks(e.ObjectOld), mappingLinks(e.ObjectNew)) ||
+			return !slices.Equal(mappingRoutingKeys(e.ObjectOld), mappingRoutingKeys(e.ObjectNew)) ||
 				!equality.Semantic.DeepEqual(e.ObjectOld.GetAnnotations(), e.ObjectNew.GetAnnotations()) ||
 				!equality.Semantic.DeepEqual(e.ObjectOld.GetOwnerReferences(), e.ObjectNew.GetOwnerReferences())
 		},
@@ -205,12 +204,12 @@ var mappingIndexes = []struct {
 }{
 	{&bmov1alpha1.BareMetalHost{}, bmhDPUNodeIndexField, bmhDPUNodeIndex},
 	{&bmov1alpha1.HostFirmwareComponents{}, hfcNICSerialIndexField, hfcNICSerialIndex},
-	{&provisioningv1alpha1.DPUNode{}, dpunodeByDeviceIndexField, dpunodeByDeviceIndex},
+	{&provisioningv1alpha1.DPUNode{}, dpuNodeByDeviceIndexField, dpuNodeByDeviceIndex},
 	{&provisioningv1alpha1.DPU{}, dpuByDeviceIndexField, dpuByDeviceIndex},
-	{&operatorv1alpha1.DPUHostMapping{}, mappingLinkIndexField, mappingLinks},
+	{&operatorv1alpha1.DPUHostMapping{}, mappingRoutingIndexField, mappingRoutingKeys},
 	{newUnstructured(agentGVK), agentBMHIndexField, agentBMHIndex},
-	{newUnstructured(agentGVK), infrastructureIndexField, infrastructureIndex},
-	{newUnstructured(machineGVK), infrastructureIndexField, infrastructureIndex},
+	{newUnstructured(agentGVK), agentMachineIndexField, agentMachineIndex},
+	{newUnstructured(machineGVK), agentMachineIndexField, agentMachineIndex},
 }
 
 // SetupWithManager registers the cache indexes and per-device watches.
@@ -230,22 +229,22 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		DeleteFunc: func(e event.DeleteEvent) bool { return !enabled(e.Object) },
 		UpdateFunc: func(e event.UpdateEvent) bool { return enabled(e.ObjectOld) != enabled(e.ObjectNew) },
 	})
-	hostLinks := builder.WithPredicates(predicate.Funcs{UpdateFunc: hostLinkChanged})
+	sourceUpdates := builder.WithPredicates(predicate.Funcs{UpdateFunc: mappingSourceChanged})
 	controller := ctrl.NewControllerManagedBy(mgr).
 		// Readiness, the observed serial and the mode live in the device status.
-		Watches(&provisioningv1alpha1.DPUDevice{}, requests, hostLinks).
+		Watches(&provisioningv1alpha1.DPUDevice{}, requests, sourceUpdates).
 		Watches(&provisioningv1alpha1.DPU{}, requests).
 		Watches(&provisioningv1alpha1.DPUNode{}, requests).
 		// The node-effect hold is released by a person, outside this operator;
-		// the row must follow that annotation without waiting for another event.
+		// the mapping must follow that annotation without waiting for another event.
 		Watches(&provisioningv1alpha1.DPUNodeMaintenance{}, requests).
-		Watches(&bmov1alpha1.BareMetalHost{}, requests, hostLinks).
-		Watches(&bmov1alpha1.HostFirmwareComponents{}, requests, hostLinks).
-		Watches(newUnstructured(agentGVK), requests, hostLinks).
-		Watches(newUnstructured(machineGVK), requests, hostLinks).
+		Watches(&bmov1alpha1.BareMetalHost{}, requests, sourceUpdates).
+		Watches(&bmov1alpha1.HostFirmwareComponents{}, requests, sourceUpdates).
+		Watches(newUnstructured(agentGVK), requests, sourceUpdates).
+		Watches(newUnstructured(machineGVK), requests, sourceUpdates).
 		// Repair deleted mappings and recheck changed routing keys.
 		Watches(&operatorv1alpha1.DPUHostMapping{}, requests,
-			builder.WithPredicates(mappingWatchPredicate())).
+			builder.WithPredicates(mappingObjectPredicate())).
 		// The feature flag lives on the operator config; fan out to every device
 		// so disabling removes the mappings without a restart.
 		Watches(&operatorv1alpha1.DPFHCPProvisionerConfig{}, requests, toggle)
@@ -253,10 +252,24 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return controller.Named("dpuhostmapping").Complete(r)
 }
 
+// IsServed reports whether the cluster serves gvk. A no-match error means the
+// API is not installed and returns false; any other discovery error is
+// returned so the caller does not mistake an outage for a missing API.
+func IsServed(mapper meta.RESTMapper, gvk schema.GroupVersionKind) (bool, error) {
+	_, err := mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+	if err == nil {
+		return true, nil
+	}
+	if meta.IsNoMatchError(err) {
+		return false, nil
+	}
+	return false, err
+}
+
 // RequiredAPIsServed reports whether the mapping APIs are installed.
 func RequiredAPIsServed(mapper meta.RESTMapper) (bool, error) {
 	for _, gvk := range requiredGVKs {
-		served, err := hostmapping.IsServed(mapper, gvk)
+		served, err := IsServed(mapper, gvk)
 		if err != nil || !served {
 			return false, err
 		}

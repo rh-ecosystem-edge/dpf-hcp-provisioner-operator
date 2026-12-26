@@ -15,22 +15,9 @@ import (
 
 const unmappedTestSerial = "OTHER"
 
-func resolveOne(t *testing.T, fixture hostFixture) operatorv1alpha1.DPUHostMapping {
-	t.Helper()
-	r, _ := newReconciler(t, fixtureObjects(fixture)...)
-	entries, err := r.resolveEntries(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 1 {
-		t.Fatalf("entries = %#v, want one", entries)
-	}
-	return entries[0]
-}
-
 func TestResolveLinkExplicitAssociationDoesNotNeedDiscovery(t *testing.T) {
 	fixture := defaultFixture()
-	fixture.live = false
+	fixture.rebootRequested = false
 	fixture.deviceNotReady = true
 	fixture.omitObservedSerial = true
 	fixture.bmhDPUNode = testDPUNodeName
@@ -48,7 +35,7 @@ func TestResolveLinkExplicitAssociationDoesNotNeedDiscovery(t *testing.T) {
 
 func TestResolveLinkExplicitAssociationWithMissingAgent(t *testing.T) {
 	fixture := defaultFixture()
-	fixture.live = false
+	fixture.rebootRequested = false
 	fixture.omitAgent = true
 	fixture.bmhDPUNode = testDPUNodeName
 	entry := resolveOne(t, fixture)
@@ -59,7 +46,7 @@ func TestResolveLinkExplicitAssociationWithMissingAgent(t *testing.T) {
 
 func TestResolveLinkAmbiguousAgentsStayUnattributed(t *testing.T) {
 	fixture := defaultFixture()
-	fixture.live = false
+	fixture.rebootRequested = false
 	objs := fixtureObjects(fixture)
 	objs = append(objs, &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": agentGVK.GroupVersion().String(),
@@ -78,7 +65,7 @@ func TestResolveLinkAmbiguousAgentsStayUnattributed(t *testing.T) {
 	}})
 	r, _ := newReconciler(t, objs...)
 
-	entries, err := r.resolveEntries(context.Background())
+	entries, err := r.resolveMappings(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +80,7 @@ func TestResolveLinkAmbiguousAgentsStayUnattributed(t *testing.T) {
 
 func TestResolveLinkAgentUnbound(t *testing.T) {
 	fixture := defaultFixture()
-	fixture.live = false
+	fixture.rebootRequested = false
 	fixture.agentUnbound = true
 	entry := resolveOne(t, fixture)
 	if mappedReason(&entry) != ReasonAgentUnbound || entry.Status.Cluster != "" {
@@ -106,7 +93,7 @@ func TestResolveLinkAgentUnbound(t *testing.T) {
 
 func TestResolveLinkExplicitAssociationBypassesFirmware(t *testing.T) {
 	fixture := defaultFixture()
-	fixture.live = false
+	fixture.rebootRequested = false
 	fixture.bmhDPUNode = testDPUNodeName
 	fixture.hfcSerial = unmappedTestSerial
 	r, _ := newReconcilerWithInterceptor(t, interceptor.Funcs{
@@ -118,7 +105,7 @@ func TestResolveLinkExplicitAssociationBypassesFirmware(t *testing.T) {
 		},
 	}, fixtureObjects(fixture)...)
 
-	entries, err := r.resolveEntries(context.Background())
+	entries, err := r.resolveMappings(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +119,7 @@ func TestResolveLinkExplicitAssociationBypassesFirmware(t *testing.T) {
 // observed serial.
 func TestResolveLinkExplicitAssociationDoesNotWaitForTheDevice(t *testing.T) {
 	fixture := defaultFixture()
-	fixture.live = false
+	fixture.rebootRequested = false
 	fixture.deviceNotReady = true
 	fixture.omitObservedSerial = true
 	fixture.bmhDPUNode = testDPUNodeName
@@ -196,7 +183,7 @@ func TestMappingAttributesAnAgentBoundFromAnotherNamespace(t *testing.T) {
 
 			obj := findMapping(t, c, testDeviceName)
 			if obj == nil {
-				t.Fatalf("mappings = %#v, want the DPU row", managedMappings(t, c))
+				t.Fatalf("entries = %#v, want the DPU row", managedMappings(t, c))
 			}
 			mapped := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionMapped)
 			if mapped.Status != metav1.ConditionTrue || mapped.Reason != ReasonSynced {

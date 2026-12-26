@@ -15,9 +15,9 @@ import (
 
 const secondDPUNodeName = "dpu-node-worker-2"
 
-// secondNodeListing is another live DPUNode that also lists the fixture device.
+// secondNodeListing is another DPUNode that also lists the fixture device.
 func secondNodeListing() *provisioningv1alpha1.DPUNode {
-	node := testLiveNode(secondDPUNodeName, testDeviceName, testFixtureSince)
+	node := testRebootRequestedNode(secondDPUNodeName, testDeviceName, testFixtureSince)
 	return &node
 }
 
@@ -41,7 +41,7 @@ func TestMappingNICModeCardBeforeProvisioning(t *testing.T) {
 		t.Fatalf("mappings = %#v, want the card row", managedMappings(t, c))
 	}
 	if obj.Status.DPUMode != testNICMode || obj.Status.DPUName != "" || obj.Status.DPUPhase != "" {
-		t.Fatalf("status = %#v, want mode nic and no installation", obj.Status)
+		t.Fatalf("status = %#v, want mode nic and no DPU", obj.Status)
 	}
 	if obj.Status.TenantNodeName != testNodeName || obj.Status.DPUNodeName != testDPUNodeName {
 		t.Fatalf("status = %#v, want the worker and the DPUNode", obj.Status)
@@ -90,7 +90,7 @@ func TestMappingExplicitAssociationOnADeviceListedByTwoDPUNodesIsAmbiguous(t *te
 // resolves.
 func TestMappingClearsAStaleNode(t *testing.T) {
 	fixture := defaultFixture()
-	fixture.live = false
+	fixture.rebootRequested = false
 	r, c := newReconciler(t, fixtureObjects(fixture)...)
 	reconcileMapping(t, r)
 	if obj := findMapping(t, c, testDeviceName); obj.Status.TenantNodeName != testNodeName {
@@ -131,11 +131,10 @@ func TestMappingClearsAStaleNode(t *testing.T) {
 	}
 }
 
-// Deleting the installation keeps the card's mapping; deleting the device
-// removes it.
+// Deleting the DPU keeps the card's mapping; deleting the device removes it.
 func TestMappingFollowsTheDeviceNotTheDPU(t *testing.T) {
 	fixture := defaultFixture()
-	fixture.live = false
+	fixture.rebootRequested = false
 	r, c := newReconciler(t, fixtureObjects(fixture)...)
 	reconcileMapping(t, r)
 	before := findMapping(t, c, testDeviceName)
@@ -174,8 +173,8 @@ func TestMappingHoldOnACardWithoutADPU(t *testing.T) {
 	}
 }
 
-// installationDPU is a DPU that installs the fixture device.
-func installationDPU(name string, created time.Time, deleting bool) provisioningv1alpha1.DPU {
+// dpuForDevice is a DPU that installs the fixture device.
+func dpuForDevice(name string, created time.Time, deleting bool) provisioningv1alpha1.DPU {
 	dpu := provisioningv1alpha1.DPU{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace:         testDPFNamespace,
@@ -194,9 +193,9 @@ func installationDPU(name string, created time.Time, deleting bool) provisioning
 	return dpu
 }
 
-// The installation a card shows never depends on list order: a DPU not being
-// deleted wins, then the newest, then the name.
-func TestSelectInstallationIgnoresListOrder(t *testing.T) {
+// The DPU a card shows never depends on list order: a DPU not being deleted
+// wins, then the newest, then the name.
+func TestSelectCurrentDPUIgnoresListOrder(t *testing.T) {
 	older := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	newer := older.Add(time.Hour)
 	for _, tc := range []struct {
@@ -205,32 +204,32 @@ func TestSelectInstallationIgnoresListOrder(t *testing.T) {
 		want string
 	}{{
 		name: "replacement wins over the deleting DPU",
-		dpus: []provisioningv1alpha1.DPU{installationDPU("a-old", older, true), installationDPU("b-new", newer, false)},
+		dpus: []provisioningv1alpha1.DPU{dpuForDevice("a-old", older, true), dpuForDevice("b-new", newer, false)},
 		want: "b-new",
 	}, {
-		name: "a live DPU wins even when the deleting one is newer",
-		dpus: []provisioningv1alpha1.DPU{installationDPU("a-live", older, false), installationDPU("b-deleting", newer, true)},
-		want: "a-live",
+		name: "a non-deleting DPU wins even when the deleting one is newer",
+		dpus: []provisioningv1alpha1.DPU{dpuForDevice("a-current", older, false), dpuForDevice("b-deleting", newer, true)},
+		want: "a-current",
 	}, {
-		name: "the newest of two live DPUs",
-		dpus: []provisioningv1alpha1.DPU{installationDPU("a-old", older, false), installationDPU("b-new", newer, false)},
+		name: "the newest of two non-deleting DPUs",
+		dpus: []provisioningv1alpha1.DPU{dpuForDevice("a-old", older, false), dpuForDevice("b-new", newer, false)},
 		want: "b-new",
 	}, {
 		name: "the newest of two deleting DPUs",
-		dpus: []provisioningv1alpha1.DPU{installationDPU("a-old", older, true), installationDPU("b-new", newer, true)},
+		dpus: []provisioningv1alpha1.DPU{dpuForDevice("a-old", older, true), dpuForDevice("b-new", newer, true)},
 		want: "b-new",
 	}, {
 		name: "the name breaks a tie",
-		dpus: []provisioningv1alpha1.DPU{installationDPU("a", older, false), installationDPU("b", older, false)},
+		dpus: []provisioningv1alpha1.DPU{dpuForDevice("a", older, false), dpuForDevice("b", older, false)},
 		want: "a",
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
 			forward := tc.dpus
 			reverse := []provisioningv1alpha1.DPU{tc.dpus[1], tc.dpus[0]}
 			for _, order := range [][]provisioningv1alpha1.DPU{forward, reverse} {
-				got := selectInstallation(order)
+				got := selectCurrentDPU(order)
 				if got == nil || got.Name != tc.want {
-					t.Fatalf("order %s, %s: installation = %v, want %s", order[0].Name, order[1].Name, got, tc.want)
+					t.Fatalf("order %s, %s: DPU = %v, want %s", order[0].Name, order[1].Name, got, tc.want)
 				}
 			}
 		})
@@ -248,10 +247,10 @@ func TestMappingShowsTheReplacementDPU(t *testing.T) {
 	} {
 		t.Run(tc.deleting, func(t *testing.T) {
 			fixture := defaultFixture()
-			fixture.live = false
+			fixture.rebootRequested = false
 			fixture.omitDPU = true
-			old := installationDPU(tc.deleting, older, true)
-			replacement := installationDPU(tc.replacement, older.Add(time.Hour), false)
+			old := dpuForDevice(tc.deleting, older, true)
+			replacement := dpuForDevice(tc.replacement, older.Add(time.Hour), false)
 			r, c := newReconciler(t, append(fixtureObjects(fixture), &old, &replacement)...)
 			for range 2 {
 				reconcileMapping(t, r)
@@ -271,7 +270,7 @@ func TestMappingDeviceNotReadyClearsTheAutomaticTarget(t *testing.T) {
 	for _, explicit := range []bool{false, true} {
 		t.Run(map[bool]string{false: "automatic", true: "explicit"}[explicit], func(t *testing.T) {
 			fixture := defaultFixture()
-			fixture.live = false
+			fixture.rebootRequested = false
 			if explicit {
 				fixture.bmhDPUNode = testDPUNodeName
 			}

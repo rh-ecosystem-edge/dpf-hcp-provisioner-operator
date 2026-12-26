@@ -22,7 +22,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
-"strconv"
+	"strconv"
 	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)

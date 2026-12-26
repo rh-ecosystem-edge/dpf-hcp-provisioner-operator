@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	operatorv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
-	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/hostmapping"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	// Mapping states, exposed as the Mapped condition reason. mappedCondition
-	// derives the condition status from the reason.
+	// Mapping states, exposed as the Mapped condition reason. setMapped derives
+	// the condition status from the reason.
 	ReasonSynced       = "Synced"
 	ReasonUnmapped     = "Unmapped"
 	ReasonAmbiguous    = "Ambiguous"
@@ -29,8 +29,12 @@ const (
 	ReasonNodeJoining  = "NodeJoining"
 )
 
-// SourceRef names a namespaced object the resolver selected.
-type SourceRef = types.NamespacedName
+const (
+	// BMHDPUNodeAnnotation is the explicit server association on a
+	// BareMetalHost. Its value is <namespace>/<name> of the DPUNode. A present
+	// but malformed value is invalid; it never enables the firmware fallback.
+	BMHDPUNodeAnnotation = "host.dpu.hcp.io/dpu-node"
+)
 
 const (
 	// NodeEffectHoldAnnotation arms and releases the node-effect hold on a
@@ -55,11 +59,66 @@ const (
 	ReasonWaitForExternalReboot = "WaitForExternalReboot"
 )
 
-// preferInstallation reports whether candidate should replace current: a DPU
+// NormalizeSerial trims whitespace and upper-cases a DPU serial so the host BMC
+// and DPF spellings compare equal.
+func NormalizeSerial(s string) string {
+	return strings.ToUpper(strings.TrimSpace(s))
+}
+
+// DPUNodeClaim reads the explicit association from a BMH. present reports
+// whether the annotation exists at all, so a caller can tell an absent
+// annotation (firmware fallback allowed) from a present but malformed one
+// (invalid, no fallback). The value must be <namespace>/<name>.
+func DPUNodeClaim(annotations map[string]string) (namespace, name string, present bool) {
+	value, present := annotations[BMHDPUNodeAnnotation]
+	if !present {
+		return "", "", false
+	}
+	value = strings.TrimSpace(value)
+	if strings.Count(value, "/") != 1 {
+		return "", "", true
+	}
+	namespace, name, _ = strings.Cut(value, "/")
+	namespace, name = strings.TrimSpace(namespace), strings.TrimSpace(name)
+	if namespace == "" || name == "" {
+		return "", "", true
+	}
+	return namespace, name, true
+}
+
+// NICSerials returns the normalized serials of the NIC firmware components.
+// Only component names prefixed with "nic:" count. The whole suffix is the
+// serial: HFC does not distinguish a real serial from an Ironic resource ID,
+// so callers must accept only an exact match to a serial observed on a
+// DPUDevice and never infer a card from a slot, a prefix or a sibling.
+func NICSerials(components []bmov1alpha1.FirmwareComponentStatus) []string {
+	var out []string
+	for _, component := range components {
+		if serial, ok := nicSerial(component.Component); ok {
+			out = append(out, serial)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// nicSerial parses one NIC firmware component name. The whole suffix is the
+// serial: HFC does not distinguish a real serial from an Ironic resource ID.
+func nicSerial(component string) (string, bool) {
+	name := strings.TrimSpace(component)
+	serial, ok := strings.CutPrefix(name, bmov1alpha1.NICComponentPrefix)
+	if !ok {
+		return "", false
+	}
+	serial = NormalizeSerial(serial)
+	return serial, serial != ""
+}
+
+// preferDPU reports whether candidate should replace current: a DPU that is
 // not being deleted wins, then the newer creation time, then the smaller name.
-func preferInstallation(candidate, current *provisioningv1alpha1.DPU) bool {
-	if candidateLive, currentLive := candidate.DeletionTimestamp.IsZero(), current.DeletionTimestamp.IsZero(); candidateLive != currentLive {
-		return candidateLive
+func preferDPU(candidate, current *provisioningv1alpha1.DPU) bool {
+	if candidate.DeletionTimestamp.IsZero() != current.DeletionTimestamp.IsZero() {
+		return candidate.DeletionTimestamp.IsZero()
 	}
 	if !candidate.CreationTimestamp.Equal(&current.CreationTimestamp) {
 		return current.CreationTimestamp.Before(&candidate.CreationTimestamp)
@@ -76,7 +135,7 @@ func applyHold(
 	obj.Status.HoldRef = nil
 	holdOutlivesDPU := false
 	if maintenance != nil {
-		ref := objectRef(maintenance)
+		ref := objectKey(maintenance)
 		obj.Status.HoldRef = mappedRef(provisioningv1alpha1.DPUNodeMaintenanceGroupVersionKind, &ref)
 		// The object outlives this DPU's delete only when another requestor
 		// keeps it alive; otherwise the DPU's own requestor goes with the DPU.
@@ -101,7 +160,7 @@ func (r *Reconciler) mapDevice(
 	ctx context.Context,
 	device *provisioningv1alpha1.DPUDevice,
 	dpu *provisioningv1alpha1.DPU,
-	listing []provisioningv1alpha1.DPUNode,
+	nodes []provisioningv1alpha1.DPUNode,
 ) (operatorv1alpha1.DPUHostMapping, error) {
 	obj := newMapping(device)
 	obj.Status.DPUMode = string(device.Status.DPUMode)
@@ -110,14 +169,14 @@ func (r *Reconciler) mapDevice(
 	if observed != "" {
 		obj.Status.Serial = observed
 	}
-	applyInstallation(&obj, dpu)
+	applyDPU(&obj, dpu)
 	var node *provisioningv1alpha1.DPUNode
-	if len(listing) == 1 {
-		node = &listing[0]
+	if len(nodes) == 1 {
+		node = &nodes[0]
 		obj.Status.DPUNodeName = node.Name
 	}
 
-	bmh, reason, detail, err := r.resolveBMH(ctx, device, observed, listing)
+	bmh, reason, detail, err := r.resolveBMH(ctx, device, observed, nodes)
 	if err != nil {
 		return operatorv1alpha1.DPUHostMapping{}, err
 	}
@@ -126,11 +185,11 @@ func (r *Reconciler) mapDevice(
 	} else if err := r.linkForBMH(ctx, &obj, bmh); err != nil {
 		return obj, err
 	}
-	finishEntry(&obj, node)
+	finishMapping(&obj, node)
 	return obj, nil
 }
 
-func applyInstallation(obj *operatorv1alpha1.DPUHostMapping, dpu *provisioningv1alpha1.DPU) {
+func applyDPU(obj *operatorv1alpha1.DPUHostMapping, dpu *provisioningv1alpha1.DPU) {
 	if dpu != nil {
 		obj.Status.DPUName = dpu.Name
 		obj.Status.DPUPhase = string(dpu.Status.Phase)
@@ -144,27 +203,29 @@ func observedSerial(device *provisioningv1alpha1.DPUDevice) string {
 	if device.Status.SerialNumber == nil {
 		return ""
 	}
-	return hostmapping.NormalizeSerial(*device.Status.SerialNumber)
+	return NormalizeSerial(*device.Status.SerialNumber)
 }
 
-func finishEntry(obj *operatorv1alpha1.DPUHostMapping, node *provisioningv1alpha1.DPUNode) {
+func finishMapping(obj *operatorv1alpha1.DPUHostMapping, node *provisioningv1alpha1.DPUNode) {
 	setCondition(obj, rebootCondition(node))
-	if mappedReason(obj) == "" {
-		setMapped(obj, ReasonSynced, "")
+	reason := mappedReason(obj)
+	if reason == "" {
+		reason = ReasonSynced
+		setMapped(obj, reason, "")
 	}
-	if obj.Status.TenantNodeName == "" && mappedReason(obj) == ReasonSynced {
+	if obj.Status.TenantNodeName == "" && reason == ReasonSynced {
 		// Do not mask an incomplete mapping with NodeJoining.
 		setMapped(obj, ReasonNodeJoining, "the Machine has no node yet")
 	}
 }
 
-// liveSince returns DPF's own request time: the DPUNode condition
-// RebootInProgress=True with reason WaitForExternalReboot, which the pinned
-// DPF sets together with the annotation. Any other state of that condition
-// (False/idle, another reason) is not a request time. The DPU's Rebooted=False
-// condition is not used: it stays on a Ready DPU and its time does not move on
-// a new request.
-func liveSince(node *provisioningv1alpha1.DPUNode) (metav1.Time, bool) {
+// externalRebootRequestTime returns DPF's own request time: the DPUNode
+// condition RebootInProgress=True with reason WaitForExternalReboot, which the
+// pinned DPF sets together with the annotation. Any other state of that
+// condition (False/idle, another reason) is not a request time. The DPU's
+// Rebooted=False condition is not used: it stays on a Ready DPU and its time
+// does not move on a new request.
+func externalRebootRequestTime(node *provisioningv1alpha1.DPUNode) (metav1.Time, bool) {
 	condition := meta.FindStatusCondition(node.Status.Conditions, string(provisioningv1alpha1.DPUNodeConditionRebootInProgress))
 	if condition == nil ||
 		condition.Status != metav1.ConditionTrue ||
@@ -177,7 +238,7 @@ func liveSince(node *provisioningv1alpha1.DPUNode) (metav1.Time, bool) {
 
 // Both host lookup paths use the same Agent and Machine references.
 func (r *Reconciler) linkForBMH(ctx context.Context, obj *operatorv1alpha1.DPUHostMapping, bmh *bmov1alpha1.BareMetalHost) error {
-	ref := objectRef(bmh)
+	ref := objectKey(bmh)
 	obj.Status.BareMetalHostRef = mappedRef(bmhGVK, &ref)
 	agents := newUnstructuredList(agentGVK)
 	if err := r.List(ctx, agents, client.InNamespace(bmh.Namespace), client.MatchingFields{agentBMHIndexField: bmh.Name}); err != nil {
@@ -188,16 +249,16 @@ func (r *Reconciler) linkForBMH(ctx context.Context, obj *operatorv1alpha1.DPUHo
 		setMapped(obj, ReasonAgentMissing, "no Agent is linked to the BareMetalHost")
 		return nil
 	case 1:
-		return r.bindAgent(ctx, obj, &agents.Items[0])
+		return r.linkAgent(ctx, obj, &agents.Items[0])
 	default:
 		setMapped(obj, ReasonAmbiguous, "more than one Agent is linked to the BareMetalHost")
 		return nil
 	}
 }
 
-// bindAgent attributes a resolved Agent: tenant first, then the machine chain.
-func (r *Reconciler) bindAgent(ctx context.Context, obj *operatorv1alpha1.DPUHostMapping, agent *unstructured.Unstructured) error {
-	agentRef := objectRef(agent)
+// linkAgent attributes a resolved Agent: tenant first, then the machine chain.
+func (r *Reconciler) linkAgent(ctx context.Context, obj *operatorv1alpha1.DPUHostMapping, agent *unstructured.Unstructured) error {
+	agentRef := objectKey(agent)
 	obj.Status.AgentRef = mappedRef(agentGVK, &agentRef)
 	// The namespace is not checked. On HyperShift the Agent lives in
 	// HostedCluster.spec.platform.agent.agentNamespace, often a shared hardware
@@ -208,28 +269,28 @@ func (r *Reconciler) bindAgent(ctx context.Context, obj *operatorv1alpha1.DPUHos
 		setMapped(obj, ReasonAgentUnbound, "Agent is not bound to a cluster")
 		return nil
 	}
-	return r.bindMachine(ctx, obj, agent)
+	return r.linkMachine(ctx, obj, agent)
 }
 
 // CAPA labels the Agent with the same namespaced AgentMachine reference
 // that CAPI writes to Machine.spec.infrastructureRef. We only display this
 // association and do not need to fetch the AgentMachine itself.
-func (r *Reconciler) bindMachine(ctx context.Context, obj *operatorv1alpha1.DPUHostMapping, agent *unstructured.Unstructured) error {
-	ref := infrastructureKey(agent)
+func (r *Reconciler) linkMachine(ctx context.Context, obj *operatorv1alpha1.DPUHostMapping, agent *unstructured.Unstructured) error {
+	ref := agentMachineKey(agent)
 	if ref.Name == "" {
 		setMapped(obj, ReasonInvalid, "Agent has no namespaced agentMachineRef")
 		return nil
 	}
-	agents, err := r.agentsForInfrastructure(ctx, ref)
+	agents, err := r.agentsForAgentMachine(ctx, ref)
 	if err != nil {
 		return err
 	}
-	if len(agents) != 1 || objectRef(&agents[0]) != objectRef(agent) {
+	if len(agents) != 1 || objectKey(&agents[0]) != objectKey(agent) {
 		setMapped(obj, ReasonAmbiguous, "AgentMachine reference does not identify a unique Agent")
 		return nil
 	}
 	machines := newUnstructuredList(machineGVK)
-	if err := r.List(ctx, machines, client.MatchingFields{infrastructureIndexField: ref.String()}); err != nil {
+	if err := r.List(ctx, machines, client.MatchingFields{agentMachineIndexField: ref.String()}); err != nil {
 		return err
 	}
 	switch len(machines.Items) {
@@ -243,9 +304,9 @@ func (r *Reconciler) bindMachine(ctx context.Context, obj *operatorv1alpha1.DPUH
 			setMapped(obj, ReasonInvalid, "Machine provider ID does not match the Agent")
 			return nil
 		}
-		machineRef := objectRef(machine)
-		infraGVK := schema.FromAPIVersionAndKind(nestedString(machine.Object, "spec", "infrastructureRef", "apiVersion"), agentMachineGK.Kind)
-		obj.Status.AgentMachineRef = mappedRef(infraGVK, &ref)
+		machineRef := objectKey(machine)
+		agentMachineGVK := schema.FromAPIVersionAndKind(nestedString(machine.Object, "spec", "infrastructureRef", "apiVersion"), agentMachineGK.Kind)
+		obj.Status.AgentMachineRef = mappedRef(agentMachineGVK, &ref)
 		obj.Status.MachineRef = mappedRef(machineGVK, &machineRef)
 		obj.Status.TenantNodeName = nestedString(machine.Object, "status", "nodeRef", "name")
 	default:
@@ -255,7 +316,7 @@ func (r *Reconciler) bindMachine(ctx context.Context, obj *operatorv1alpha1.DPUH
 }
 
 // setMapped records the Mapped condition. An empty reason means healthy until
-// finishEntry turns it into Synced.
+// finishMapping turns it into Synced.
 func setMapped(obj *operatorv1alpha1.DPUHostMapping, reason, detail string) {
 	status := metav1.ConditionFalse
 	switch reason {
@@ -318,7 +379,7 @@ func hfcOwnedByBMH(hfc *bmov1alpha1.HostFirmwareComponents, bmh *bmov1alpha1.Bar
 	return false
 }
 
-func objectRef(obj client.Object) SourceRef {
+func objectKey(obj client.Object) types.NamespacedName {
 	return client.ObjectKeyFromObject(obj)
 }
 
@@ -327,13 +388,13 @@ func HoldMaintenanceName(dpuNode string) string {
 	return dpuNode + HoldSuffix
 }
 
-// IsLiveRequest reports whether a DPUNode currently asks for an external host
-// reboot. DPF signals this with the external method plus the annotation on the
-// DPUNode; the administrator acknowledges the requested operation by
-// removing that annotation. DPF also sets RebootInProgress=True with reason
-// WaitForExternalReboot, but the annotation is what the recovery flow removes,
-// so it alone decides.
-func IsLiveRequest(node *provisioningv1alpha1.DPUNode) bool {
+// ExternalRebootRequested reports whether a DPUNode currently asks for an
+// external host reboot. DPF signals this with the external method plus the
+// annotation on the DPUNode; the administrator acknowledges the requested
+// operation by removing that annotation. DPF also sets
+// RebootInProgress=True with reason WaitForExternalReboot, but the annotation
+// is what the recovery flow removes, so it alone decides.
+func ExternalRebootRequested(node *provisioningv1alpha1.DPUNode) bool {
 	if node == nil || !node.DeletionTimestamp.IsZero() {
 		return false
 	}

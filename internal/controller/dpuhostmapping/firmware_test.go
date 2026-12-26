@@ -7,7 +7,6 @@ import (
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	operatorv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
-	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/hostmapping"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -41,19 +40,19 @@ func claimingBMH(name, namespace, node string, uid types.UID) *bmov1alpha1.BareM
 			Namespace: namespace,
 			UID:       uid,
 			Annotations: map[string]string{
-				hostmapping.BMHDPUNodeAnnotation: testDPFNamespace + "/" + node,
+				BMHDPUNodeAnnotation: testDPFNamespace + "/" + node,
 			},
 		},
 	}
 }
 
-func TestResolveEntriesDuplicateExplicitClaimsAreAmbiguous(t *testing.T) {
+func TestResolveMappingsDuplicateExplicitClaimsAreAmbiguous(t *testing.T) {
 	fixture := defaultFixture()
-	fixture.live = false
+	fixture.rebootRequested = false
 	fixture.bmhDPUNode = testDPUNodeName
 	extra := claimingBMH("other-host", fixture.hostNamespace, testDPUNodeName, types.UID("other-uid"))
 	r, _ := newReconciler(t, append(fixtureObjects(fixture), extra)...)
-	entries, err := r.resolveEntries(context.Background())
+	entries, err := r.resolveMappings(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,9 +65,9 @@ func TestResolveEntriesDuplicateExplicitClaimsAreAmbiguous(t *testing.T) {
 	}
 }
 
-func TestResolveEntriesAnnotatedBMHIsNotUsedForFirmwareFallback(t *testing.T) {
+func TestResolveMappingsAnnotatedBMHIsNotUsedForFirmwareFallback(t *testing.T) {
 	fixture := defaultFixture()
-	fixture.live = false
+	fixture.rebootRequested = false
 	// The BMH's firmware inventory matches the card, but its annotation names
 	// another node. Neither the claim nor the inventory may resolve this card.
 	fixture.bmhDPUNode = "another-node"
@@ -78,9 +77,9 @@ func TestResolveEntriesAnnotatedBMHIsNotUsedForFirmwareFallback(t *testing.T) {
 	}
 }
 
-func TestResolveEntriesHFCRequiresTheCurrentBMHOwner(t *testing.T) {
+func TestResolveMappingsHFCRequiresTheCurrentBMHOwner(t *testing.T) {
 	fixture := defaultFixture()
-	fixture.live = false
+	fixture.rebootRequested = false
 	fixture.hfcOwnerUID = "previous-bmh-uid"
 	entry := resolveOne(t, fixture)
 	if mappedReason(&entry) != ReasonUnmapped || entry.Status.BareMetalHostRef != nil {
@@ -88,12 +87,12 @@ func TestResolveEntriesHFCRequiresTheCurrentBMHOwner(t *testing.T) {
 	}
 }
 
-func TestResolveEntriesHFCArrivesLateAndDisappears(t *testing.T) {
+func TestResolveMappingsHFCArrivesLateAndDisappears(t *testing.T) {
 	fixture := defaultFixture()
-	fixture.live = false
+	fixture.rebootRequested = false
 	fixture.omitHFC = true
 	r, c := newReconciler(t, fixtureObjects(fixture)...)
-	entries, err := r.resolveEntries(context.Background())
+	entries, err := r.resolveMappings(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +108,7 @@ func TestResolveEntriesHFCArrivesLateAndDisappears(t *testing.T) {
 	if err := c.Create(context.Background(), hfc); err != nil {
 		t.Fatal(err)
 	}
-	entries, err = r.resolveEntries(context.Background())
+	entries, err = r.resolveMappings(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +119,7 @@ func TestResolveEntriesHFCArrivesLateAndDisappears(t *testing.T) {
 	if err := c.Delete(context.Background(), hfc); err != nil {
 		t.Fatal(err)
 	}
-	entries, err = r.resolveEntries(context.Background())
+	entries, err = r.resolveMappings(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,9 +128,9 @@ func TestResolveEntriesHFCArrivesLateAndDisappears(t *testing.T) {
 	}
 }
 
-func TestResolveEntriesSkipsDeletedBMHs(t *testing.T) {
+func TestResolveMappingsSkipsDeletedBMHs(t *testing.T) {
 	fixture := defaultFixture()
-	fixture.live = false
+	fixture.rebootRequested = false
 	fixture.omitBMH = true
 	fixture.omitHFC = true
 	now := metav1.Now()
@@ -146,7 +145,7 @@ func TestResolveEntriesSkipsDeletedBMHs(t *testing.T) {
 	}
 	hfc := firmwareFor(bmh, bmh.UID, "nic:"+fixture.serial)
 	r, _ := newReconciler(t, append(fixtureObjects(fixture), bmh, hfc)...)
-	entries, err := r.resolveEntries(context.Background())
+	entries, err := r.resolveMappings(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,9 +154,9 @@ func TestResolveEntriesSkipsDeletedBMHs(t *testing.T) {
 	}
 }
 
-func TestResolveEntriesOneCardsMatchDoesNotAttributeItsSibling(t *testing.T) {
+func TestResolveMappingsOneCardsMatchDoesNotAttributeItsSibling(t *testing.T) {
 	fixture := defaultFixture()
-	fixture.live = false
+	fixture.rebootRequested = false
 	r, c := newReconciler(t, fixtureObjects(fixture)...)
 
 	sibling := defaultFixture()
@@ -185,7 +184,7 @@ func TestResolveEntriesOneCardsMatchDoesNotAttributeItsSibling(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	entries, err := r.resolveEntries(context.Background())
+	entries, err := r.resolveMappings(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,13 +201,13 @@ func TestResolveEntriesOneCardsMatchDoesNotAttributeItsSibling(t *testing.T) {
 	}
 }
 
-func TestResolveEntriesExplicitTakeoverAndRemoval(t *testing.T) {
+func TestResolveMappingsExplicitTakeoverAndRemoval(t *testing.T) {
 	fixture := defaultFixture()
-	fixture.live = false
+	fixture.rebootRequested = false
 	takeover := claimingBMH("takeover-host", fixture.hostNamespace, testDPUNodeName, types.UID("takeover-uid"))
 	r, c := newReconciler(t, append(fixtureObjects(fixture), takeover)...)
 
-	entries, err := r.resolveEntries(context.Background())
+	entries, err := r.resolveMappings(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,11 +219,11 @@ func TestResolveEntriesExplicitTakeoverAndRemoval(t *testing.T) {
 	}
 
 	// Removing the explicit association returns the card to its firmware match.
-	delete(takeover.Annotations, hostmapping.BMHDPUNodeAnnotation)
+	delete(takeover.Annotations, BMHDPUNodeAnnotation)
 	if err := c.Update(context.Background(), takeover); err != nil {
 		t.Fatal(err)
 	}
-	entries, err = r.resolveEntries(context.Background())
+	entries, err = r.resolveMappings(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +232,7 @@ func TestResolveEntriesExplicitTakeoverAndRemoval(t *testing.T) {
 	}
 }
 
-func TestResolveEntriesResourceIDsAndPartialSerialsDoNotMatch(t *testing.T) {
+func TestResolveMappingsResourceIDsAndPartialSerialsDoNotMatch(t *testing.T) {
 	for _, components := range [][]string{
 		{"nic:NIC.Integrated.1-1-1"},
 		{"nic:MT2536600EM"},
@@ -241,7 +240,7 @@ func TestResolveEntriesResourceIDsAndPartialSerialsDoNotMatch(t *testing.T) {
 		{"bmc", "bios"},
 	} {
 		fixture := defaultFixture()
-		fixture.live = false
+		fixture.rebootRequested = false
 		fixture.hfcComponents = components
 		entry := resolveOne(t, fixture)
 		if mappedReason(&entry) != ReasonUnmapped || entry.Status.BareMetalHostRef != nil {
@@ -250,9 +249,9 @@ func TestResolveEntriesResourceIDsAndPartialSerialsDoNotMatch(t *testing.T) {
 	}
 }
 
-func TestResolveEntriesAgentChurnClearsTheWorker(t *testing.T) {
+func TestResolveMappingsAgentChurnClearsTheWorker(t *testing.T) {
 	fixture := defaultFixture()
-	fixture.live = false
+	fixture.rebootRequested = false
 	r, c := newReconciler(t, fixtureObjects(fixture)...)
 	agent := newUnstructured(agentGVK)
 	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testTenantNamespace, Name: fixture.agentName}, agent); err != nil {
@@ -261,7 +260,7 @@ func TestResolveEntriesAgentChurnClearsTheWorker(t *testing.T) {
 	if err := c.Delete(context.Background(), agent); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := r.resolveEntries(context.Background())
+	entries, err := r.resolveMappings(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,11 +277,11 @@ func TestBMHDPUNodeIndex(t *testing.T) {
 	if got := bmhDPUNodeIndex(bmh); got != nil {
 		t.Fatalf("absent annotation indexed as %q", got)
 	}
-	bmh.Annotations = map[string]string{hostmapping.BMHDPUNodeAnnotation: ""}
+	bmh.Annotations = map[string]string{BMHDPUNodeAnnotation: ""}
 	if got := bmhDPUNodeIndex(bmh); got != nil {
 		t.Fatalf("empty annotation indexed as %q", got)
 	}
-	bmh.Annotations[hostmapping.BMHDPUNodeAnnotation] = "dpf-operator-system/dpu-node-7"
+	bmh.Annotations[BMHDPUNodeAnnotation] = "dpf-operator-system/dpu-node-7"
 	if got := bmhDPUNodeIndex(bmh); len(got) != 1 || got[0] != "dpf-operator-system/dpu-node-7" {
 		t.Fatalf("index = %q, want the node namespace/name", got)
 	}
@@ -307,12 +306,12 @@ func TestHFCNICSerialIndex(t *testing.T) {
 // The annotation names a DPUNode namespace and name, so a same-named DPUNode
 // in another namespace does not affect the claim. The shadow DPUNode has no
 // DPUDevice, so it gets no row of its own.
-func TestResolveEntriesSameNamedDPUNodeInAnotherNamespaceIsIgnored(t *testing.T) {
+func TestResolveMappingsSameNamedDPUNodeInAnotherNamespaceIsIgnored(t *testing.T) {
 	fixture := defaultFixture()
 	fixture.bmhDPUNode = testDPUNodeName
 	fixture.shadowNode = true
 	r, _ := newReconciler(t, fixtureObjects(fixture)...)
-	entries, err := r.resolveEntries(context.Background())
+	entries, err := r.resolveMappings(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
