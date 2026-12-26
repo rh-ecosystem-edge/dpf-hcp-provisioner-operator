@@ -35,26 +35,30 @@ func (r *Reconciler) syncAll(ctx context.Context, enabled bool) error {
 	if err := r.List(ctx, &mappings); err != nil {
 		return err
 	}
+	if !enabled {
+		// The rows are already in hand; delete each one instead of
+		// re-reading it first.
+		errs := make([]error, 0, len(mappings.Items))
+		for i := range mappings.Items {
+			errs = append(errs, client.IgnoreNotFound(r.Delete(ctx, &mappings.Items[i],
+				client.Preconditions{UID: &mappings.Items[i].UID})))
+		}
+		return errors.Join(errs...)
+	}
+	var devices provisioningv1alpha1.DPUDeviceList
+	if err := r.List(ctx, &devices); err != nil {
+		return err
+	}
 	keys := sets.New[client.ObjectKey]()
 	for i := range mappings.Items {
 		keys.Insert(objectRef(&mappings.Items[i]))
 	}
-	if enabled {
-		var devices provisioningv1alpha1.DPUDeviceList
-		if err := r.List(ctx, &devices); err != nil {
-			return err
-		}
-		for i := range devices.Items {
-			keys.Insert(objectRef(&devices.Items[i]))
-		}
+	for i := range devices.Items {
+		keys.Insert(objectRef(&devices.Items[i]))
 	}
 	errs := make([]error, 0, len(keys))
 	for key := range keys {
-		if enabled {
-			errs = append(errs, r.syncDevice(ctx, key))
-		} else {
-			errs = append(errs, r.deleteMapping(ctx, key))
-		}
+		errs = append(errs, r.syncDevice(ctx, key))
 	}
 	return errors.Join(errs...)
 }
@@ -444,7 +448,10 @@ func (r *Reconciler) firmwareHost(ctx context.Context, device *provisioningv1alp
 	if err := r.List(ctx, &hfcs, client.MatchingFields{hfcNICSerialIndexField: serial}); err != nil {
 		return nil, "", "", err
 	}
-	var matches []*bmov1alpha1.BareMetalHost
+	// The serial index is built from status.components, so every inventory
+	// listed here already contains an exact match; the components are not
+	// rescanned.
+	var match *bmov1alpha1.BareMetalHost
 	for i := range hfcs.Items {
 		hfc := &hfcs.Items[i]
 		if !hfc.DeletionTimestamp.IsZero() {
@@ -463,17 +470,13 @@ func (r *Reconciler) firmwareHost(ctx context.Context, device *provisioningv1alp
 		if _, _, present := hostmapping.DPUNodeClaim(bmh.Annotations); present {
 			continue
 		}
-		if !hostmapping.HasNICSerial(hfc.Status.Components, serial) {
-			continue
+		if match != nil {
+			return nil, ReasonAmbiguous, "more than one BareMetalHost firmware inventory lists this serial", nil
 		}
-		matches = append(matches, bmh)
+		match = bmh
 	}
-	switch len(matches) {
-	case 0:
+	if match == nil {
 		return nil, ReasonUnmapped, "no BareMetalHost firmware inventory lists this serial", nil
-	case 1:
-		return matches[0], "", "", nil
-	default:
-		return nil, ReasonAmbiguous, "more than one BareMetalHost firmware inventory lists this serial", nil
 	}
+	return match, "", "", nil
 }

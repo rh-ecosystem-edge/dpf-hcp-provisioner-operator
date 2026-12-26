@@ -74,15 +74,6 @@ func nicSerial(component string) (string, bool) {
 	return serial, serial != ""
 }
 
-// HasNICSerial reports whether components contain an exact normalized match
-// for observedSerial. observedSerial must already be normalized and nonempty.
-func HasNICSerial(components []bmov1alpha1.FirmwareComponentStatus, observedSerial string) bool {
-	return slices.ContainsFunc(components, func(component bmov1alpha1.FirmwareComponentStatus) bool {
-		serial, ok := nicSerial(component.Component)
-		return ok && serial == observedSerial
-	})
-}
-
 // IsServed reports whether the cluster serves gvk. A no-match error means the
 // API is not installed and returns false; any other discovery error is
 // returned so the caller does not mistake an outage for a missing API.
