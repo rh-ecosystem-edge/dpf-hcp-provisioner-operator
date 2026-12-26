@@ -1,0 +1,71 @@
+{{- if and .Release.IsUpgrade (hasKey .Values.provisionerConfig "dpuHostMappingEnabled") }}
+{{- if not (kindIs "bool" .Values.provisionerConfig.dpuHostMappingEnabled) }}
+{{- fail "provisionerConfig.dpuHostMappingEnabled must be a boolean" }}
+{{- end }}
+{{- $name := printf "%s-mapping" (include "dpf-hcp-provisioner-operator.fullname" . | trunc 55 | trimSuffix "-") }}
+{{- $ns := include "dpf-hcp-provisioner-operator.namespace" . }}
+{{- $hook := dict "helm.sh/hook" "post-upgrade" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" }}
+{{/* Recreating the post-install config would discard user edits. Grant the
+     patch permission only to the upgrade hook, never to the controller. */}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+rules:
+  - apiGroups: ["provisioning.dpu.hcp.io"]
+    resources: ["dpfhcpprovisionerconfigs"]
+    resourceNames: ["default"]
+    verbs: ["patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $ns }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+    helm.sh/hook-weight: "1"
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 120
+  template:
+    spec:
+      serviceAccountName: {{ $name }}
+      restartPolicy: Never
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- include "dpf-hcp-provisioner-operator.placement" . | nindent 6 }}
+      containers:
+        - name: configure-mapping
+          image: {{ include "dpf-hcp-provisioner-operator.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/manager"]
+          args: ["--set-dpu-host-mapping-enabled={{ .Values.provisionerConfig.dpuHostMappingEnabled }}"]
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+{{- end }}

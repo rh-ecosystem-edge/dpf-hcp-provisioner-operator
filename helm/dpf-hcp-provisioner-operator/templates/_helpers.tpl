@@ -75,3 +75,31 @@ Image
 {{- printf "%s:%s" .Values.image.repository $tag }}
 {{- end }}
 {{- end }}
+
+{{/* Schedule the manager and the upgrade hook on the same pool. */}}
+{{- define "dpf-hcp-provisioner-operator.placement" -}}
+{{- if eq .Values.placement.target "master" }}
+nodeSelector:
+  "node-role.kubernetes.io/master": ""
+tolerations:
+  - key: "node-role.kubernetes.io/master"
+    operator: "Exists"
+    effect: "NoSchedule"
+{{- else if eq .Values.placement.target "worker" }}
+nodeSelector:
+  "node-role.kubernetes.io/worker": ""
+{{- else if eq .Values.placement.target "custom" }}
+{{- with .Values.nodeSelector }}
+nodeSelector:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.tolerations }}
+tolerations:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.affinity }}
+affinity:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- end }}

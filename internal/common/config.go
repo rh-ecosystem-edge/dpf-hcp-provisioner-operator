@@ -25,6 +25,7 @@ import (
 	provisioningv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -39,6 +40,7 @@ type OperatorConfig struct {
 	DPUServicesImagePullSecret string
 	OVSHugepagesSize           string
 	OVSHugepagesAmount         int32
+	DPUHostMappingEnabled      bool
 }
 
 // LoadOperatorConfigFromCR fetches the DPFHCPProvisionerConfig singleton CR.
@@ -63,6 +65,7 @@ func LoadOperatorConfigFromCR(ctx context.Context, c client.Client) (*OperatorCo
 		DPUServicesImagePullSecret: configCR.Spec.DPUServicesImagePullSecret,
 		OVSHugepagesSize:           configCR.Spec.OVSHugepagesSize,
 		OVSHugepagesAmount:         configCR.Spec.OVSHugepagesAmount,
+		DPUHostMappingEnabled:      ptr.Deref(configCR.Spec.DPUHostMappingEnabled, true),
 	}
 
 	logger.V(1).Info("Operator config loaded from CR",
@@ -71,8 +74,20 @@ func LoadOperatorConfigFromCR(ctx context.Context, c client.Client) (*OperatorCo
 		"manageDPUServiceTemplates", cfg.ManageDPUServiceTemplates,
 		"dpuServicesImagePullSecret", cfg.DPUServicesImagePullSecret,
 		"ovsHugepagesSize", cfg.OVSHugepagesSize,
-		"ovsHugepagesAmount", cfg.OVSHugepagesAmount)
+		"ovsHugepagesAmount", cfg.OVSHugepagesAmount,
+		"dpuHostMappingEnabled", cfg.DPUHostMappingEnabled)
 	return cfg, nil
+}
+
+// DPUHostMappingEnabled reports whether the DPU host mapping feature is
+// enabled. A missing config CR leaves it enabled: only an explicit false
+// disables it.
+func DPUHostMappingEnabled(ctx context.Context, c client.Client) (bool, error) {
+	cfg, err := LoadOperatorConfigFromCR(ctx, c)
+	if err != nil {
+		return false, err
+	}
+	return cfg == nil || cfg.DPUHostMappingEnabled, nil
 }
 
 // GetSingletonDPFOperatorConfig returns the single DPFOperatorConfig in the cluster.

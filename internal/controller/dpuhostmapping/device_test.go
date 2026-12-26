@@ -1,0 +1,335 @@
+package dpuhostmapping
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
+	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	operatorv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+const secondDPUNodeName = "dpu-node-worker-2"
+
+// secondNodeListing is another DPUNode that also lists the fixture device.
+func secondNodeListing() *provisioningv1alpha1.DPUNode {
+	node := testRebootRequestedNode(secondDPUNodeName, testDeviceName, testFixtureSince)
+	return &node
+}
+
+func deleteObject(t *testing.T, c client.Client, obj client.Object) {
+	t.Helper()
+	if err := c.Delete(context.Background(), obj); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A card in NIC mode is visible with its mode before any DPU exists.
+func TestMappingNICModeCardBeforeProvisioning(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.dpuMode = testNICMode
+	fixture.omitDPU = true
+	r, c := newReconciler(t, fixtureObjects(fixture)...)
+	reconcileMapping(t, r)
+
+	obj := findMapping(t, c, testDeviceName)
+	if obj == nil {
+		t.Fatalf("mappings = %#v, want the card row", managedMappings(t, c))
+	}
+	if obj.Status.DPUMode != testNICMode || obj.Status.DPUName != "" || obj.Status.DPUPhase != "" {
+		t.Fatalf("status = %#v, want mode nic and no DPU", obj.Status)
+	}
+	if obj.Status.TenantNodeName != testNodeName || obj.Status.DPUNodeName != testDPUNodeName {
+		t.Fatalf("status = %#v, want the worker and the DPUNode", obj.Status)
+	}
+}
+
+// A device listed by two DPUNodes has no single DPUNode. The membership is
+// ambiguous, so the card is not attributed. No DPUNode-only rows are created.
+func TestMappingDeviceListedByTwoDPUNodes(t *testing.T) {
+	r, c := newReconciler(t, append(fixtureObjects(defaultFixture()), secondNodeListing())...)
+	reconcileMapping(t, r)
+
+	obj := findMapping(t, c, testDeviceName)
+	if obj == nil {
+		t.Fatalf("mappings = %#v, want the card row", managedMappings(t, c))
+	}
+	if mapped := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionMapped); mapped.Reason != ReasonAmbiguous {
+		t.Fatalf("Mapped = %s (%s), want Ambiguous", mapped.Reason, mapped.Message)
+	}
+	if obj.Status.DPUNodeName != "" || obj.Status.TenantNodeName != "" || obj.Status.BareMetalHostRef != nil {
+		t.Fatalf("status = %#v, want no DPUNode, worker or host", obj.Status)
+	}
+	if rows := managedMappings(t, c); len(rows) != 1 {
+		t.Fatalf("mappings = %#v, want only the card row", rows)
+	}
+}
+
+// An explicit association on one of two DPUNodes that list the device cannot
+// be applied to the card without guessing, and it never falls back to
+// firmware inventory.
+func TestMappingExplicitAssociationOnADeviceListedByTwoDPUNodesIsAmbiguous(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.bmhDPUNode = testDPUNodeName
+	r, c := newReconciler(t, append(fixtureObjects(fixture), secondNodeListing())...)
+	reconcileMapping(t, r)
+
+	obj := findMapping(t, c, testDeviceName)
+	mapped := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionMapped)
+	if mapped.Reason != ReasonAmbiguous || obj.Status.TenantNodeName != "" || obj.Status.BareMetalHostRef != nil {
+		t.Fatalf("Mapped = %s, node %q, BMH %v; want Ambiguous with no drain target and no fallback",
+			mapped.Reason, obj.Status.TenantNodeName, obj.Status.BareMetalHostRef)
+	}
+}
+
+// A broken mapping clears the previous Node but keeps the references it still
+// resolves.
+func TestMappingClearsAStaleNode(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.rebootRequested = false
+	r, c := newReconciler(t, fixtureObjects(fixture)...)
+	reconcileMapping(t, r)
+	if obj := findMapping(t, c, testDeviceName); obj.Status.TenantNodeName != testNodeName {
+		t.Fatalf("node = %q, want %q", obj.Status.TenantNodeName, testNodeName)
+	}
+
+	// The Machine loses its Node: the chain resolves up to the Machine.
+	machine := newUnstructured(machineGVK)
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testTenantNamespace, Name: fixture.machineName}, machine); err != nil {
+		t.Fatal(err)
+	}
+	delete(machine.Object, "status")
+	if err := c.Update(context.Background(), machine); err != nil {
+		t.Fatal(err)
+	}
+	reconcileMapping(t, r)
+	obj := findMapping(t, c, testDeviceName)
+	if obj.Status.TenantNodeName != "" || obj.Status.MachineRef == nil || obj.Status.Cluster != testClusterName {
+		t.Fatalf("status = %#v, want no Node but the Machine and cluster kept", obj.Status)
+	}
+
+	// The serial leaves the firmware inventory: nothing after the device is kept.
+	var hfc bmov1alpha1.HostFirmwareComponents
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testTenantNamespace, Name: testBMHName}, &hfc); err != nil {
+		t.Fatal(err)
+	}
+	hfc.Status.Components = []bmov1alpha1.FirmwareComponentStatus{{Component: "nic:" + unmappedTestSerial}}
+	if err := c.Update(context.Background(), &hfc); err != nil {
+		t.Fatal(err)
+	}
+	reconcileMapping(t, r)
+	obj = findMapping(t, c, testDeviceName)
+	if mapped := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionMapped); mapped.Reason != ReasonUnmapped {
+		t.Fatalf("Mapped = %s, want Unmapped", mapped.Reason)
+	}
+	if obj.Status.TenantNodeName != "" || obj.Status.BareMetalHostRef != nil || obj.Status.MachineRef != nil || obj.Status.Cluster != "" {
+		t.Fatalf("status = %#v, want every link cleared", obj.Status)
+	}
+}
+
+// Deleting the DPU keeps the card's mapping; deleting the device removes it.
+func TestMappingFollowsTheDeviceNotTheDPU(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.rebootRequested = false
+	r, c := newReconciler(t, fixtureObjects(fixture)...)
+	reconcileMapping(t, r)
+	before := findMapping(t, c, testDeviceName)
+	if before == nil || before.Status.DPUName != testDPUName {
+		t.Fatalf("row = %#v, want the DPU named", before)
+	}
+
+	deleteObject(t, c, &provisioningv1alpha1.DPU{ObjectMeta: metav1.ObjectMeta{Namespace: testDPFNamespace, Name: testDPUName}})
+	reconcileMapping(t, r)
+	after := findMapping(t, c, testDeviceName)
+	if after == nil || after.UID != before.UID {
+		t.Fatalf("row = %#v, want the same object kept", after)
+	}
+	if after.Status.DPUName != "" || after.Status.TenantNodeName != testNodeName {
+		t.Fatalf("status = %#v, want the DPU cleared and the worker kept", after.Status)
+	}
+
+	deleteObject(t, c, &provisioningv1alpha1.DPUDevice{ObjectMeta: metav1.ObjectMeta{Namespace: testDPFNamespace, Name: testDeviceName}})
+	reconcileMapping(t, r)
+	if rows := managedMappings(t, c); len(rows) != 0 {
+		t.Fatalf("mappings = %#v, want none once the device is gone", rows)
+	}
+}
+
+// A hold belongs to the DPUNode and shows on its card even without a DPU.
+func TestMappingHoldOnACardWithoutADPU(t *testing.T) {
+	fixture := defaultFixture()
+	fixture.omitDPU = true
+	r, c := newReconciler(t, append(fixtureObjects(fixture), holdMaintenance(testDPUNodeName, "true"))...)
+	reconcileMapping(t, r)
+
+	obj := findMapping(t, c, testDeviceName)
+	hold := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionProvisioningOnHold)
+	if hold.Status != metav1.ConditionTrue || hold.Reason != operatorv1alpha1.DPUHostMappingReasonNodeEffectHold {
+		t.Fatalf("ProvisioningOnHold = %s/%s, want True/NodeEffectHold", hold.Status, hold.Reason)
+	}
+}
+
+// dpuForDevice is a DPU that installs the fixture device.
+func dpuForDevice(name string, created time.Time, deleting bool) provisioningv1alpha1.DPU {
+	dpu := provisioningv1alpha1.DPU{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace:         testDPFNamespace,
+			Name:              name,
+			UID:               types.UID("uid-" + name),
+			CreationTimestamp: metav1.NewTime(created),
+		},
+		Spec:   provisioningv1alpha1.DPUSpec{DPUNodeName: testDPUNodeName, DPUDeviceName: testDeviceName},
+		Status: provisioningv1alpha1.DPUStatus{Phase: provisioningv1alpha1.DPUPhase("phase-" + name)},
+	}
+	if deleting {
+		now := metav1.NewTime(created.Add(time.Hour))
+		dpu.DeletionTimestamp = &now
+		dpu.Finalizers = []string{"provisioning.dpu.nvidia.com/dpu-protection"}
+	}
+	return dpu
+}
+
+// The DPU a card shows never depends on list order: a DPU not being deleted
+// wins, then the newest, then the name.
+func TestSelectCurrentDPUIgnoresListOrder(t *testing.T) {
+	older := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	newer := older.Add(time.Hour)
+	for _, tc := range []struct {
+		name string
+		dpus []provisioningv1alpha1.DPU
+		want string
+	}{{
+		name: "replacement wins over the deleting DPU",
+		dpus: []provisioningv1alpha1.DPU{dpuForDevice("a-old", older, true), dpuForDevice("b-new", newer, false)},
+		want: "b-new",
+	}, {
+		name: "a non-deleting DPU wins even when the deleting one is newer",
+		dpus: []provisioningv1alpha1.DPU{dpuForDevice("a-current", older, false), dpuForDevice("b-deleting", newer, true)},
+		want: "a-current",
+	}, {
+		name: "the newest of two non-deleting DPUs",
+		dpus: []provisioningv1alpha1.DPU{dpuForDevice("a-old", older, false), dpuForDevice("b-new", newer, false)},
+		want: "b-new",
+	}, {
+		name: "the newest of two deleting DPUs",
+		dpus: []provisioningv1alpha1.DPU{dpuForDevice("a-old", older, true), dpuForDevice("b-new", newer, true)},
+		want: "b-new",
+	}, {
+		name: "the name breaks a tie",
+		dpus: []provisioningv1alpha1.DPU{dpuForDevice("a", older, false), dpuForDevice("b", older, false)},
+		want: "a",
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			forward := tc.dpus
+			reverse := []provisioningv1alpha1.DPU{tc.dpus[1], tc.dpus[0]}
+			for _, order := range [][]provisioningv1alpha1.DPU{forward, reverse} {
+				got := selectCurrentDPU(order)
+				if got == nil || got.Name != tc.want {
+					t.Fatalf("order %s, %s: DPU = %v, want %s", order[0].Name, order[1].Name, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// While a deleted DPU and its replacement coexist, the card row shows the
+// replacement whatever order the API lists them in, and keeps it on the next
+// run.
+func TestMappingShowsTheReplacementDPU(t *testing.T) {
+	older := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct{ deleting, replacement string }{
+		{deleting: "a-deleting", replacement: "b-replacement"},
+		{deleting: "b-deleting", replacement: "a-replacement"},
+	} {
+		t.Run(tc.deleting, func(t *testing.T) {
+			fixture := defaultFixture()
+			fixture.rebootRequested = false
+			fixture.omitDPU = true
+			old := dpuForDevice(tc.deleting, older, true)
+			replacement := dpuForDevice(tc.replacement, older.Add(time.Hour), false)
+			r, c := newReconciler(t, append(fixtureObjects(fixture), &old, &replacement)...)
+			for range 2 {
+				reconcileMapping(t, r)
+				obj := findMapping(t, c, testDeviceName)
+				if obj == nil || obj.Status.DPUName != tc.replacement || obj.Status.DPUPhase != "phase-"+tc.replacement {
+					t.Fatalf("row = %#v, want the replacement DPU", obj)
+				}
+			}
+		})
+	}
+}
+
+// Every automatic match needs a Ready device. A device that stops being Ready
+// loses the drain target with the explicit waiting message; an explicit BMH
+// association is not affected.
+func TestMappingDeviceNotReadyClearsTheAutomaticTarget(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		t.Run(map[bool]string{false: "automatic", true: "explicit"}[explicit], func(t *testing.T) {
+			fixture := defaultFixture()
+			fixture.rebootRequested = false
+			if explicit {
+				fixture.bmhDPUNode = testDPUNodeName
+			}
+			r, c := newReconciler(t, fixtureObjects(fixture)...)
+			reconcileMapping(t, r)
+			if obj := findMapping(t, c, testDeviceName); obj.Status.TenantNodeName != testNodeName {
+				t.Fatalf("status = %#v, want Synced to the worker first", obj.Status)
+			}
+
+			var device provisioningv1alpha1.DPUDevice
+			if err := c.Get(context.Background(), types.NamespacedName{Namespace: testDPFNamespace, Name: testDeviceName}, &device); err != nil {
+				t.Fatal(err)
+			}
+			device.Status.Conditions[0].Status = metav1.ConditionFalse
+			if err := c.Update(context.Background(), &device); err != nil {
+				t.Fatal(err)
+			}
+			reconcileMapping(t, r)
+
+			obj := findMapping(t, c, testDeviceName)
+			mapped := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionMapped)
+			if explicit {
+				if mapped.Reason != ReasonSynced || obj.Status.TenantNodeName != testNodeName {
+					t.Fatalf("Mapped = %s, node %q; want the explicit association unaffected", mapped.Reason, obj.Status.TenantNodeName)
+				}
+				return
+			}
+			if mapped.Status != metav1.ConditionFalse || mapped.Reason != ReasonUnmapped ||
+				mapped.Message != "waiting for the DPUDevice to be Ready with an observed serial" {
+				t.Fatalf("Mapped = %s/%s %q, want the waiting message", mapped.Status, mapped.Reason, mapped.Message)
+			}
+			if obj.Status.TenantNodeName != "" || obj.Status.Cluster != "" || obj.Status.BareMetalHostRef != nil {
+				t.Fatalf("status = %#v, want no drain target", obj.Status)
+			}
+		})
+	}
+}
+
+// A DPUNode that lists one device twice still has only that device's card row.
+func TestMappingDeviceListedTwiceBySameDPUNode(t *testing.T) {
+	objs := fixtureObjects(defaultFixture())
+	for _, obj := range objs {
+		if node, ok := obj.(*provisioningv1alpha1.DPUNode); ok {
+			node.Spec.DPUs = append(node.Spec.DPUs, provisioningv1alpha1.DPURef{Name: testDeviceName})
+		}
+	}
+	r, c := newReconciler(t, append(objs, holdMaintenance(testDPUNodeName, "true"))...)
+	reconcileMapping(t, r)
+
+	rows := managedMappings(t, c)
+	if len(rows) != 1 || rows[0].Name != testDeviceName {
+		t.Fatalf("mappings = %#v, want only the card row", rows)
+	}
+	obj := &rows[0]
+	if obj.Status.DPUNodeName != testDPUNodeName || obj.Status.TenantNodeName != testNodeName {
+		t.Fatalf("status = %#v, want the DPUNode and the worker", obj.Status)
+	}
+	if condition(t, obj, operatorv1alpha1.DPUHostMappingConditionRebootRequired).Status != metav1.ConditionTrue ||
+		condition(t, obj, operatorv1alpha1.DPUHostMappingConditionProvisioningOnHold).Status != metav1.ConditionTrue {
+		t.Fatalf("conditions = %#v, want the request and the hold on the card", obj.Status.Conditions)
+	}
+}

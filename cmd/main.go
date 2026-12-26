@@ -22,6 +22,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -44,6 +45,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
+	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	dpuservicev1alpha1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	operatorv1alpha1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	dpuprovisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
@@ -56,6 +58,7 @@ import (
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/bfocplookup"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/csrapproval"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/dpucluster"
+	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/dpuhostmapping"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/dpuservicetemplate"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/finalizer"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/hostedcluster"
@@ -84,11 +87,28 @@ func init() {
 	utilruntime.Must(hyperv1.AddToScheme(scheme))
 	utilruntime.Must(metallbv1beta1.AddToScheme(scheme))
 	utilruntime.Must(configv1.Install(scheme))
+	utilruntime.Must(bmov1alpha1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
+}
+
+// The Helm upgrade hook uses the operator image with a separate service
+// account. Patch only the requested field on the existing singleton.
+func setHostMapping(ctx context.Context, c crclient.Client, enabled bool) error {
+	cfg := &provisioningv1alpha1.DPFHCPProvisionerConfig{}
+	cfg.Name = provisioningv1alpha1.DefaultConfigName
+	patch := crclient.MergeFrom(cfg.DeepCopy())
+	cfg.Spec.DPUHostMappingEnabled = &enabled
+	return c.Patch(ctx, cfg, patch)
 }
 
 // nolint:gocyclo
 func main() {
+	var mappingSetting *bool
+	flag.Func("set-dpu-host-mapping-enabled", "Patch the mapping flag and exit.", func(value string) error {
+		enabled, err := strconv.ParseBool(value)
+		mappingSetting = &enabled
+		return err
+	})
 	var metricsAddr string
 	var metricsCertPath, metricsCertName, metricsCertKey string
 	var webhookCertPath, webhookCertName, webhookCertKey string
@@ -121,6 +141,18 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	if mappingSetting != nil {
+		c, err := crclient.New(ctrl.GetConfigOrDie(), crclient.Options{Scheme: scheme})
+		if err == nil {
+			err = setHostMapping(ctrl.SetupSignalHandler(), c, *mappingSetting)
+		}
+		if err != nil {
+			setupLog.Error(err, "unable to update the host mapping flag")
+			os.Exit(1)
+		}
+		return
+	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
@@ -218,6 +250,16 @@ func main() {
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "4ebdb3db.dpu.hcp.io",
+		// The mapping controller reads Agent and Machine as unstructured
+		// objects. Without this the client bypasses the informers it already
+		// runs and calls the apiserver on every reconcile.
+		NewClient: func(config *rest.Config, options crclient.Options) (crclient.Client, error) {
+			if options.Cache == nil {
+				options.Cache = &crclient.CacheOptions{}
+			}
+			options.Cache.Unstructured = true
+			return crclient.New(config, options)
+		},
 		Cache: cache.Options{
 			ByObject: map[crclient.Object]cache.ByObject{
 				&corev1.ConfigMap{}: {
@@ -361,6 +403,24 @@ func main() {
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "DPUServiceTemplate")
 		os.Exit(1)
+	}
+	// Mapping is optional, but its controller watches APIs owned by Metal3 and
+	// the agent/CAPI stack. Register it only when all of them are installed so
+	// an absent optional CRD does not stop the operator's other controllers.
+	if supported, err := dpuhostmapping.RequiredAPIsServed(mgr.GetRESTMapper()); err != nil {
+		setupLog.Error(err, "unable to discover DPU host mapping APIs")
+		os.Exit(1)
+	} else if supported {
+		setupLog.Info("DPU host mapping APIs found")
+		dpuHostMappingReconciler := &dpuhostmapping.Reconciler{
+			Client: client,
+		}
+		if err := dpuHostMappingReconciler.SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "DPUHostMapping")
+			os.Exit(1)
+		}
+	} else {
+		setupLog.Info("DPU host mapping APIs not found; controller disabled")
 	}
 	// +kubebuilder:scaffold:builder
 

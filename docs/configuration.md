@@ -97,14 +97,23 @@ The Helm chart automatically creates this CR with default values. You can custom
 kubectl patch dpfhcpconfig default --type merge -p '{"spec":{"blueFieldOCPLayerRepo":"quay.io/<user>/bluefield-ocp-layer"}}'
 ```
 
+On upgrade, Helm preserves the existing singleton. Set
+`--set provisionerConfig.dpuHostMappingEnabled=false` to disable mapping or
+`true` to enable it. When the key is present in the merged values, including
+values retained by `--reuse-values`, a post-upgrade Job patches only this
+field using the operator image. Omitting the key leaves the live setting
+unchanged. The Job requires an existing `default` config and fails if it is
+missing. Helm rollback does not undo the patch.
+
 ### Fields
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `spec.blueFieldOCPLayerRepo` | `string` | `quay.io/edge-infrastructure/bluefield-ocp` | Container registry repository for BlueField RHCOS OCP image layers. The operator queries this repo to find an image tag matching the OCP version. The lookup is skipped when `machineOSURL` is provided in the DPFHCPProvisioner spec. |
+| `spec.dpuHostMappingEnabled` | `bool` | `true` | Enables the DPU-to-host mapping feature: explicit BMH associations, the Metal3 firmware inventory fallback and the `DPUHostMapping` objects the console reads. When `false`, existing `DPUHostMapping` objects are deleted. |
 
 ### Behavior
 
 - If the `DPFHCPProvisionerConfig` CR does not exist, the operator will not reconcile any `DPFHCPProvisioner` CRs
 - The config is loaded on each reconciliation cycle, so changes take effect immediately
-- Deleting the config CR effectively makes the operator idle
+- A missing CR leaves the DPU host mapping feature enabled; only an explicit `dpuHostMappingEnabled: false` disables it
