@@ -73,8 +73,20 @@ type DPUDeploymentReference struct {
 	Namespace string `json:"namespace"`
 }
 
+// DPUSetReference identifies a standalone DPUSet used for provisioning.
+type DPUSetReference struct {
+	// Name is the name of the DPUSet CR.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+	// Namespace is the namespace of the DPUSet CR.
+	// +kubebuilder:validation:MinLength=1
+	Namespace string `json:"namespace"`
+}
+
 // DPFHCPProvisionerSpec defines the desired state of DPFHCPProvisioner
 // +kubebuilder:validation:XValidation:rule="self.controlPlaneAvailabilityPolicy != 'HighlyAvailable' || (has(self.virtualIP) && size(self.virtualIP) > 0)",message="virtualIP is required when controlPlaneAvailabilityPolicy is HighlyAvailable"
+// +kubebuilder:validation:XValidation:rule="has(self.dpuDeploymentRef) != has(self.dpuSetRef)",message="exactly one of dpuDeploymentRef or dpuSetRef must be set"
+// +kubebuilder:validation:XValidation:rule="has(self.dpuDeploymentRef) == has(oldSelf.dpuDeploymentRef)",message="the provisioning reference type is immutable"
 type DPFHCPProvisionerSpec struct {
 	// DPUClusterRef is a cross-namespace reference to a DPUCluster CR for validation and kubeconfig injection
 	// This field is immutable.
@@ -166,10 +178,16 @@ type DPFHCPProvisionerSpec struct {
 	FlannelEnabled *bool `json:"flannelEnabled,omitempty"`
 
 	// DPUDeploymentRef is a cross-namespace reference to a DPUDeployment CR for ignition generation
-	// This field is used for ignition generation to retrieve DPU flavor information
+	// This field is used for ignition generation to retrieve DPU flavor and BFB information.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="dpuDeploymentRef is immutable"
-	// +required
+	// +optional
 	DPUDeploymentRef *DPUDeploymentReference `json:"dpuDeploymentRef,omitempty"`
+
+	// DPUSetRef is a standalone DPUSet reference for ignition generation.
+	// The DPUSet must specify a DPUFlavor and BFB in its DPU template.
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="dpuSetRef is immutable"
+	// +optional
+	DPUSetRef *DPUSetReference `json:"dpuSetRef,omitempty"`
 
 	// MachineOSURL is the URL for the DPU machine OS image to be used in the ignition configuration
 	// This URL replaces the default OS image URL in the HyperShift-generated ignition

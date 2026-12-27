@@ -105,7 +105,7 @@ spec:
               dpuDeploymentRef:
                 description: |-
                   DPUDeploymentRef is a cross-namespace reference to a DPUDeployment CR for ignition generation
-                  This field is used for ignition generation to retrieve DPU flavor information
+                  This field is used for ignition generation to retrieve DPU flavor and BFB information.
                 properties:
                   name:
                     description: Name is the name of the DPUDeployment CR
@@ -119,6 +119,26 @@ spec:
                 type: object
                 x-kubernetes-validations:
                 - message: dpuDeploymentRef is immutable
+                  rule: self == oldSelf
+              dpuSetRef:
+                description: |-
+                  DPUSetRef is a standalone DPUSet reference for ignition generation.
+                  The DPUSet must specify a DPUFlavor and BFB in its DPU template.
+                properties:
+                  name:
+                    description: Name is the name of the DPUSet CR.
+                    minLength: 1
+                    type: string
+                  namespace:
+                    description: Namespace is the namespace of the DPUSet CR.
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                - namespace
+                type: object
+                x-kubernetes-validations:
+                - message: dpuSetRef is immutable
                   rule: self == oldSelf
               etcdStorageClass:
                 description: |-
@@ -305,7 +325,6 @@ spec:
             required:
             - baseDomain
             - dpuClusterRef
-            - dpuDeploymentRef
             - ocpReleaseImage
             - pullSecretRef
             - sshKeySecretRef
@@ -315,6 +334,10 @@ spec:
                 HighlyAvailable
               rule: self.controlPlaneAvailabilityPolicy != 'HighlyAvailable' || (has(self.virtualIP)
                 && size(self.virtualIP) > 0)
+            - message: exactly one of dpuDeploymentRef or dpuSetRef must be set
+              rule: has(self.dpuDeploymentRef) != has(self.dpuSetRef)
+            - message: the provisioning reference type is immutable
+              rule: has(self.dpuDeploymentRef) == has(oldSelf.dpuDeploymentRef)
           status:
             description: DPFHCPProvisionerStatus defines the observed state of DPFHCPProvisioner
             properties:

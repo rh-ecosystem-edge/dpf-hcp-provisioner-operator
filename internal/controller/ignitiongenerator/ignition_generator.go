@@ -47,6 +47,7 @@ import (
 	igntypes "github.com/coreos/ignition/v2/config/v3_4/types"
 	dpuservicev1alpha1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	operatorv1alpha1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
+	dpuprovisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	hyperv1 "github.com/openshift/hypershift/api/hypershift/v1beta1"
 	provisioningv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
 	operatorcommon "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/common"
@@ -610,17 +611,41 @@ func (ig *IgnitionGenerator) downloadHCPIgnition(ctx context.Context, cr *provis
 	return nil, fmt.Errorf("all %d token candidate(s) rejected by ignition server at %s", len(tokens), ignitionURL)
 }
 
-// getDPUDeployment fetches the DPUDeployment CR referenced by the provisioner
-func (ig *IgnitionGenerator) getDPUDeployment(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner) (*dpuservicev1alpha1.DPUDeployment, error) {
-	dpuDeployment := &dpuservicev1alpha1.DPUDeployment{}
-	deploymentKey := types.NamespacedName{
-		Name:      cr.Spec.DPUDeploymentRef.Name,
-		Namespace: cr.Spec.DPUDeploymentRef.Namespace,
+// ProvisioningArtifacts identify the BFB and DPUFlavor for a bf.cfg template.
+type ProvisioningArtifacts struct {
+	Namespace string
+	BFB       string
+	Flavor    string
+}
+
+// ResolveProvisioningArtifacts reads the referenced provisioning object's BFB and flavor.
+func ResolveProvisioningArtifacts(ctx context.Context, c client.Reader, spec *provisioningv1alpha1.DPFHCPProvisionerSpec) (ProvisioningArtifacts, error) {
+	if ref := spec.DPUSetRef; ref != nil {
+		key := types.NamespacedName{Namespace: ref.Namespace, Name: ref.Name}
+		var set dpuprovisioningv1alpha1.DPUSet
+		if err := c.Get(ctx, key, &set); err != nil {
+			return ProvisioningArtifacts{}, fmt.Errorf("getting DPUSet %s: %w", key, err)
+		}
+		template := set.Spec.DPUTemplate.Spec
+		artifacts := ProvisioningArtifacts{Namespace: ref.Namespace, Flavor: ptr.Deref(template.DPUFlavor, "")}
+		if template.BFB != nil {
+			artifacts.BFB = template.BFB.Name
+		}
+		return artifacts, nil
 	}
-	if err := ig.Client.Get(ctx, deploymentKey, dpuDeployment); err != nil {
-		return nil, fmt.Errorf("failed to get DPUDeployment: %w", err)
+	if ref := spec.DPUDeploymentRef; ref != nil {
+		key := types.NamespacedName{Namespace: ref.Namespace, Name: ref.Name}
+		var deployment dpuservicev1alpha1.DPUDeployment
+		if err := c.Get(ctx, key, &deployment); err != nil {
+			return ProvisioningArtifacts{}, fmt.Errorf("getting DPUDeployment %s: %w", key, err)
+		}
+		return ProvisioningArtifacts{
+			Namespace: ref.Namespace,
+			BFB:       ptr.Deref(deployment.Spec.DPUs.BFB, ""),
+			Flavor:    ptr.Deref(deployment.Spec.DPUs.Flavor, ""),
+		}, nil
 	}
-	return dpuDeployment, nil
+	return ProvisioningArtifacts{}, nil
 }
 
 // buildTargetIgnition builds the target ignition with HCP ignition + DPF modifications
@@ -756,24 +781,21 @@ func (ig *IgnitionGenerator) createOrUpdateConfigMap(ctx context.Context, cr *pr
 	labels := map[string]string{
 		BfcfgTemplateLabel: "true",
 	}
-	var bfbName, flavorName, deploymentNamespace string
-	if cr.Spec.DPUDeploymentRef != nil {
-		dpuDeployment, err := ig.getDPUDeployment(ctx, cr)
-		if err != nil {
-			return fmt.Errorf("failed to get DPUDeployment for BFB name: %w", err)
-		}
-		bfbName = ptr.Deref(dpuDeployment.Spec.DPUs.BFB, "")
-		flavorName = ptr.Deref(dpuDeployment.Spec.DPUs.Flavor, "")
-		deploymentNamespace = cr.Spec.DPUDeploymentRef.Namespace
+	artifacts, err := ResolveProvisioningArtifacts(ctx, ig.Client, &cr.Spec)
+	if err != nil {
+		return err
+	}
+	if cr.Spec.DPUSetRef != nil && (artifacts.BFB == "" || artifacts.Flavor == "") {
+		return fmt.Errorf("DPUSet %s/%s must specify a BFB and DPUFlavor", cr.Spec.DPUSetRef.Namespace, cr.Spec.DPUSetRef.Name)
 	}
 	// Always set all six; DPF reads a missing one as "".
 	annotations := map[string]string{
 		BfcfgTemplateClusterNameAnnotation:        cr.Spec.DPUClusterRef.Name,
 		BfcfgTemplateClusterNamespaceAnnotation:   cr.Spec.DPUClusterRef.Namespace,
-		BfcfgTemplateBFBNameAnnotation:            bfbName,
-		BfcfgTemplateBFBNamespaceAnnotation:       deploymentNamespace,
-		BfcfgTemplateDPUFlavorNameAnnotation:      flavorName,
-		BfcfgTemplateDPUFlavorNamespaceAnnotation: deploymentNamespace,
+		BfcfgTemplateBFBNameAnnotation:            artifacts.BFB,
+		BfcfgTemplateBFBNamespaceAnnotation:       artifacts.Namespace,
+		BfcfgTemplateDPUFlavorNameAnnotation:      artifacts.Flavor,
+		BfcfgTemplateDPUFlavorNamespaceAnnotation: artifacts.Namespace,
 		bfcfgTemplateMachineOSURLAnnotation:       machineOSURL,
 		BfcfgTemplateOCPReleaseImageAnnotation:    cr.Spec.OCPReleaseImage,
 	}

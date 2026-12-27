@@ -49,7 +49,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 		Expect(dpuprovisioningv1alpha1.AddToScheme(scheme)).To(Succeed())
 	})
 
-	Describe("dpuDeploymentToRequests", func() {
+	Describe("provisioningSourceToRequests", func() {
 		It("should map to the DPFHCPProvisioner referencing the DPUDeployment", func() {
 			provisioner := &provisioningv1alpha1.DPFHCPProvisioner{
 				ObjectMeta: metav1.ObjectMeta{
@@ -82,7 +82,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 				Build()
 
 			r := &DPFHCPProvisionerReconciler{Client: fakeClient}
-			requests := r.dpuDeploymentToRequests(context.TODO(), dd)
+			requests := r.provisioningSourceToRequests(context.TODO(), dd)
 
 			Expect(requests).To(HaveLen(1))
 			Expect(requests[0].NamespacedName).To(Equal(types.NamespacedName{
@@ -123,7 +123,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 				Build()
 
 			r := &DPFHCPProvisionerReconciler{Client: fakeClient}
-			requests := r.dpuDeploymentToRequests(context.TODO(), dd)
+			requests := r.provisioningSourceToRequests(context.TODO(), dd)
 
 			Expect(requests).To(BeEmpty())
 		})
@@ -156,7 +156,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 				Build()
 
 			r := &DPFHCPProvisionerReconciler{Client: fakeClient}
-			requests := r.dpuDeploymentToRequests(context.TODO(), dd)
+			requests := r.provisioningSourceToRequests(context.TODO(), dd)
 
 			Expect(requests).To(BeEmpty())
 		})
@@ -193,7 +193,7 @@ var _ = Describe("DPUDeployment Watch", func() {
 				Build()
 
 			r := &DPFHCPProvisionerReconciler{Client: fakeClient}
-			requests := r.dpuDeploymentToRequests(context.TODO(), dd)
+			requests := r.provisioningSourceToRequests(context.TODO(), dd)
 
 			Expect(requests).To(BeEmpty())
 		})

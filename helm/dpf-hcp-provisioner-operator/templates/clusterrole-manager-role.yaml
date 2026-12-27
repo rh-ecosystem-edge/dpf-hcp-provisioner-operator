@@ -171,6 +171,7 @@ rules:
       - provisioning.dpu.nvidia.com
     resources:
       - dpus
+      - dpusets
     verbs:
       - get
       - list

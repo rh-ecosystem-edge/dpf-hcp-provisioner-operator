@@ -835,6 +835,29 @@ var _ = Describe("createOrUpdateConfigMap", func() {
 		}))
 	}
 
+	It("should annotate ignition with the artifacts of a standalone DPUSet", func() {
+		const namespace = "passthrough-provisioning"
+		cr.Spec.DPUDeploymentRef = nil
+		cr.Spec.DPUSetRef = &provisioningv1alpha1.DPUSetReference{Name: "zt-passthrough", Namespace: namespace}
+		set := &dpuprovisioningv1alpha1.DPUSet{
+			ObjectMeta: metav1.ObjectMeta{Name: cr.Spec.DPUSetRef.Name, Namespace: namespace},
+			Spec: dpuprovisioningv1alpha1.DPUSetSpec{DPUTemplate: dpuprovisioningv1alpha1.DPUTemplate{
+				Spec: dpuprovisioningv1alpha1.DPUTemplateSpec{
+					BFB:       &dpuprovisioningv1alpha1.BFBReference{Name: "bf-bundle"},
+					DPUFlavor: ptr.To("flavor-zt-passthrough"),
+				},
+			}},
+		}
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(set).Build()
+		ig := NewIgnitionGenerator(fakeClient, scheme, record.NewFakeRecorder(10))
+
+		liveIgnition := ignition.NewEmptyIgnition(testIgnitionVersion)
+		Expect(ig.createOrUpdateConfigMap(ctx, cr, liveIgnition, cr.Spec.MachineOSURL, dpfNamespace)).To(Succeed())
+		cm := &corev1.ConfigMap{}
+		Expect(fakeClient.Get(ctx, cmKey(), cm)).To(Succeed())
+		expectAnnotations(cm, "bf-bundle", "flavor-zt-passthrough", namespace)
+	})
+
 	It("should create the ConfigMap in the DPFOperatorConfig namespace", func() {
 		deployment := newTestDPUDeployment(cr)
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(deployment).Build()

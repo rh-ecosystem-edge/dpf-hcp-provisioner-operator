@@ -12,6 +12,12 @@ spec:
     name: dpu-cluster-sample
     namespace: dpf-operator-system
 
+  # Use dpuSetRef with the same name and namespace fields for a standalone DPUSet.
+  # Set exactly one provisioning reference. The standalone DPUSet must name a BFB and DPUFlavor.
+  dpuDeploymentRef:
+    name: dpudeployment
+    namespace: dpf-operator-system
+
   # Base domain for hosted cluster DNS
   baseDomain: clusters.example.com
 
