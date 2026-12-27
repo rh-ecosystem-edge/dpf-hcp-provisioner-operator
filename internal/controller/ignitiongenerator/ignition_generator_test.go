@@ -39,6 +39,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	igntypes "github.com/coreos/ignition/v2/config/v3_4/types"
+	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/google/go-containerregistry/pkg/name"
 	dpuservicev1alpha1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	operatorv1alpha1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	dpuprovisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
@@ -108,6 +110,7 @@ func newTestScheme() *runtime.Scheme {
 // controlPlaneNamespace for the test CR
 const testCPNamespace = "clusters-doca"
 const testIgnitionVersion = "3.4.0"
+const testMachineOSURL = "quay.io/test/ocp-layer@sha256:deadbeef"
 
 const testTargetIgnitionPath = "/var/target.ign"
 const testDPUAgentUnitName = "dpu-agent.service"
@@ -673,7 +676,7 @@ var _ = Describe("buildLiveIgnition", func() {
 	It("should produce live ignition with embedded target at /var/target.ign", func() {
 		targetIgnition := ignition.NewEmptyIgnition("3.4.0")
 		hcpJSON, _ := json.Marshal(ignition.NewEmptyIgnition("3.4.0"))
-		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, false, false, false, false)
+		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, false, false, false, false, testMachineOSURL)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Ignition.Version).To(Equal(testIgnitionVersion))
 
@@ -712,6 +715,27 @@ var _ = Describe("buildLiveIgnition", func() {
 		Expect(*flavorFile.Mode).To(Equal(0644))
 		Expect(*flavorFile.Contents.Source).To(Equal("data:;base64,{{ .DPUFlavorYAML | b64enc }}"))
 		Expect(flavorFile.Contents.Compression).To(BeNil(), "DPF must substitute the template before decoding")
+		Expect(*envFile.Contents.Source).To(ContainSubstring("MachineOSURL=" + testMachineOSURL))
+	})
+
+	It("should keep a MachineOSURL fragment inside the environment data URI", func() {
+		targetIgnition := ignition.NewEmptyIgnition("3.4.0")
+		hcpJSON, _ := json.Marshal(ignition.NewEmptyIgnition("3.4.0"))
+		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, false, false, true, false, "https://example.com/img#release")
+		Expect(err).NotTo(HaveOccurred())
+
+		var envFile *igntypes.File
+		for i := range result.Storage.Files {
+			if result.Storage.Files[i].Path == dpfEnvironmentIgnitionPath {
+				envFile = &result.Storage.Files[i]
+				break
+			}
+		}
+		Expect(envFile).NotTo(BeNil())
+		Expect(*envFile.Contents.Source).NotTo(ContainSubstring("#"))
+		decoded, err := url.PathUnescape(strings.TrimPrefix(*envFile.Contents.Source, "data:,"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(decoded).To(ContainSubstring("MachineOSURL=https://example.com/img#release\nBFBRegistryURL={{.BFBRegistryURL}}\n"))
 	})
 
 	DescribeTable("should always embed the bootstrap kubeconfig template",
@@ -719,7 +743,7 @@ var _ = Describe("buildLiveIgnition", func() {
 			targetIgnition := ignition.NewEmptyIgnition("3.4.0")
 			hcpJSON, err := json.Marshal(ignition.NewEmptyIgnition("3.4.0"))
 			Expect(err).NotTo(HaveOccurred())
-			result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, zeroTrust, true, false, false)
+			result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, zeroTrust, true, false, false, testMachineOSURL)
 			Expect(err).NotTo(HaveOccurred())
 
 			var kubeconfigs []igntypes.File
@@ -746,7 +770,7 @@ var _ = Describe("buildLiveIgnition", func() {
 		}
 		hcpJSON, _ := json.Marshal(hcpIgnition)
 
-		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, false, false, false, false)
+		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, false, false, false, false, testMachineOSURL)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Passwd.Users).To(HaveLen(1))
 		Expect(result.Passwd.Users[0].Name).To(Equal("core"))
@@ -755,7 +779,7 @@ var _ = Describe("buildLiveIgnition", func() {
 	It("should work when HCP ignition has no passwd", func() {
 		targetIgnition := ignition.NewEmptyIgnition("3.4.0")
 		hcpJSON, _ := json.Marshal(ignition.NewEmptyIgnition("3.4.0"))
-		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, false, false, false, false)
+		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, false, false, false, false, testMachineOSURL)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Passwd.Users).To(BeEmpty())
 	})
@@ -763,7 +787,7 @@ var _ = Describe("buildLiveIgnition", func() {
 	It("should return error for invalid HCP JSON", func() {
 		targetIgnition := ignition.NewEmptyIgnition("3.4.0")
 
-		_, err := ig.buildLiveIgnition(targetIgnition, []byte("invalid"), false, false, false, false)
+		_, err := ig.buildLiveIgnition(targetIgnition, []byte("invalid"), false, false, false, false, testMachineOSURL)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("failed to parse HCP ignition for passwd"))
 	})
@@ -773,7 +797,7 @@ var _ = Describe("buildLiveIgnition", func() {
 			targetIgnition := ignition.NewEmptyIgnition("3.4.0")
 			hcpJSON, err := json.Marshal(ignition.NewEmptyIgnition("3.4.0"))
 			Expect(err).NotTo(HaveOccurred())
-			result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, zeroTrust, true, bfbRegistryURLTemplate, false)
+			result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, zeroTrust, true, bfbRegistryURLTemplate, false, testMachineOSURL)
 			Expect(err).NotTo(HaveOccurred())
 
 			var envFile *igntypes.File
@@ -1019,5 +1043,110 @@ var _ = Describe("GenerateIgnition", func() {
 		cond := meta.FindStatusCondition(cr.Status.Conditions, provisioningv1alpha1.IgnitionConfigured)
 		Expect(cond).NotTo(BeNil())
 		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	})
+})
+
+// fakeDigestResolver implements bfocplookup.DigestResolver for testing
+type fakeDigestResolver struct {
+	digest string
+	err    error
+	called bool
+}
+
+func (f *fakeDigestResolver) ResolveDigest(_ context.Context, _ name.Reference, _ authn.Keychain) (string, error) {
+	f.called = true
+	if f.err != nil {
+		return "", f.err
+	}
+	return f.digest, nil
+}
+
+func newTestPullSecret(namespace string) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "pull-secret", Namespace: namespace},
+		Data: map[string][]byte{
+			".dockerconfigjson": []byte(`{"auths":{"quay.io":{"auth":"dXNlcjpwYXNz"}}}`),
+		},
+	}
+}
+
+var _ = Describe("pinMachineOSURLDigest", func() {
+	var (
+		ctx    context.Context
+		scheme *runtime.Scheme
+		cr     *provisioningv1alpha1.DPFHCPProvisioner
+	)
+
+	BeforeEach(func() {
+		ctx = context.TODO()
+		scheme = newTestScheme()
+		cr = newTestProvisioner()
+		cr.Spec.PullSecretRef.Name = "pull-secret"
+	})
+
+	It("should resolve a tag-based URL to a digest-pinned reference", func() {
+		fakeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(cr, newTestPullSecret(cr.Namespace)).
+			Build()
+		resolver := &fakeDigestResolver{digest: "sha256:abc123"}
+		ig := &IgnitionGenerator{Client: fakeClient, DigestResolver: resolver}
+
+		pinned, err := ig.pinMachineOSURLDigest(ctx, cr, "quay.io/edge-infrastructure/bluefield-ocp:4.22.7")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pinned).To(Equal("quay.io/edge-infrastructure/bluefield-ocp@sha256:abc123"))
+		Expect(resolver.called).To(BeTrue())
+	})
+
+	It("should return digest-pinned URLs unchanged without a registry call", func() {
+		fakeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(cr, newTestPullSecret(cr.Namespace)).
+			Build()
+		resolver := &fakeDigestResolver{}
+		ig := &IgnitionGenerator{Client: fakeClient, DigestResolver: resolver}
+
+		pinned, err := ig.pinMachineOSURLDigest(ctx, cr, "quay.io/edge-infrastructure/bluefield-ocp@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pinned).To(Equal("quay.io/edge-infrastructure/bluefield-ocp@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+		Expect(resolver.called).To(BeFalse())
+	})
+
+	It("should return non-OCI URLs unchanged", func() {
+		fakeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(cr, newTestPullSecret(cr.Namespace)).
+			Build()
+		resolver := &fakeDigestResolver{}
+		ig := &IgnitionGenerator{Client: fakeClient, DigestResolver: resolver}
+
+		pinned, err := ig.pinMachineOSURLDigest(ctx, cr, "https://example.com/rhcos-image")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pinned).To(Equal("https://example.com/rhcos-image"))
+		Expect(resolver.called).To(BeFalse())
+	})
+
+	It("should fail when the pull secret is missing", func() {
+		fakeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(cr).
+			Build()
+		ig := &IgnitionGenerator{Client: fakeClient, DigestResolver: &fakeDigestResolver{digest: "sha256:abc123"}}
+
+		_, err := ig.pinMachineOSURLDigest(ctx, cr, "quay.io/edge-infrastructure/bluefield-ocp:4.22.7")
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("pull secret"))
+	})
+
+	It("should fail when the registry lookup fails", func() {
+		fakeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(cr, newTestPullSecret(cr.Namespace)).
+			Build()
+		ig := &IgnitionGenerator{Client: fakeClient, DigestResolver: &fakeDigestResolver{err: fmt.Errorf("connection refused")}}
+
+		_, err := ig.pinMachineOSURLDigest(ctx, cr, "quay.io/edge-infrastructure/bluefield-ocp:4.22.7")
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("connection refused"))
 	})
 })

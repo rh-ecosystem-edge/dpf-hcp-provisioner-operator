@@ -2,6 +2,8 @@ package live
 
 import (
 	"embed"
+	"net/url"
+	"strings"
 
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/ignition/content"
 )
@@ -18,8 +20,9 @@ const nl = "%0A" // URL-encoded newline for data URIs
 // controls whether the dpu-agent bootstrap kubeconfig template is embedded;
 // bfbRegistryURLTemplate controls whether the BFBRegistryURL environment
 // template parameter is included; caTrustBundleTemplate independently controls
-// whether the CA template is included for supported DPF versions.
-func NewProvider(zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrustBundleTemplate bool) *content.EmbeddedProvider {
+// whether the CA template is included for supported DPF versions. machineOSURL
+// is passed to the install script, which deploys it before first boot.
+func NewProvider(zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrustBundleTemplate bool, machineOSURL string) *content.EmbeddedProvider {
 	f := func(name string) []byte { return content.EmbedFile(filesFS, "files/"+name) }
 
 	dpuMode := "trusted"
@@ -32,7 +35,8 @@ func NewProvider(zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrust
 		"DPUNamespace={{.DPUNamespace}}" + nl +
 		"DPUUID={{.DPUUID}}" + nl +
 		"DPUMode=" + dpuMode + nl +
-		"ControlPlaneMTU={{.ControlPlaneMTU}}" + nl
+		"ControlPlaneMTU={{.ControlPlaneMTU}}" + nl +
+		"MachineOSURL=" + escapeDataURIValue(machineOSURL) + nl
 	// DPF only populates BFBRegistryURL for Redfish installs, independently of security mode.
 	if bfbRegistryURLTemplate {
 		envSource += "BFBRegistryURL={{.BFBRegistryURL}}" + nl
@@ -94,4 +98,9 @@ func NewProvider(zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrust
 		Files:     files,
 		SystemdFS: &systemdFS,
 	}
+}
+
+// escapeDataURIValue percent-encodes a value so chars like '#' stay inside the data URI.
+func escapeDataURIValue(v string) string {
+	return strings.ReplaceAll(url.PathEscape(v), "%2F", "/")
 }
