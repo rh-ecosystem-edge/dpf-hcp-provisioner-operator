@@ -105,6 +105,11 @@ func NewProvider(zeroTrust bool) *content.EmbeddedProvider {
 				ContentSource: f("report-machineosurl.py"),
 			},
 			{
+				Path:          "/usr/local/bin/dpu-image-store-check.sh",
+				Mode:          0755,
+				ContentSource: f("dpu-image-store-check.sh"),
+			},
+			{
 				Path:          "/etc/modules-load.d/br_netfilter.conf",
 				Mode:          0644,
 				ContentSource: "data:,br_netfilter"},
