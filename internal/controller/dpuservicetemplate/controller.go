@@ -239,7 +239,8 @@ func (r *DPUServiceTemplateReconciler) templateToNamespace(_ context.Context, ob
 }
 
 // dpuDeploymentToNamespace maps a DPUDeployment event to reconcile requests for
-// DPUCluster namespaces of provisioners whose DPUCluster it targets.
+// DPUCluster namespaces of provisioners whose DPUCluster it targets, plus its own
+// namespace when it references templates there.
 func (r *DPUServiceTemplateReconciler) dpuDeploymentToNamespace(ctx context.Context, obj client.Object) []reconcile.Request {
 	dpuDeployment, ok := obj.(*dpuservicev1alpha1.DPUDeployment)
 	if !ok {
@@ -255,6 +256,14 @@ func (r *DPUServiceTemplateReconciler) dpuDeploymentToNamespace(ctx context.Cont
 
 	seenNamespacesSet := make(map[string]struct{})
 	var requests []reconcile.Request
+	// Templates it references are kept even if it targets no DPUCluster or the
+	// provisioner is gone, so clean them up once it stops using them.
+	if len(dpuDeployment.Spec.Services) > 0 {
+		seenNamespacesSet[dpuDeployment.Namespace] = struct{}{}
+		requests = append(requests, reconcile.Request{
+			NamespacedName: types.NamespacedName{Name: dpuDeployment.Namespace},
+		})
+	}
 	for i := range provisioners.Items {
 		p := &provisioners.Items[i]
 		ns := p.Spec.DPUClusterRef.Namespace

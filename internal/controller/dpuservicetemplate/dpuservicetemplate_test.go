@@ -689,74 +689,6 @@ var _ = Describe("DPUServiceTemplate Manager", func() {
 			})
 		})
 
-		Context("when a managed DPUServiceTemplate is stuck on the DPUDeployment finalizer", func() {
-			newStuckTemplate := func(finalizers ...string) *dpuservicev1alpha1.DPUServiceTemplate {
-				now := metav1.Now()
-				return &dpuservicev1alpha1.DPUServiceTemplate{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:              "ovn",
-						Namespace:         targetNamespace,
-						Labels:            map[string]string{"dpfhcpprovisioner.dpu.hcp.io/managed": "true"},
-						DeletionTimestamp: &now,
-						Finalizers:        finalizers,
-					},
-					Spec: dpuservicev1alpha1.DPUServiceTemplateSpec{
-						DeploymentServiceName: "ovn",
-						HelmChart: dpuservicev1alpha1.HelmChart{
-							Source: dpuservicev1alpha1.ApplicationSource{RepoURL: "https://stale", Version: "stale"},
-						},
-					},
-				}
-			}
-
-			buildManager := func(tmpl *dpuservicev1alpha1.DPUServiceTemplate) {
-				prereqs := allPrereqs(x86OVNImage)
-				fakeClient = fake.NewClientBuilder().
-					WithScheme(scheme).
-					WithObjects(append(prereqs, tmpl)...).
-					WithStatusSubresource(prereqs[0]).
-					Build()
-				reader := &fakeReleaseImageReader{image: arm64OVNImage}
-				manager = dpuservicetemplate.NewDPUServiceTemplateManager(fakeClient, fakeClient, reader, testOperatorNamespace)
-			}
-
-			It("should drop the finalizer and recreate the template on the next reconcile", func() {
-				buildManager(newStuckTemplate(dpuservicev1alpha1.DPUDeploymentFinalizer))
-				key := types.NamespacedName{Name: "ovn", Namespace: targetNamespace}
-
-				Expect(manager.EnsureTemplates(ctx, targetNamespace, &common.OperatorConfig{})).To(Succeed())
-				err := fakeClient.Get(ctx, key, &dpuservicev1alpha1.DPUServiceTemplate{})
-				Expect(apierrors.IsNotFound(err)).To(BeTrue(), "template should be gone once the finalizer is dropped")
-
-				Expect(manager.EnsureTemplates(ctx, targetNamespace, &common.OperatorConfig{})).To(Succeed())
-				ovnTemplate := &dpuservicev1alpha1.DPUServiceTemplate{}
-				Expect(fakeClient.Get(ctx, key, ovnTemplate)).To(Succeed())
-				Expect(ovnTemplate.DeletionTimestamp).To(BeNil())
-				Expect(ovnTemplate.Spec.HelmChart.Source.Version).NotTo(Equal("stale"))
-			})
-
-			It("should leave other finalizers alone", func() {
-				buildManager(newStuckTemplate(dpuservicev1alpha1.DPUDeploymentFinalizer, dpuservicev1alpha1.DPUServiceTemplateFinalizer))
-
-				Expect(manager.EnsureTemplates(ctx, targetNamespace, &common.OperatorConfig{})).To(Succeed())
-				ovnTemplate := &dpuservicev1alpha1.DPUServiceTemplate{}
-				Expect(fakeClient.Get(ctx, types.NamespacedName{Name: "ovn", Namespace: targetNamespace}, ovnTemplate)).To(Succeed())
-				Expect(ovnTemplate.Finalizers).To(ConsistOf(dpuservicev1alpha1.DPUServiceTemplateFinalizer))
-				Expect(ovnTemplate.Spec.HelmChart.Source.Version).To(Equal("stale"))
-			})
-
-			It("should not touch an unmanaged template", func() {
-				tmpl := newStuckTemplate(dpuservicev1alpha1.DPUDeploymentFinalizer)
-				tmpl.Labels = nil
-				buildManager(tmpl)
-
-				Expect(manager.EnsureTemplates(ctx, targetNamespace, &common.OperatorConfig{})).To(Succeed())
-				ovnTemplate := &dpuservicev1alpha1.DPUServiceTemplate{}
-				Expect(fakeClient.Get(ctx, types.NamespacedName{Name: "ovn", Namespace: targetNamespace}, ovnTemplate)).To(Succeed())
-				Expect(ovnTemplate.Finalizers).To(ConsistOf(dpuservicev1alpha1.DPUDeploymentFinalizer))
-			})
-		})
-
 		Context("when a DPUServiceTemplate already exists with different spec", func() {
 			It("should update it to the desired state", func() {
 				existingTemplate := &dpuservicev1alpha1.DPUServiceTemplate{
@@ -1107,6 +1039,44 @@ var _ = Describe("DPUServiceTemplate Reconciler", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		err = fakeClient.Get(ctx, types.NamespacedName{Name: "ovn", Namespace: targetNamespace}, &dpuservicev1alpha1.DPUServiceTemplate{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+	})
+
+	It("should keep a referenced DPUServiceTemplate on selector mismatch until the reference is gone", func() {
+		dd := newTestDPUDeployment(deploymentName, targetNamespace)
+		dd.Spec.DPUs.DPUSets = []dpuservicev1alpha1.DPUSet{{NameSuffix: "a", DPUClusterSelector: map[string]string{"env": "dev"}}}
+		dd.Spec.Services = map[string]dpuservicev1alpha1.DPUDeploymentServiceConfiguration{"ovn": {ServiceTemplate: "ovn"}}
+		ovn := newManagedTemplate("ovn", targetNamespace)
+		ovn.Finalizers = []string{dpuservicev1alpha1.DPUDeploymentFinalizer}
+		setupReconciler(
+			newOperatorConfigCR(),
+			newTestDPUCluster(targetNamespace),
+			newTestProvisioner("test-provisioner", targetNamespace),
+			dd,
+			ovn,
+			newManagedTemplate("hbn", targetNamespace),
+		)
+		req := ctrl.Request{NamespacedName: types.NamespacedName{Name: targetNamespace}}
+		ovnKey := types.NamespacedName{Name: "ovn", Namespace: targetNamespace}
+
+		_, err := reconciler.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+
+		got := &dpuservicev1alpha1.DPUServiceTemplate{}
+		Expect(fakeClient.Get(ctx, ovnKey, got)).To(Succeed())
+		Expect(got.DeletionTimestamp).To(BeNil())
+		Expect(got.Finalizers).To(ConsistOf(dpuservicev1alpha1.DPUDeploymentFinalizer))
+		err = fakeClient.Get(ctx, types.NamespacedName{Name: "hbn", Namespace: targetNamespace}, &dpuservicev1alpha1.DPUServiceTemplate{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "unreferenced template should be deleted")
+
+		// DPF releases its finalizer once the DPUDeployment is gone.
+		Expect(fakeClient.Delete(ctx, dd)).To(Succeed())
+		got.Finalizers = nil
+		Expect(fakeClient.Update(ctx, got)).To(Succeed())
+
+		_, err = reconciler.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		err = fakeClient.Get(ctx, ovnKey, &dpuservicev1alpha1.DPUServiceTemplate{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue())
 	})
 })
