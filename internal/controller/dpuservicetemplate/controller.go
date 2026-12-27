@@ -141,12 +141,13 @@ func (r *DPUServiceTemplateReconciler) SetupWithManager(mgr ctrl.Manager) error 
 			handler.EnqueueRequestsFromMapFunc(r.provisionerToNamespace),
 		).
 		Watches(
+			// DPF looks up templates in the DPUDeployment's own namespace
 			&dpuservicev1alpha1.DPUDeployment{},
-			handler.EnqueueRequestsFromMapFunc(r.dpuDeploymentToNamespace),
+			handler.EnqueueRequestsFromMapFunc(r.objectToNamespace),
 		).
 		Watches(
 			&dpuprovisioningv1alpha1.DPUCluster{},
-			handler.EnqueueRequestsFromMapFunc(r.templateToNamespace),
+			handler.EnqueueRequestsFromMapFunc(r.objectToNamespace),
 			// dpuClusterSelector matches on labels, so only label changes matter
 			builder.WithPredicates(dpuClusterPredicate()),
 		).
@@ -170,7 +171,7 @@ func (r *DPUServiceTemplateReconciler) SetupWithManager(mgr ctrl.Manager) error 
 		).
 		Watches(
 			&dpuservicev1alpha1.DPUServiceTemplate{},
-			handler.EnqueueRequestsFromMapFunc(r.templateToNamespace),
+			handler.EnqueueRequestsFromMapFunc(r.objectToNamespace),
 		).
 		Complete(r)
 }
@@ -229,61 +230,14 @@ func (r *DPUServiceTemplateReconciler) allProvisionerDPUClusterNamespaces(ctx co
 	return requests
 }
 
-// templateToNamespace maps a DPUServiceTemplate or DPUCluster event to a reconcile request.
+// objectToNamespace maps a DPUServiceTemplate, DPUCluster or DPUDeployment event
+// to a reconcile request for its namespace.
 // This controller reconciles all templates in a namespace at once, so the reconcile
 // key is the namespace name (not an individual template name).
-func (r *DPUServiceTemplateReconciler) templateToNamespace(_ context.Context, obj client.Object) []reconcile.Request {
+func (r *DPUServiceTemplateReconciler) objectToNamespace(_ context.Context, obj client.Object) []reconcile.Request {
 	return []reconcile.Request{
 		{NamespacedName: types.NamespacedName{Name: obj.GetNamespace()}},
 	}
-}
-
-// dpuDeploymentToNamespace maps a DPUDeployment event to reconcile requests for
-// DPUCluster namespaces of provisioners whose DPUCluster it targets, plus its own
-// namespace when it references templates there.
-func (r *DPUServiceTemplateReconciler) dpuDeploymentToNamespace(ctx context.Context, obj client.Object) []reconcile.Request {
-	dpuDeployment, ok := obj.(*dpuservicev1alpha1.DPUDeployment)
-	if !ok {
-		return nil
-	}
-	log := logf.FromContext(ctx)
-
-	var provisioners provisioningv1alpha1.DPFHCPProvisionerList
-	if err := r.List(ctx, &provisioners); err != nil {
-		log.Error(err, "Failed to list DPFHCPProvisioners for DPUDeployment watch")
-		return nil
-	}
-
-	seenNamespacesSet := make(map[string]struct{})
-	var requests []reconcile.Request
-	// Templates it references are kept even if it targets no DPUCluster or the
-	// provisioner is gone, so clean them up once it stops using them.
-	if len(dpuDeployment.Spec.Services) > 0 {
-		seenNamespacesSet[dpuDeployment.Namespace] = struct{}{}
-		requests = append(requests, reconcile.Request{
-			NamespacedName: types.NamespacedName{Name: dpuDeployment.Namespace},
-		})
-	}
-	for i := range provisioners.Items {
-		p := &provisioners.Items[i]
-		ns := p.Spec.DPUClusterRef.Namespace
-		if _, ok := seenNamespacesSet[ns]; ok {
-			continue
-		}
-		targets, err := common.DPUDeploymentTargetsProvisioner(ctx, r.Client, dpuDeployment, p)
-		if err != nil {
-			log.V(1).Info("Cannot check DPUDeployment targeting", "provisioner", p.Name, "error", err)
-			continue
-		}
-		if !targets {
-			continue
-		}
-		seenNamespacesSet[ns] = struct{}{}
-		requests = append(requests, reconcile.Request{
-			NamespacedName: types.NamespacedName{Name: ns},
-		})
-	}
-	return requests
 }
 
 func overridesConfigMapPredicate(operatorNamespace string) predicate.Predicate {

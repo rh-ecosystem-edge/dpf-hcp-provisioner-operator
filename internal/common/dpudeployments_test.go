@@ -75,12 +75,15 @@ func TestDiscoverDPUDeployments(t *testing.T) {
 	cluster := &dpuprovisioningv1alpha1.DPUCluster{ObjectMeta: metav1.ObjectMeta{
 		Name: "doca", Namespace: "dpf", Labels: map[string]string{"env": "prod"},
 	}}
+	otherNamespace := dpuDeployment("other-namespace", ptr.To("f"), nil)
+	otherNamespace.Namespace = "other"
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		cluster,
 		dpuDeployment("no-selector", ptr.To("f"), nil),
 		dpuDeployment("match", ptr.To("f"), nil, map[string]string{"env": "prod"}),
 		dpuDeployment("no-match", ptr.To("f"), nil, map[string]string{"env": "dev"}),
 		dpuDeployment("flavor-template", nil, ptr.To("tpl")),
+		otherNamespace,
 	).Build()
 	cr := &provisioningv1alpha1.DPFHCPProvisioner{Spec: provisioningv1alpha1.DPFHCPProvisionerSpec{
 		DPUClusterRef: provisioningv1alpha1.DPUClusterReference{Name: "doca", Namespace: "dpf"},

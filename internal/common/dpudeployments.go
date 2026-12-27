@@ -44,19 +44,10 @@ func DPUDeploymentTargetsCluster(d *dpuservicev1alpha1.DPUDeployment, clusterLab
 	return false
 }
 
-// DPUDeploymentTargetsProvisioner reports whether a DPUDeployment's DPUs can
-// join the CR's DPUCluster.
-func DPUDeploymentTargetsProvisioner(ctx context.Context, c client.Client, d *dpuservicev1alpha1.DPUDeployment, cr *provisioningv1alpha1.DPFHCPProvisioner) (bool, error) {
-	dpuCluster := &dpuprovisioningv1alpha1.DPUCluster{}
-	key := types.NamespacedName{Name: cr.Spec.DPUClusterRef.Name, Namespace: cr.Spec.DPUClusterRef.Namespace}
-	if err := c.Get(ctx, key, dpuCluster); err != nil {
-		return false, fmt.Errorf("failed to get DPUCluster %s: %w", key, err)
-	}
-	return DPUDeploymentTargetsCluster(d, dpuCluster.Labels), nil
-}
-
 // DiscoverDPUDeployments returns the DPUDeployments whose DPUs can join the
-// CR's DPUCluster, skipping deleting ones.
+// CR's DPUCluster, skipping deleting ones. Only the DPUCluster's namespace is
+// searched: we create the DPUServiceTemplates there, and DPF looks them up in
+// the DPUDeployment's own namespace.
 func DiscoverDPUDeployments(ctx context.Context, c client.Client, cr *provisioningv1alpha1.DPFHCPProvisioner) ([]dpuservicev1alpha1.DPUDeployment, error) {
 	dpuCluster := &dpuprovisioningv1alpha1.DPUCluster{}
 	key := types.NamespacedName{Name: cr.Spec.DPUClusterRef.Name, Namespace: cr.Spec.DPUClusterRef.Namespace}
@@ -65,7 +56,7 @@ func DiscoverDPUDeployments(ctx context.Context, c client.Client, cr *provisioni
 	}
 
 	list := &dpuservicev1alpha1.DPUDeploymentList{}
-	if err := c.List(ctx, list); err != nil {
+	if err := c.List(ctx, list, client.InNamespace(key.Namespace)); err != nil {
 		return nil, fmt.Errorf("failed to list DPUDeployments: %w", err)
 	}
 
