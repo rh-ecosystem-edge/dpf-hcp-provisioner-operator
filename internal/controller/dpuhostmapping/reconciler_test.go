@@ -1,18 +1,69 @@
 package dpuhostmapping
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	provisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	operatorv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 )
+
+func testRESTMapper(gvks ...schema.GroupVersionKind) meta.RESTMapper {
+	mapper := meta.NewDefaultRESTMapper(nil)
+	for _, gvk := range gvks {
+		mapper.Add(gvk, meta.RESTScopeNamespace)
+	}
+	return mapper
+}
+
+func TestRequiredAPIsServed(t *testing.T) {
+	required := []schema.GroupVersionKind{
+		bmov1alpha1.GroupVersion.WithKind("BareMetalHost"),
+		bmov1alpha1.GroupVersion.WithKind("HostFirmwareComponents"),
+		agentGVK,
+		machineGVK,
+	}
+	tests := []struct {
+		name      string
+		mapper    meta.RESTMapper
+		supported bool
+		wantErr   bool
+	}{
+		{name: "all APIs served", mapper: testRESTMapper(required...), supported: true},
+		{name: "Agent API missing", mapper: testRESTMapper(required[0], required[1], required[3])},
+		{name: "BareMetalHost API missing", mapper: testRESTMapper(required[1], required[2], required[3])},
+		{name: "HostFirmwareComponents API missing", mapper: testRESTMapper(required[0], required[2], required[3])},
+		{name: "Machine API missing", mapper: testRESTMapper(required[:3]...)},
+		{name: "discovery error", mapper: failingRESTMapper{}, wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			supported, err := RequiredAPIsServed(test.mapper)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, test.wantErr)
+			}
+			if supported != test.supported {
+				t.Fatalf("supported = %v, want %v", supported, test.supported)
+			}
+		})
+	}
+}
+
+type failingRESTMapper struct {
+	meta.RESTMapper
+}
+
+func (failingRESTMapper) RESTMapping(schema.GroupKind, ...string) (*meta.RESTMapping, error) {
+	return nil, errors.New("discovery unavailable")
+}
 
 // The controller repairs metadata, so a metadata-only edit must enqueue it.
 // Its own status writes must not, or the watch would loop.

@@ -375,11 +375,18 @@ func main() {
 		setupLog.Error(err, "unable to create controller", "controller", "DPUServiceTemplate")
 		os.Exit(1)
 	}
-	if err := (&dpuhostmapping.Reconciler{
-		Client: client,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "DPUHostMapping")
+	if supported, err := dpuhostmapping.RequiredAPIsServed(mgr.GetRESTMapper()); err != nil {
+		setupLog.Error(err, "unable to discover DPU host mapping APIs")
 		os.Exit(1)
+	} else if supported {
+		if err := (&dpuhostmapping.Reconciler{
+			Client: client,
+		}).SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "DPUHostMapping")
+			os.Exit(1)
+		}
+	} else {
+		setupLog.Info("DPU host mapping APIs not found; controller disabled")
 	}
 	// +kubebuilder:scaffold:builder
 

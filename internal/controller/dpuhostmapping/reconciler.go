@@ -49,6 +49,12 @@ var (
 	agentMachineGK = schema.GroupKind{
 		Group: "capi-provider.agent-install.openshift.io", Kind: "AgentMachine",
 	}
+	requiredGVKs = []schema.GroupVersionKind{
+		bmov1alpha1.GroupVersion.WithKind("BareMetalHost"),
+		bmov1alpha1.GroupVersion.WithKind("HostFirmwareComponents"),
+		agentGVK,
+		machineGVK,
+	}
 	// A device key always has a namespace. Reserve this key for a full resync.
 	syncAllKey = types.NamespacedName{Name: "dpuhostmapping"}
 )
@@ -247,4 +253,21 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&operatorv1alpha1.DPFHCPProvisionerConfig{}, requests, toggle)
 
 	return controller.Named("dpuhostmapping").Complete(r)
+}
+
+// RequiredAPIsServed reports whether the optional mapping controller can
+// register all of its external API watches. A missing API disables mapping;
+// discovery errors are returned so transient or authorization failures remain
+// visible during operator startup.
+func RequiredAPIsServed(mapper meta.RESTMapper) (bool, error) {
+	for _, gvk := range requiredGVKs {
+		_, err := mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+		if meta.IsNoMatchError(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
