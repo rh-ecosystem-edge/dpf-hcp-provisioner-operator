@@ -195,6 +195,10 @@ Once the phase reaches `Ready`, the kubeconfig is injected into the DPUCluster C
 kubectl get secret -n <dpucluster-namespace> -l app.kubernetes.io/managed-by=dpf-hcp-provisioner
 ```
 
+### Gate Assisted discovery on DPU readiness
+
+For a BlueField-backed BareMetalHost, use the [Assisted discovery gate](docs/design/assisted-discovery-gate.md) to hand the host to Assisted once all its DPUs report `Ready=True`.
+
 ## Troubleshooting
 
 Check operator logs and CR conditions to diagnose issues:
