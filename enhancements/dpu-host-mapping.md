@@ -26,7 +26,6 @@ status:
   dpuName: dpu-node-7-mt25066004c7
   dpuPhase: Ready
   # Server and tenant worker
-  host: server-1
   bareMetalHostRef:
     apiVersion: metal3.io/v1alpha1
     kind: BareMetalHost
@@ -57,26 +56,48 @@ status:
       lastTransitionTime: "2026-06-01T12:00:00Z"
 ```
 
-`status.host` is the server’s display name. `status.bareMetalHostRef` identifies the matched `BareMetalHost` (BMH) by namespace and name. `status.cluster` and `status.tenantNodeName` identify the tenant cluster and its x86 worker.
+`status.bareMetalHostRef` identifies the matched `BareMetalHost` (BMH) by namespace and name. `status.cluster` and `status.tenantNodeName` identify the tenant cluster and its x86 worker.
 
 A `DPUDevice` represents the card. A `DPU` represents its current installation. Before installation and between deletion and replacement, `dpuName` and `dpuPhase` are absent. The mapping survives and the operator updates the installation details when the new `DPU` appears.
 
+## Finding the server
+
+The mapping controller uses the same server association as [provisioning](single-hub-zero-trust.md#server-grouping). It reads Metal3 resources from the hub using the controller’s Kubernetes credentials.
+
+1. **Use the explicit association first.** For a card listed in `DPUNode.spec.dpus`, look for a BMH whose `host.dpu.hcp.io/dpu-node` annotation is the `<namespace>/<name>` of that node. For example, `hardware/server-1` can specify `host.dpu.hcp.io/dpu-node: dpf-operator-system/dpu-node-7`. Use that BMH for every listed card, even before serial numbers or firmware inventory are available. Never override it with an inventory match.
+2. **Otherwise match the card by serial.** The `DPUDevice` must be `Ready` and report a serial in `status.serialNumber`. Consider only BMHs without the annotation. Read the Metal3 `HostFirmwareComponents` (HFC) with the same name and namespace as each BMH and verify that its owner UID matches the current BMH. Compare the card’s serial with the suffix of each `nic:` entry in `status.components[].component`. Trim whitespace and compare the entire serial case-insensitively. For example, `nic:MT25066004C7` matches the card above. Ironic can substitute a resource ID when a serial is missing, so require a full match against the serial DPF observed on the card. Exactly one BMH must match.
+
+A BMH with an empty annotation or a reference to a missing node is ineligible for serial matching until the administrator corrects or removes the annotation. If two BMHs claim one node, two nodes claim one card, or inventory points to multiple servers for the same node, the controller reports `Ambiguous` and clears the affected host and worker references. With inventory alone, each card needs its own match. Verify the group against the physical server before any chassis-wide action.
+
+Metal3 publishes Ironic’s cached firmware inventory during registration when components are available. Reconcile when the BMH, HFC, `DPUNode` or `DPUDevice` changes. If the inventory is missing or incomplete, verify the card grouping and set the BMH annotation explicitly.
+
+## Moving or replacing a card
+
+The hub administrator maintains the card grouping after a hardware change. Ironic can retain a removed card’s serial in its firmware cache. Rereading HFC or removing a BMH annotation does not refresh that cache. If both eligible hosts report the serial, the mapping becomes `Ambiguous`. If only the old host reports it, the mapping can still show `Synced` for the wrong worker.
+
+1. Follow the [drain procedure](#when-to-drain) for affected workers before moving or replacing the card.
+2. After the change, verify the installed cards on each affected server and update `DPUNode.spec.dpus`. Keep the BMH annotation if the server still corresponds to the same DPUNode.
+3. Check `HFC.status.components` on both hosts. A moved card’s serial should appear only on the new host. For a replacement, check that the new serial has replaced the old one.
+4. Correct or remove obsolete BMH annotations. Removing `host.dpu.hcp.io/dpu-node` makes that BMH eligible for serial matching again. If inventory is stale, explicitly annotate the verified host for each affected DPUNode.
+5. Run `kubectl get dhm -A -o wide` and verify the host, cluster and worker for each affected card before using the mapping to plan further maintenance.
+
 ## How the operator finds the worker
 
-1. **Server.** Once the `DPUDevice` is `Ready`, the operator matches `status.serialNumber` against the serials recorded on each BMH. Exactly one BMH must match. Discovering a card does not trigger a BMC scan.
-2. **Tenant.** The operator finds one Assisted Installer `Agent` in the BMH’s namespace with the label `agent-install.openshift.io/bmh=<BMH name>`. `Agent.spec.clusterDeploymentName.name` gives the tenant cluster name. `DPU.spec.cluster.name` identifies the DPU management cluster instead.
-3. **Worker.** The operator follows the Agent’s reference to an `AgentMachine`, checks that it refers back to the Agent, and reads the owning Cluster API `Machine`. Its `status.nodeRef.name` identifies the worker. ACM registration alone does not supply these records.
+After either lookup identifies a BMH, the remaining steps are the same.
 
-**Multiple cards.** Each card must match by its own serial. If only one of two serials appears in the inventory, only that card matches the server. If both match but belong to different `DPUNode` objects, both mappings still identify the server. Correct the grouping before maintenance: DPF needs all the server’s cards on one `DPUNode` to coordinate a reboot.
+1. **Tenant.** The operator finds one Assisted Installer `Agent` in the BMH’s namespace with the label `agent-install.openshift.io/bmh=<BMH name>`. `Agent.spec.clusterDeploymentName.name` gives the tenant cluster name. `DPU.spec.cluster.name` identifies the DPU management cluster instead.
+2. **Worker.** The Agent’s `agentMachineRef` label and `agentMachineRefNamespace` annotation identify the same AgentMachine as the Cluster API Machine’s `spec.infrastructureRef`. The operator matches these references by namespace and name. It reads the worker name from `Machine.status.nodeRef.name`. Exactly one active Agent and one active Machine must share the reference. If the Machine has a provider ID, it must match `agent://<Agent name>`.
 
-**Agent override.** The hub administrator can set `host.dpu.hcp.io/agent: <namespace>/<name>` on a `DPUNode`. The operator uses that Agent for every device in `spec.dpus`, bypassing the serial lookup but still checking the tenant and Machine links. `host` can come from the Agent’s BMH label, but `bareMetalHostRef` stays empty. An invalid override or missing Agent does not fall back to automatic matching.
+The mapping is informational. The operator matches the AgentMachine reference without fetching the object. During reassignment, the Agent and Machine can temporarily show an old association. When replacing or reusing a BMH, retire stale installation records and confirm the current tenant and worker before using the mapping for maintenance.
+
+The controller indexes the cached references and reconciles each affected card separately. A change to a shared reference can affect more than one host. Feature toggles and recovery from cache lookup errors can trigger a full pass.
 
 ## When the mapping is incomplete
 
-`Mapped=True` (`Synced`) means the operator found the tenant cluster and worker through the links above or the Agent override. A server can have a known BMH and no tenant yet. If the worker link breaks, the operator clears `status.tenantNodeName` and retains known references. Run `kubectl describe dhm` to see the reason on the `Mapped` condition:
+`Mapped=True` (`Synced`) means the operator found the tenant cluster and worker through the links above. A server can have a known BMH and no tenant yet. If the worker link breaks, the operator clears `status.tenantNodeName` and retains known references. Run `kubectl describe dhm` to see the reason on the `Mapped` condition:
 
-- `Mapped=False`, reason `Unmapped`: automatic matching requires a `DPUDevice` with `Ready=True`, a serial in `status.serialNumber`, and a BMH that lists that serial. If any of these is missing, the operator reports `Unmapped`.
-- Other `Mapped=False` reasons are `Ambiguous` (multiple matching hosts or Agents), `AgentMissing` (no matching Agent) and `Invalid` (a broken reference or invalid override).
+- `Mapped=False`, reason `Unmapped`: there is no explicit association and no usable serial match.
+- Other `Mapped=False` reasons are `Ambiguous` (conflicting host, card, Agent or Machine associations), `AgentMissing` (no matching Agent) and `Invalid` (a broken reference).
 - `Mapped=Unknown` means the Agent has no cluster assignment (`AgentUnbound`) or the Machine has no Node yet (`NodeJoining`).
 
 The console groups cards without a tenant under **Unattributed DPUs**. An empty Node does not mean the server is unused. Before disruptive work, identify the worker another way and arrange a drain, or independently confirm that the server is unused.
@@ -90,7 +111,7 @@ In zero-trust mode, DPF cannot drain the tenant’s worker. This deployment uses
 
 `ProvisioningOnHold=True` means DPF is waiting at the node-effect hold. The hub administrator confirms the drain before releasing the hold on the linked `DPUNodeMaintenance`. `False` does not mean a drain is unnecessary. A malformed hold annotation gives `Unknown` with reason `HoldError`.
 
-Holds and external reboot requests belong to the `DPUNode`. They remain visible on its device mappings even when the tenant is unknown. If none of the listed devices exists, or every device is also listed by another `DPUNode`, a temporary `node-<dpuNode>` mapping shows any outstanding request or hold that needs attention. Only an explicit Agent override can identify the worker in that case.
+Holds and external reboot requests belong to the `DPUNode`. They remain visible on its device mappings even when the tenant is unknown. A `DPUNode` with no `DPUDevice` has no mapping.
 
 ## Reboots
 
@@ -101,25 +122,12 @@ This design uses `spec.nodeRebootMethod.script` on the `DPUNode`. DPF distinguis
 
 The [proposed Ironic change](single-hub-zero-trust.md#getting-hosts-onto-dpus) would allow routine host restarts without interrupting DPU power. A DPF `PowerCycle` still requires a physical power cycle. For an example of how to shut down the Arms before a chassis power cycle, see [openshift-dpf #529](https://github.com/rh-ecosystem-edge/openshift-dpf/pull/529).
 
+`RebootFailed=True` reports DPF's `status.rebootStatus.phase: Failed` on the card's DPU. It clears when DPF retries the reboot.
+
 The tenant administrator uncordons the worker only after maintenance is complete, all affected cards are ready and the worker’s network path has been verified.
 
 ## Hub access
 
-The operator needs no tenant credentials. The hub must serve the DPF, Metal3, Assisted, AgentMachine and Cluster API Machine resources. If a required API disappears, existing mappings may be stale.
+The hub must serve the DPF, Metal3, Assisted Agent and Cluster API Machine resources when the mapping controller starts. The `HostFirmwareComponents` API is required at startup and supplies the serial fallback. The operator uses hub credentials. If a required API disappears, verify the current association independently before acting on an existing mapping.
 
-The console watches mappings across namespaces. The hub administrator grants the plugin’s viewer role with a `ClusterRoleBinding`. Readers can see all tenants. Restrict write access to `DPUNode` annotations because an override can redirect a mapping.
-
-## Refreshing hardware inventory
-
-The proposed inventory controller reads the server BMC over Redfish using the BMH credentials. It writes two new BMH annotations: `host.dpu.hcp.io/hardware-serials` lists the serials, and `host.dpu.hcp.io/hardware-serials-scan` records the scan time and inputs.
-
-The controller scans on registration, when BMC settings change and when Metal3 finishes an inspection. **Powering the server back on does not trigger a scan.** To refresh the inventory without rebooting or inspecting the host, remove the scan annotation:
-
-```sh
-oc annotate baremetalhost -n hardware server-1 host.dpu.hcp.io/hardware-serials-scan-
-```
-
-- **Replace a card.** After the BMC reports the new card, refresh the BMH as above. Register the replacement `DPUDevice`, update the server’s `DPUNode` to list the new device instead of the old one, and verify that the new serial matches the server. Retire the old device. If moving a card, refresh both servers.
-- **Replace a server and its cards.** Retire the old `DPUNode` and `DPUDevice` objects. Each device’s mapping is deleted with it. [Register the replacement server and its cards](single-hub-zero-trust.md#automatic-dpu-discovery). If reusing a BMH name, check for stale Agent labels before trusting the new mapping.
-
-A failed BMC read leaves the inventory unchanged. If a scan returns no serials but DPU hardware may still be present, the controller retains the last serials and reports a `BMCSerialNotReady` warning event on the BMH. If inspection confirms no DPU hardware, the operator stops using the old serials for matching.
+The console watches mappings across namespaces. The hub administrator grants the plugin’s viewer role with a `ClusterRoleBinding`. Readers can see all tenants. Restrict writes to the BMH association and `DPUNode.spec.dpus` because both affect worker attribution.
