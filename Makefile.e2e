@@ -2,6 +2,19 @@
 # See test/e2e/README.md for full documentation on setup, requirements, and usage.
 
 E2E_TEST_TIMEOUT ?= 90m
+LIVE_E2E_SUITE_TIMEOUT ?= 20m
+
+# Run the live-hub customer-flow suite. It creates isolated objects and never
+# changes the real DPU, BMH, Agent, Machine, or tenant Node. Set KUBECONFIG and
+# the optional LIVE_E2E_* variables documented in test/e2e/customer_flow_live_README.md.
+# The -run filter keeps the Ginkgo TestE2E suite and its BeforeSuite from running.
+.PHONY: test-e2e-live
+test-e2e-live: ## Run live-hub customer-flow tests.
+	go test ./test/e2e/ -run '^TestCustomerFlowLive$$' -v -count=1 -timeout $(LIVE_E2E_SUITE_TIMEOUT)
+
+.PHONY: test-e2e-live-cleanup
+test-e2e-live-cleanup: ## Remove objects left by interrupted live-hub tests.
+	go test ./test/e2e/ -run '^TestCustomerFlowCleanup$$' -v -count=1 -timeout $(LIVE_E2E_SUITE_TIMEOUT)
 
 # Run e2e tests on an existing OCP cluster.
 # Required env vars:
@@ -13,7 +26,7 @@ E2E_TEST_TIMEOUT ?= 90m
 #   export IMAGE_DPF_HCP_PROVISIONER_OPERATOR_CI=quay.io/your-org/your-image:tag
 .PHONY: test-e2e
 test-e2e: ## Run e2e tests on an existing OCP cluster.
-	go test ./test/e2e/ -v -ginkgo.v \
+	go test ./test/e2e/ -run '^TestE2E$$' -v -ginkgo.v \
 		-ginkgo.timeout=$(E2E_TEST_TIMEOUT) \
 		-timeout $(E2E_TEST_TIMEOUT)
 
@@ -56,7 +69,7 @@ E2E_KIND_TIMEOUT ?= 10m
 
 .PHONY: test-e2e-kind
 test-e2e-kind: manifests apply-crds-for-e2e ## Run kind-compatible e2e tests (no OCP required).
-	KIND_ONLY_TESTS=true go test ./test/e2e/ -v -ginkgo.v \
+	KIND_ONLY_TESTS=true go test ./test/e2e/ -run '^TestE2E$$' -v -ginkgo.v \
 		-ginkgo.label-filter='!ocp-required' \
 		-ginkgo.timeout=$(E2E_KIND_TIMEOUT) \
 		-timeout $(E2E_KIND_TIMEOUT)
