@@ -55,6 +55,9 @@ func TestDPUDeploymentTargetsCluster(t *testing.T) {
 		{name: "matching selector", selectors: []map[string]string{{"env": "prod"}}, want: true},
 		{name: "non-matching selector", selectors: []map[string]string{{"env": "dev"}}, want: false},
 		{name: "one of several dpuSets matches", selectors: []map[string]string{{"env": "dev"}, {"zone": "a"}}, want: true},
+		{name: "only the aggregated selector matches", selectors: []map[string]string{{"env": "prod", "zone": "b"}, {"env": "dev", "zone": "a"}}, want: true},
+		{name: "aggregated selector misses a value", selectors: []map[string]string{{"env": "prod", "zone": "b"}, {"env": "dev", "zone": "c"}}, want: false},
+		{name: "aggregated selector misses a key", selectors: []map[string]string{{"env": "prod", "region": "west"}, {"env": "dev", "zone": "a"}}, want: false},
 		{name: "selector needs every label", selectors: []map[string]string{{"env": "prod", "zone": "b"}}, want: false},
 	}
 	for _, tt := range tests {

@@ -29,9 +29,12 @@ import (
 	provisioningv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
 )
 
-// DPUDeploymentTargetsCluster reports whether a DPUDeployment's DPUs can join a
-// DPUCluster with these labels. Like DPF, no dpuSets or a dpuSet without
-// dpuClusterSelector means any cluster.
+// DPUDeploymentTargetsCluster reports whether a DPUDeployment's DPUs or
+// DPUService* objects can land on a DPUCluster with these labels. Like DPF, no
+// dpuSets or a dpuSet without dpuClusterSelector means any cluster.
+//
+// DPF uses each dpuSet's selector for DPUs and one aggregated selector for
+// DPUService* objects. Either can match without the other, so we check both.
 func DPUDeploymentTargetsCluster(d *dpuservicev1alpha1.DPUDeployment, clusterLabels map[string]string) bool {
 	if len(d.Spec.DPUs.DPUSets) == 0 {
 		return true
@@ -41,11 +44,30 @@ func DPUDeploymentTargetsCluster(d *dpuservicev1alpha1.DPUDeployment, clusterLab
 			return true
 		}
 	}
-	return false
+	return aggregatedSelectorMatches(d.Spec.DPUs.DPUSets, clusterLabels)
 }
 
-// DiscoverDPUDeployments returns the DPUDeployments whose DPUs can join the
-// CR's DPUCluster, skipping deleting ones. Only the DPUCluster's namespace is
+// aggregatedSelectorMatches mirrors DPF's getAggregatedDPUClusterSelector: the
+// cluster needs every key used by any dpuSet, with a value from any of them.
+// Every dpuSet must have a non-empty selector.
+func aggregatedSelectorMatches(dpuSets []dpuservicev1alpha1.DPUSet, clusterLabels map[string]string) bool {
+	matched := map[string]bool{}
+	for _, s := range dpuSets {
+		for key, want := range s.DPUClusterSelector {
+			got, ok := clusterLabels[key]
+			matched[key] = matched[key] || (ok && got == want)
+		}
+	}
+	for _, ok := range matched {
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// DiscoverDPUDeployments returns the DPUDeployments that target the CR's
+// DPUCluster, skipping deleting ones. Only the DPUCluster's namespace is
 // searched: we create the DPUServiceTemplates there, and DPF looks them up in
 // the DPUDeployment's own namespace.
 func DiscoverDPUDeployments(ctx context.Context, c client.Client, cr *provisioningv1alpha1.DPFHCPProvisioner) ([]dpuservicev1alpha1.DPUDeployment, error) {
