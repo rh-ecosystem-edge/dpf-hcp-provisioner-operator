@@ -39,6 +39,7 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	controllerconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
@@ -98,6 +99,8 @@ func TestDiscoveryHandoff(t *testing.T) {
 		Scheme:                 scheme,
 		HealthProbeBindAddress: "0",
 		Metrics:                metricsserver.Options{BindAddress: "0"},
+		// Each test run starts its own manager, including go test -count=N runs.
+		Controller: controllerconfig.Controller{SkipNameValidation: ptr.To(true)},
 	})
 	mustSucceed(t, err)
 	recorder := record.NewFakeRecorder(100)
