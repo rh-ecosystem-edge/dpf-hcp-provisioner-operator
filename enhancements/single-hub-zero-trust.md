@@ -61,7 +61,7 @@ On the `BareMetalHost`, set `host.dpu.hcp.io/dpu-node` to the DPUNode’s `<name
 
 ## Getting hosts onto DPUs
 
-Metal3 powers on the server first. The proposed discovery gate delays Assisted discovery until DPF reports that all DPUs in the verified server group are `Ready`. The `InfraEnv` label on each `BareMetalHost` (BMH) controls when discovery starts.
+Metal3 powers on the server first. The discovery gate delays Assisted discovery until every DPU in the verified server group reports the `Ready=True` condition. The `InfraEnv` label on each `BareMetalHost` (BMH) controls when discovery starts.
 
 ```mermaid
 ---
@@ -95,9 +95,8 @@ sequenceDiagram
     end
 
     rect rgba(80, 160, 220, 0.2)
-        Note over Admin,AI: 3. Discovery gate — wait for stable readiness
-        Metal-->>Op: BMH Available
-        DPF-->>Op: All expected DPUs Ready<br/>No hold or reboot pending
+        Note over Admin,AI: 3. Discovery gate
+        DPF-->>Op: Every expected DPU reports Ready=True
         Op->>Metal: Add InfraEnv label to BMH
     end
 
@@ -116,7 +115,7 @@ Host installation and reprovisioning must not cut power to a running DPU. If a h
 
 1. **Register the server.** Create a `BareMetalHost` object on the hub with the server’s BMC address, credentials reference and boot MAC. Set `online: true`, `inspectionMode: disabled` and `automatedCleaningMode: disabled`. Set `host.dpu.hcp.io/infra-env` to the name of an `InfraEnv` in the BMH’s namespace. Set `host.dpu.hcp.io/dpu-node` to the DPUNode’s `<namespace>/<name>`. Leave the `infraenvs.agent-install.openshift.io` label off. Metal3 can power on the server without booting the discovery image.
 2. **Provision the cards.** Verify the server’s `DPUDevice` list and configure `spec.nodeRebootMethod.script` on its `DPUNode` before applying the `DPUDeployment`. For a new, unused server, the hub administrator releases the initial hold once DPF sets it. DPF provisions the cards through their BMCs. The Arm nodes join `dpucluster`. Complete any [DPF-requested power cycle](#when-dpf-requests-a-power-cycle) before discovery.
-3. **Start discovery for this server.** In the proposed flow, the `dpf-hcp-provisioner-operator` verifies that the BMH is `Available`, all DPUs in the verified server group are `Ready`, and no DPF hold or reboot is pending. It then adds the `InfraEnv` label to the BMH, triggering Assisted discovery. Sites that need DPU services such as HBN for installation must also establish that those services are ready. DPF supports an optional [service readiness gate](https://github.com/NVIDIA/doca-platform/blob/e16935f141536180db5a3a11e49de0924b24ceae/docs/public/advanced-configuration/service-readiness.md#choosing-a-gate) on the `DPUFlavor`.
+3. **Start discovery for this server.** The `dpf-hcp-provisioner-operator` resolves the expected DPUs from the referenced `DPUNode`. Once each DPU reports `Ready=True` in `status.conditions`, the operator adds the `infraenvs.agent-install.openshift.io` label to the BMH. That condition is the discovery gate's only readiness check. Assisted and Metal3 handle the image and host lifecycle.
 4. **Install the worker.** Metal3 boots the server from the discovery image. The host registers as an `Agent`. A matching `NodePool` selects the approved Agent, and Assisted installs RHCOS. Keep disruptive DPU maintenance on hold from discovery until the worker joins the tenant cluster, including while the Agent waits for a `NodePool`.
 
 **Power cycles during installation.** Without `disablePowerOff`, Ironic can cycle power to the DPUs twice: once to boot the discovery image and again to boot the installed RHCOS system. Each cycle interrupts the host’s network path while the DPUs restart. [PR #442](https://github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/pull/442) addresses the XFS corruption observed after power loss on reprovisioned BlueField-3 cards. It does not prevent these interruptions. A future release could avoid both cycles with the `disablePowerOff` fix described above. Alternatively, Ironic could shut down each DPU’s Arm OS and confirm that all have stopped before cutting host power.
@@ -127,7 +126,7 @@ Step 4 uses the standard Assisted installation flow. See [Adding hosts with Meta
 
 ### When DPF requests a power cycle
 
-With `nodeRebootMethod.script`, DPF runs the [reboot script](dpu-host-mapping.md#reboots) as a Job. Before cycling the server through its BMC, the script must confirm that every Arm OS has shut down. If any shutdown times out, the Job must fail without cutting power. The Job reports success only after verifying that the requested cycle completed. Assisted discovery still waits for the readiness checks above.
+With `nodeRebootMethod.script`, DPF runs the [reboot script](dpu-host-mapping.md#reboots) as a Job. Before cycling the server through its BMC, the script must confirm that every Arm OS has shut down. If any shutdown times out, the Job must fail without cutting power. The Job reports success only after verifying that the requested cycle completed. The discovery controller uses the `Ready` condition DPF reports for each DPU.
 
 Metal3 reconciles power for an `Available` BMH with `online: true`, including before Assisted discovery. It can restore power while the script is still waiting for the required off interval. A DPF `PowerCycle` request requires a physical cycle even when `disablePowerOff` is enabled for Ironic operations.
 
