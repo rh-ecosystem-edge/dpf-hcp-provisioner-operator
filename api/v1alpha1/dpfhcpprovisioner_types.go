@@ -165,10 +165,10 @@ type DPFHCPProvisionerSpec struct {
 	// +optional
 	FlannelEnabled *bool `json:"flannelEnabled,omitempty"`
 
-	// DPUDeploymentRef is a cross-namespace reference to a DPUDeployment CR for ignition generation
-	// This field is used for ignition generation to retrieve DPU flavor information
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="dpuDeploymentRef is immutable"
-	// +required
+	// DPUDeploymentRef is ignored. The operator finds DPUDeployments by their
+	// dpuClusterSelector.
+	// Deprecated: This field will be removed in a future release.
+	// +optional
 	DPUDeploymentRef *DPUDeploymentReference `json:"dpuDeploymentRef,omitempty"`
 
 	// MachineOSURL is the URL for the DPU machine OS image to be used in the ignition configuration
@@ -339,14 +339,6 @@ const (
 	// ReasonMachineOSURLMissing indicates no machine OS URL is available from any source.
 	// This triggers a Failed phase transition because ignition cannot be generated without it.
 	ReasonMachineOSURLMissing string = "MachineOSURLMissing"
-
-	// ReasonDPUDeploymentChanged indicates the DPUDeployment's Flavor changed since last ignition generation.
-	// This invalidates the current ignition ConfigMap and triggers regeneration.
-	ReasonDPUDeploymentChanged string = "DPUDeploymentChanged"
-
-	// ReasonDependencyDeleted indicates a required dependency (DPUDeployment or DPUFlavor) is missing.
-	// The ignition ConfigMap is removed and will be regenerated once the dependency is recreated.
-	ReasonDependencyDeleted string = "DependencyDeleted"
 
 	// ReasonReleaseImageUpdated indicates ignition was invalidated because the OCP release image changed.
 	ReasonReleaseImageUpdated string = "ReleaseImageUpdated"

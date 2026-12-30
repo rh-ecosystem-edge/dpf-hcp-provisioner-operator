@@ -118,11 +118,11 @@ func (m *DPUServiceTemplateManager) EnsureTemplates(ctx context.Context, namespa
 	return nil
 }
 
-// DeleteTemplates removes the three DPUServiceTemplate resources from the given namespace.
+// DeleteTemplates removes the managed DPUServiceTemplates that no DPUDeployment
+// references from the given namespace. DPF holds a finalizer on referenced ones, so
+// deleting them would leave them terminating while still in use.
 func (m *DPUServiceTemplateManager) DeleteTemplates(ctx context.Context, namespace string) error {
 	log := logf.FromContext(ctx).WithValues("namespace", namespace)
-
-	log.Info("Deleting DPUServiceTemplates")
 
 	var list dpuservicev1alpha1.DPUServiceTemplateList
 	if err := m.client.List(ctx, &list,
@@ -132,7 +132,28 @@ func (m *DPUServiceTemplateManager) DeleteTemplates(ctx context.Context, namespa
 		return fmt.Errorf("listing managed DPUServiceTemplates in %s: %w", namespace, err)
 	}
 
+	if len(list.Items) == 0 {
+		return nil
+	}
+
+	// Uncached, so a DPUDeployment that just started using a template isn't missed.
+	var deployments dpuservicev1alpha1.DPUDeploymentList
+	if err := m.apiReader.List(ctx, &deployments, client.InNamespace(namespace)); err != nil {
+		return fmt.Errorf("listing DPUDeployments in %s: %w", namespace, err)
+	}
+	// Deleting DPUDeployments count too: DPF still uses their templates during teardown.
+	referenced := make(map[string]struct{})
+	for i := range deployments.Items {
+		for _, service := range deployments.Items[i].Spec.Services {
+			referenced[service.ServiceTemplate] = struct{}{}
+		}
+	}
+
 	for i := range list.Items {
+		if _, ok := referenced[list.Items[i].Name]; ok {
+			log.Info("Keeping DPUServiceTemplate still referenced by a DPUDeployment", "name", list.Items[i].Name)
+			continue
+		}
 		log.Info("Deleting DPUServiceTemplate", "name", list.Items[i].Name)
 		if err := m.client.Delete(ctx, &list.Items[i]); err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("deleting DPUServiceTemplate %s/%s: %w", namespace, list.Items[i].Name, err)

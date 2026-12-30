@@ -33,7 +33,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -44,7 +43,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	dpuservicev1alpha1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	dpuprovisioningv1alpha1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	provisioningv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/common"
@@ -262,11 +260,6 @@ func (r *DPFHCPProvisionerReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		log.V(1).Info("Skipping kubeconfig injection - HostedCluster not created yet")
 	}
 
-	// Detect DPUDeployment changes or deletion and invalidate ignition if needed.
-	if changed, result, err := r.handleDependencyChanges(ctx, &cr); changed || err != nil {
-		return result, err
-	}
-
 	// Feature: Ignition lifecycle (verify + generate)
 	if result, err := r.reconcileIgnition(ctx, &cr); err != nil || result.RequeueAfter > 0 {
 		return result, err
@@ -372,11 +365,6 @@ func (r *DPFHCPProvisionerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			&corev1.ConfigMap{},
 			handler.EnqueueRequestsFromMapFunc(r.ignitionConfigMapToRequests),
 			builder.WithPredicates(ignitionConfigMapPredicate()),
-		).
-		Watches(
-			&dpuservicev1alpha1.DPUDeployment{},
-			handler.EnqueueRequestsFromMapFunc(r.dpuDeploymentToRequests),
-			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
 		).
 		Named("dpfhcpprovisioner").
 		Complete(r)
@@ -660,183 +648,6 @@ func (r *DPFHCPProvisionerReconciler) ignitionConfigMapToRequests(ctx context.Co
 	return nil
 }
 
-// dpuDeploymentToRequests maps DPUDeployment events to reconcile requests for DPFHCPProvisioner CRs
-// that reference the affected DPUDeployment via spec.dpuDeploymentRef.
-func (r *DPFHCPProvisionerReconciler) dpuDeploymentToRequests(ctx context.Context, obj client.Object) []reconcile.Request {
-	log := logf.FromContext(ctx)
-
-	dpuDeployment, ok := obj.(*dpuservicev1alpha1.DPUDeployment)
-	if !ok {
-		log.Error(nil, "Failed to convert object to DPUDeployment", "object", obj)
-		return nil
-	}
-
-	var provisionerList provisioningv1alpha1.DPFHCPProvisionerList
-	if err := r.List(ctx, &provisionerList); err != nil {
-		log.Error(err, "Failed to list DPFHCPProvisioner CRs for DPUDeployment watch")
-		return nil
-	}
-
-	var requests []reconcile.Request
-	for _, provisioner := range provisionerList.Items {
-		if provisioner.Spec.DPUDeploymentRef != nil &&
-			provisioner.Spec.DPUDeploymentRef.Name == dpuDeployment.Name &&
-			provisioner.Spec.DPUDeploymentRef.Namespace == dpuDeployment.Namespace {
-			requests = append(requests, reconcile.Request{
-				NamespacedName: types.NamespacedName{
-					Name:      provisioner.Name,
-					Namespace: provisioner.Namespace,
-				},
-			})
-		}
-	}
-
-	if len(requests) > 0 {
-		log.Info("DPUDeployment changed, reconciling DPFHCPProvisioner CRs",
-			"dpuDeployment", dpuDeployment.Name,
-			"dpuDeploymentNamespace", dpuDeployment.Namespace,
-			"affectedCRs", len(requests))
-	}
-
-	return requests
-}
-
-// handleDependencyChanges ensures the DPUDeployment exists and detects its changes or
-// deletion. A missing dependency invalidates ignition and stops reconciliation until the
-// DPUDeployment watch requeues. Returns (true, result, err) if reconciliation should stop early.
-func (r *DPFHCPProvisionerReconciler) handleDependencyChanges(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner) (bool, ctrl.Result, error) {
-	log := logf.FromContext(ctx)
-
-	if cr.Spec.DPUDeploymentRef == nil {
-		return false, ctrl.Result{}, nil
-	}
-
-	ignConfigured := meta.FindStatusCondition(cr.Status.Conditions, provisioningv1alpha1.IgnitionConfigured)
-	ignitionWasConfigured := ignConfigured != nil && ignConfigured.Status == metav1.ConditionTrue
-	if !ignitionWasConfigured && !r.ignitionPrerequisitesMet(cr) {
-		return false, ctrl.Result{}, nil
-	}
-
-	dpuDeployment := &dpuservicev1alpha1.DPUDeployment{}
-	key := types.NamespacedName{
-		Name:      cr.Spec.DPUDeploymentRef.Name,
-		Namespace: cr.Spec.DPUDeploymentRef.Namespace,
-	}
-	if err := r.Get(ctx, key, dpuDeployment); err != nil {
-		if apierrors.IsNotFound(err) {
-			log.Info("DPUDeployment not found, invalidating ignition")
-			return r.invalidateIgnitionForDependencyDeletion(ctx, cr,
-				fmt.Sprintf("DPUDeployment %s not found, removing ignition ConfigMap", key.String()))
-		}
-		log.V(1).Info("Cannot fetch DPUDeployment for change detection, skipping", "error", err)
-		return false, ctrl.Result{}, nil
-	}
-
-	if ptr.Deref(dpuDeployment.Spec.DPUs.Flavor, "") == "" {
-		return r.invalidateIgnitionForDependencyDeletion(ctx, cr,
-			fmt.Sprintf("DPUDeployment %s has no flavor configured, removing ignition ConfigMap", key.String()))
-	}
-
-	if ignConfigured == nil || ignConfigured.Status != metav1.ConditionTrue {
-		return false, ctrl.Result{}, nil
-	}
-
-	cm, err := r.getIgnitionConfigMap(ctx, cr)
-	if err != nil {
-		return false, ctrl.Result{}, err
-	}
-	if cm == nil {
-		return false, ctrl.Result{}, nil
-	}
-
-	if cm.Annotations == nil {
-		cm.Annotations = map[string]string{}
-	}
-	annotations := cm.Annotations
-
-	currentFlavor := ptr.Deref(dpuDeployment.Spec.DPUs.Flavor, "")
-	storedFlavor := annotations[ignitiongenerator.BfcfgTemplateDPUFlavorNameAnnotation]
-	currentBFB := ptr.Deref(dpuDeployment.Spec.DPUs.BFB, "")
-	storedBFB := annotations[ignitiongenerator.BfcfgTemplateBFBNameAnnotation]
-
-	// Flavor changed → delete CM and regenerate so the bfcfg template annotations follow
-	if currentFlavor != storedFlavor {
-		log.Info("DPUDeployment Flavor changed, deleting stale ignition ConfigMap and regenerating",
-			"currentFlavor", currentFlavor, "storedFlavor", storedFlavor)
-
-		if _, err := r.deleteIgnitionConfigMap(ctx, cr); err != nil {
-			return true, ctrl.Result{}, err
-		}
-
-		meta.SetStatusCondition(&cr.Status.Conditions, metav1.Condition{
-			Type:               provisioningv1alpha1.IgnitionConfigured,
-			Status:             metav1.ConditionFalse,
-			Reason:             provisioningv1alpha1.ReasonDPUDeploymentChanged,
-			Message:            "DPUDeployment Flavor changed, regenerating ignition configuration",
-			ObservedGeneration: cr.Generation,
-		})
-		r.Recorder.Event(cr, corev1.EventTypeNormal, "DPUDeploymentChanged",
-			"DPUDeployment Flavor changed, triggering ignition regeneration")
-		r.computeReadyCondition(ctx, cr)
-		r.updatePhaseFromConditions(ctx, cr)
-		if err := r.Status().Update(ctx, cr); err != nil {
-			log.Error(err, "Failed to update status after DPUDeployment Flavor change")
-			return true, ctrl.Result{}, err
-		}
-		return true, ctrl.Result{RequeueAfter: 1 * time.Second}, nil
-	}
-
-	// BFB changed → update CM annotation only (ignition content doesn't depend on BFB name)
-	if currentBFB != storedBFB {
-		log.Info("DPUDeployment BFB changed, updating ConfigMap annotation",
-			"currentBFB", currentBFB, "storedBFB", storedBFB)
-
-		cm.Annotations[ignitiongenerator.BfcfgTemplateBFBNameAnnotation] = currentBFB
-		if err := r.Update(ctx, cm); err != nil {
-			log.Error(err, "Failed to update ignition ConfigMap BFB annotation")
-			return true, ctrl.Result{}, err
-		}
-		r.Recorder.Event(cr, corev1.EventTypeNormal, "BFBAnnotationUpdated",
-			fmt.Sprintf("Ignition ConfigMap BFB annotation updated to %s", currentBFB))
-		return true, ctrl.Result{}, nil
-	}
-
-	return false, ctrl.Result{}, nil
-}
-
-// invalidateIgnitionForDependencyDeletion deletes the ignition ConfigMap and sets
-// IgnitionConfigured=False when the DPUDeployment is missing or has no flavor.
-// Returns changed=true with no requeue so generateIgnition does not run; watches requeue
-// the provisioner when the dependency is recreated.
-func (r *DPFHCPProvisionerReconciler) invalidateIgnitionForDependencyDeletion(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner, message string) (bool, ctrl.Result, error) {
-	log := logf.FromContext(ctx)
-
-	if _, err := r.deleteIgnitionConfigMap(ctx, cr); err != nil {
-		return true, ctrl.Result{}, err
-	}
-
-	condChanged := meta.SetStatusCondition(&cr.Status.Conditions, metav1.Condition{
-		Type:               provisioningv1alpha1.IgnitionConfigured,
-		Status:             metav1.ConditionFalse,
-		Reason:             provisioningv1alpha1.ReasonDependencyDeleted,
-		Message:            message,
-		ObservedGeneration: cr.Generation,
-	})
-	if condChanged {
-		r.Recorder.Event(cr, corev1.EventTypeWarning, "DependencyDeleted", message)
-	}
-	r.computeReadyCondition(ctx, cr)
-	oldPhase := cr.Status.Phase
-	r.updatePhaseFromConditions(ctx, cr)
-	if condChanged || cr.Status.Phase != oldPhase {
-		if err := r.Status().Update(ctx, cr); err != nil {
-			log.Error(err, "Failed to update status after dependency deletion")
-			return true, ctrl.Result{}, err
-		}
-	}
-	return true, ctrl.Result{}, nil
-}
-
 // deleteStaleIgnitionConfigMap deletes the ignition ConfigMap when it was generated for an older
 // spec version (e.g., after a release image upgrade). This prevents DPUs from being provisioned
 // with stale ignition during an upgrade. The deletion is idempotent -- it runs on every reconcile
@@ -1111,22 +922,6 @@ func (r *DPFHCPProvisionerReconciler) generateIgnition(ctx context.Context, cr *
 	}
 
 	return result, err
-}
-
-// ignitionPrerequisitesMet reports whether HostedCluster and kubeconfig injection are ready
-// for ignition generation.
-func (r *DPFHCPProvisionerReconciler) ignitionPrerequisitesMet(cr *provisioningv1alpha1.DPFHCPProvisioner) bool {
-	if cr.Status.HostedClusterRef == nil {
-		return false
-	}
-
-	hcAvailable := meta.FindStatusCondition(cr.Status.Conditions, provisioningv1alpha1.HostedClusterAvailable)
-	if hcAvailable == nil || hcAvailable.Status != metav1.ConditionTrue {
-		return false
-	}
-
-	kubeconfigInjected := meta.FindStatusCondition(cr.Status.Conditions, provisioningv1alpha1.KubeConfigInjected)
-	return kubeconfigInjected != nil && kubeconfigInjected.Status == metav1.ConditionTrue
 }
 
 // computeReadyCondition determines if the DPFHCPProvisioner is fully operational and sets the Ready condition.

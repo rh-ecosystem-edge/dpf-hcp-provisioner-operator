@@ -150,10 +150,8 @@ kubectl get dpfhcp <name> -n <namespace> -o jsonpath='{.status.conditions}' | jq
 **Symptoms:** CR enters `Failed` phase. Note: transient invalidation reasons (e.g., `ReleaseImageUpdated`, `OperatorRestarted`, `ConfigMapDeleted`) do **not** cause the `Failed` phase — the CR stays in `GeneratingIgnition` and the controller retries automatically.
 
 **Resolution:**
-1. Verify the `dpuDeploymentRef` points to a valid DPUDeployment
-2. Check that the DPUDeployment has the required DPU flavor information
-3. If using a custom `machineOSURL`, verify the URL is accessible
-4. Check operator logs for ignition generation errors
+1. If using a custom `machineOSURL`, verify the URL is accessible
+2. Check operator logs for ignition generation errors
 
 ## Deleting a DPFHCPProvisioner
 
