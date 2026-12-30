@@ -756,6 +756,101 @@ func TestMappingRebootFailureClearsOnRetry(t *testing.T) {
 	}
 }
 
+func TestMappingRebootFailureReasonSanitization(t *testing.T) {
+	validLongReason := strings.Repeat("a", 1024)
+	for _, test := range []struct {
+		name         string
+		omitDPU      bool
+		rebootStatus *provisioningv1alpha1.RebootStatus
+		wantStatus   metav1.ConditionStatus
+		wantReason   string
+	}{
+		{
+			name:       "nil DPU",
+			omitDPU:    true,
+			wantStatus: metav1.ConditionFalse,
+			wantReason: "NoRebootFailure",
+		},
+		{
+			name:       "nil reboot status",
+			wantStatus: metav1.ConditionFalse,
+			wantReason: "NoRebootFailure",
+		},
+		{
+			name:         "pending",
+			rebootStatus: &provisioningv1alpha1.RebootStatus{Phase: provisioningv1alpha1.RebootStatusPending},
+			wantStatus:   metav1.ConditionFalse,
+			wantReason:   "NoRebootFailure",
+		},
+		{
+			name: "failed with a valid reason",
+			rebootStatus: &provisioningv1alpha1.RebootStatus{
+				Phase:  provisioningv1alpha1.RebootStatusFailed,
+				Reason: "RebootScriptFailed",
+			},
+			wantStatus: metav1.ConditionTrue,
+			wantReason: "RebootScriptFailed",
+		},
+		{
+			name:         "failed with an empty reason",
+			rebootStatus: &provisioningv1alpha1.RebootStatus{Phase: provisioningv1alpha1.RebootStatusFailed},
+			wantStatus:   metav1.ConditionTrue,
+			wantReason:   "RebootFailed",
+		},
+		{
+			name: "failed with an invalid reason",
+			rebootStatus: &provisioningv1alpha1.RebootStatus{
+				Phase:  provisioningv1alpha1.RebootStatusFailed,
+				Reason: "bad reason!",
+			},
+			wantStatus: metav1.ConditionTrue,
+			wantReason: "RebootFailed",
+		},
+		{
+			name: "failed with a 1024-character reason",
+			rebootStatus: &provisioningv1alpha1.RebootStatus{
+				Phase:  provisioningv1alpha1.RebootStatusFailed,
+				Reason: validLongReason,
+			},
+			wantStatus: metav1.ConditionTrue,
+			wantReason: validLongReason,
+		},
+		{
+			name: "failed with a 1025-character reason",
+			rebootStatus: &provisioningv1alpha1.RebootStatus{
+				Phase:  provisioningv1alpha1.RebootStatusFailed,
+				Reason: validLongReason + "a",
+			},
+			wantStatus: metav1.ConditionTrue,
+			wantReason: "RebootFailed",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := defaultFixture()
+			fixture.omitDPU = test.omitDPU
+			objs := fixtureObjects(fixture)
+			if test.rebootStatus != nil {
+				for _, obj := range objs {
+					if dpu, ok := obj.(*provisioningv1alpha1.DPU); ok {
+						dpu.Status.RebootStatus = test.rebootStatus.DeepCopy()
+					}
+				}
+			}
+			r, c := newReconciler(t, objs...)
+			reconcileMapping(t, r)
+
+			obj := findMapping(t, c, testDeviceName)
+			if obj == nil {
+				t.Fatalf("mappings = %#v, want the device row", managedMappings(t, c))
+			}
+			got := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionRebootFailed)
+			if got.Status != test.wantStatus || got.Reason != test.wantReason {
+				t.Fatalf("RebootFailed = %s/%s, want %s/%s", got.Status, got.Reason, test.wantStatus, test.wantReason)
+			}
+		})
+	}
+}
+
 func TestMappingReprovisionPending(t *testing.T) {
 	drift := time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
 	fixture := defaultFixture()
@@ -847,6 +942,28 @@ func TestMappingDisabledDoesNotReadMappingAPIs(t *testing.T) {
 
 	if got := managedMappings(t, c); len(got) != 0 {
 		t.Fatalf("mappings = %#v, want none while disabled", got)
+	}
+}
+
+func TestMappingConfigDeletionRestoresTheDefault(t *testing.T) {
+	config := disabledDPUHostMappingConfig()
+	r, c := newReconciler(t, append(fixtureObjects(defaultFixture()), config)...)
+	reconcileMapping(t, r)
+
+	if got := managedMappings(t, c); len(got) != 0 {
+		t.Fatalf("mappings = %#v, want none while disabled", got)
+	}
+
+	deleteObject(t, c, config)
+	reconcileMapping(t, r)
+
+	obj := findMapping(t, c, testDeviceName)
+	if obj == nil {
+		t.Fatalf("mappings = %#v, want the device row after the config is deleted", managedMappings(t, c))
+	}
+	mapped := condition(t, obj, operatorv1alpha1.DPUHostMappingConditionMapped)
+	if mapped.Status != metav1.ConditionTrue || mapped.Reason != ReasonSynced {
+		t.Fatalf("Mapped = %s/%s, want True/%s", mapped.Status, mapped.Reason, ReasonSynced)
 	}
 }
 
