@@ -53,6 +53,7 @@ import (
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/admission"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/common"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller"
+	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/assisteddiscovery"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/bfocplookup"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/csrapproval"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/dpucluster"
@@ -362,6 +363,9 @@ func main() {
 		setupLog.Error(err, "unable to create controller", "controller", "DPUServiceTemplate")
 		os.Exit(1)
 	}
+	if err := setupAssistedDiscovery(mgr); err != nil {
+		setupLog.Error(err, "Assisted discovery controller disabled")
+	}
 	// +kubebuilder:scaffold:builder
 
 	if metricsCertWatcher != nil {
@@ -394,6 +398,32 @@ func main() {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
+}
+
+func setupAssistedDiscovery(mgr ctrl.Manager) error {
+	served, err := assisteddiscovery.APIsServed(mgr.GetRESTMapper())
+	if err != nil {
+		return err
+	}
+	if !served {
+		setupLog.Info("BareMetalHost or DPF provisioning APIs absent; Assisted discovery controller disabled")
+		return nil
+	}
+
+	direct, err := crclient.New(mgr.GetConfig(), crclient.Options{Scheme: mgr.GetScheme(), Mapper: mgr.GetRESTMapper()})
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := assisteddiscovery.EnsureLabelOwnership(ctx, direct); err != nil {
+		return err
+	}
+	return (&assisteddiscovery.Reconciler{
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		Recorder:  mgr.GetEventRecorderFor("assisted-discovery"),
+	}).SetupWithManager(mgr)
 }
 
 func ensureAdmissionPolicy(cfg *rest.Config) error {
