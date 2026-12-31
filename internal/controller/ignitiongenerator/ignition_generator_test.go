@@ -406,7 +406,7 @@ var _ = Describe("buildTargetIgnition", func() {
 	It("should produce a valid target ignition with DPF files", func() {
 		hcpJSON := buildHCPIgnitionJSON()
 
-		result, err := ig.buildTargetIgnition(hcpJSON, "https://new-image.example.com", 1500, false, false, false, "")
+		result, err := ig.buildTargetIgnition(hcpJSON, "https://new-image.example.com", 1500, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result).NotTo(BeNil())
 
@@ -429,13 +429,13 @@ var _ = Describe("buildTargetIgnition", func() {
 		Expect(*dpuAgentUnit.Contents).To(ContainSubstring("--control-plane-mtu $ControlPlaneMTU"))
 		Expect(*dpuAgentUnit.Contents).NotTo(ContainSubstring("--dpuflavor"))
 		Expect(*dpuAgentUnit.Contents).NotTo(ContainSubstring("--zero-trust-mode"))
-		Expect(*dpuAgentUnit.Contents).NotTo(ContainSubstring("--bootstrap-kubeconfig"))
-		Expect(*dpuAgentUnit.Contents).NotTo(ContainSubstring("--skip-node-labeling"))
+		Expect(*dpuAgentUnit.Contents).To(ContainSubstring("--bootstrap-kubeconfig"))
+		Expect(*dpuAgentUnit.Contents).To(ContainSubstring("--skip-node-labeling"))
 	})
 
 	DescribeTable("should always configure dpu-agent with a bootstrap kubeconfig",
 		func(zeroTrust bool) {
-			result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), "https://new-image.example.com", 1500, zeroTrust, true, false, "")
+			result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), "https://new-image.example.com", 1500, zeroTrust)
 			Expect(err).NotTo(HaveOccurred())
 
 			var dpuAgentUnit *igntypes.Unit
@@ -449,56 +449,20 @@ var _ = Describe("buildTargetIgnition", func() {
 			Expect(dpuAgentUnit.Contents).NotTo(BeNil())
 			unit := *dpuAgentUnit.Contents
 			Expect(strings.Count(unit, "--bootstrap-kubeconfig=/var/lib/dpf/dpuagent/bootstrap-kubeconfig")).To(Equal(1))
+			Expect(unit).To(ContainSubstring("--skip-node-labeling"))
+			Expect(unit).NotTo(ContainSubstring("--dpuflavor"))
 			Expect(strings.Contains(unit, "--zero-trust-mode")).To(Equal(zeroTrust))
+			for _, line := range strings.Split(unit, "\n") {
+				Expect(strings.TrimSpace(line)).NotTo(Equal("\\"))
+			}
 			Expect(unit).NotTo(ContainSubstring("{{"))
 		},
 		Entry("trusted", false),
 		Entry("zero-trust", true),
 	)
 
-	DescribeTable("should gate the dpu-agent --skip-node-labeling flag",
-		func(skipNodeLabeling bool) {
-			result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), "https://new-image.example.com", 1500, false, false, skipNodeLabeling, "")
-			Expect(err).NotTo(HaveOccurred())
-
-			var dpuAgentUnit *igntypes.Unit
-			for i := range result.Systemd.Units {
-				if result.Systemd.Units[i].Name == testDPUAgentUnitName {
-					dpuAgentUnit = &result.Systemd.Units[i]
-					break
-				}
-			}
-			Expect(dpuAgentUnit).NotTo(BeNil())
-			Expect(dpuAgentUnit.Contents).NotTo(BeNil())
-			unit := *dpuAgentUnit.Contents
-			Expect(strings.Contains(unit, "--skip-node-labeling")).To(Equal(skipNodeLabeling))
-			// Neither branch may leave a bare line continuation behind.
-			for _, line := range strings.Split(unit, "\n") {
-				Expect(strings.TrimSpace(line)).NotTo(Equal("\\"))
-			}
-			Expect(unit).NotTo(ContainSubstring("{{"))
-		},
-		Entry("DPF > 26.4 passes --skip-node-labeling", true),
-		Entry("DPF <= 26.4 omits --skip-node-labeling", false),
-	)
-
-	It("should embed the bfb-registry environment file when a URL is provided", func() {
-		result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), "https://new-image.example.com", 1500, true, true, false, "http://192.168.1.1:30080")
-		Expect(err).NotTo(HaveOccurred())
-
-		var registryFile *igntypes.File
-		for i := range result.Storage.Files {
-			if result.Storage.Files[i].Path == "/etc/dpf/bfb-registry" {
-				registryFile = &result.Storage.Files[i]
-				break
-			}
-		}
-		Expect(registryFile).NotTo(BeNil())
-		Expect(*registryFile.Contents.Source).To(ContainSubstring("BFBRegistryURL=http://192.168.1.1:30080"))
-	})
-
-	It("should not embed the bfb-registry environment file without a URL", func() {
-		result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), "https://new-image.example.com", 1500, true, true, false, "")
+	It("should not embed a legacy bfb-registry environment file", func() {
+		result, err := ig.buildTargetIgnition(buildHCPIgnitionJSON(), "https://new-image.example.com", 1500, true)
 		Expect(err).NotTo(HaveOccurred())
 
 		for i := range result.Storage.Files {
@@ -532,13 +496,13 @@ var _ = Describe("buildTargetIgnition", func() {
 		}
 		data, _ := json.Marshal(ign)
 
-		result, err := ig.buildTargetIgnition(data, "https://new-image.example.com", 1500, false, false, false, "")
+		result, err := ig.buildTargetIgnition(data, "https://new-image.example.com", 1500, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Ignition.Version).To(Equal("3.2.0"))
 	})
 
 	It("should return error for invalid JSON", func() {
-		_, err := ig.buildTargetIgnition([]byte("not-json"), "https://example.com", 1500, false, false, false, "")
+		_, err := ig.buildTargetIgnition([]byte("not-json"), "https://example.com", 1500, false)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("failed to parse HCP ignition"))
 	})
@@ -546,7 +510,7 @@ var _ = Describe("buildTargetIgnition", func() {
 	It("should skip MTU configuration when MTU is 1500", func() {
 		hcpJSON := buildHCPIgnitionJSON()
 
-		result, err := ig.buildTargetIgnition(hcpJSON, "https://example.com", 1500, false, false, false, "")
+		result, err := ig.buildTargetIgnition(hcpJSON, "https://example.com", 1500, false)
 		Expect(err).NotTo(HaveOccurred())
 
 		// No p0/p1/pf0hpf/pf1hpf NM connections should be added
@@ -558,7 +522,7 @@ var _ = Describe("buildTargetIgnition", func() {
 	It("should apply MTU configuration when MTU is not 1500", func() {
 		hcpJSON := buildHCPIgnitionJSON()
 
-		result, err := ig.buildTargetIgnition(hcpJSON, "https://example.com", 9000, false, false, false, "")
+		result, err := ig.buildTargetIgnition(hcpJSON, "https://example.com", 9000, false)
 		Expect(err).NotTo(HaveOccurred())
 
 		// Should have p0 NM connection with MTU
@@ -575,7 +539,7 @@ var _ = Describe("buildTargetIgnition", func() {
 	It("should exclude pf-monitor.service from systemd units in zero-trust mode", func() {
 		hcpJSON := buildHCPIgnitionJSON()
 
-		result, err := ig.buildTargetIgnition(hcpJSON, "https://new-image.example.com", 1500, true, true, false, "")
+		result, err := ig.buildTargetIgnition(hcpJSON, "https://new-image.example.com", 1500, true)
 		Expect(err).NotTo(HaveOccurred())
 
 		for _, u := range result.Systemd.Units {
@@ -587,7 +551,7 @@ var _ = Describe("buildTargetIgnition", func() {
 	It("should exclude pf-monitor.sh file in zero-trust mode", func() {
 		hcpJSON := buildHCPIgnitionJSON()
 
-		result, err := ig.buildTargetIgnition(hcpJSON, "https://new-image.example.com", 1500, true, true, false, "")
+		result, err := ig.buildTargetIgnition(hcpJSON, "https://new-image.example.com", 1500, true)
 		Expect(err).NotTo(HaveOccurred())
 
 		for _, f := range result.Storage.Files {
@@ -599,7 +563,7 @@ var _ = Describe("buildTargetIgnition", func() {
 	It("should include pf-monitor in non-zero-trust mode", func() {
 		hcpJSON := buildHCPIgnitionJSON()
 
-		result, err := ig.buildTargetIgnition(hcpJSON, "https://new-image.example.com", 1500, false, false, false, "")
+		result, err := ig.buildTargetIgnition(hcpJSON, "https://new-image.example.com", 1500, false)
 		Expect(err).NotTo(HaveOccurred())
 
 		var hasPfMonitorUnit, hasPfMonitorFile bool
@@ -629,7 +593,7 @@ var _ = Describe("buildTargetIgnition", func() {
 	It("should keep other systemd units in zero-trust mode", func() {
 		hcpJSON := buildHCPIgnitionJSON()
 
-		result, err := ig.buildTargetIgnition(hcpJSON, "https://new-image.example.com", 1500, true, true, false, "")
+		result, err := ig.buildTargetIgnition(hcpJSON, "https://new-image.example.com", 1500, true)
 		Expect(err).NotTo(HaveOccurred())
 
 		unitNames := make(map[string]bool)
@@ -653,7 +617,7 @@ var _ = Describe("buildLiveIgnition", func() {
 	It("should produce live ignition with embedded target at /var/target.ign", func() {
 		targetIgnition := ignition.NewEmptyIgnition("3.4.0")
 		hcpJSON, _ := json.Marshal(ignition.NewEmptyIgnition("3.4.0"))
-		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, false, false, false, false)
+		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, false, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Ignition.Version).To(Equal(testIgnitionVersion))
 
@@ -699,7 +663,7 @@ var _ = Describe("buildLiveIgnition", func() {
 			targetIgnition := ignition.NewEmptyIgnition("3.4.0")
 			hcpJSON, err := json.Marshal(ignition.NewEmptyIgnition("3.4.0"))
 			Expect(err).NotTo(HaveOccurred())
-			result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, zeroTrust, true, false, false)
+			result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, zeroTrust, false)
 			Expect(err).NotTo(HaveOccurred())
 
 			var kubeconfigs []igntypes.File
@@ -726,7 +690,7 @@ var _ = Describe("buildLiveIgnition", func() {
 		}
 		hcpJSON, _ := json.Marshal(hcpIgnition)
 
-		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, false, false, false, false)
+		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, false, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Passwd.Users).To(HaveLen(1))
 		Expect(result.Passwd.Users[0].Name).To(Equal("core"))
@@ -735,7 +699,7 @@ var _ = Describe("buildLiveIgnition", func() {
 	It("should work when HCP ignition has no passwd", func() {
 		targetIgnition := ignition.NewEmptyIgnition("3.4.0")
 		hcpJSON, _ := json.Marshal(ignition.NewEmptyIgnition("3.4.0"))
-		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, false, false, false, false)
+		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, false, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Passwd.Users).To(BeEmpty())
 	})
@@ -743,7 +707,7 @@ var _ = Describe("buildLiveIgnition", func() {
 	It("should return error for invalid HCP JSON", func() {
 		targetIgnition := ignition.NewEmptyIgnition("3.4.0")
 
-		_, err := ig.buildLiveIgnition(targetIgnition, []byte("invalid"), false, false, false, false)
+		_, err := ig.buildLiveIgnition(targetIgnition, []byte("invalid"), false, false)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("failed to parse HCP ignition for passwd"))
 	})
@@ -753,7 +717,7 @@ var _ = Describe("buildLiveIgnition", func() {
 			targetIgnition := ignition.NewEmptyIgnition("3.4.0")
 			hcpJSON, err := json.Marshal(ignition.NewEmptyIgnition("3.4.0"))
 			Expect(err).NotTo(HaveOccurred())
-			result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, zeroTrust, true, bfbRegistryURLTemplate, false)
+			result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, zeroTrust, bfbRegistryURLTemplate)
 			Expect(err).NotTo(HaveOccurred())
 
 			var envFile *igntypes.File

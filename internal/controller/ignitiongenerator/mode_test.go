@@ -105,6 +105,11 @@ func TestIsZeroTrustModeResolution(t *testing.T) {
 			},
 		},
 	}
+	unsupportedMode := &operatorv1alpha1.DPFOperatorConfig{
+		Spec: operatorv1alpha1.DPFOperatorConfigSpec{
+			DeploymentMode: operatorv1alpha1.DeploymentMode("bogus"),
+		},
+	}
 	tests := []struct {
 		name        string
 		cfg         *operatorv1alpha1.DPFOperatorConfig
@@ -133,6 +138,11 @@ func TestIsZeroTrustModeResolution(t *testing.T) {
 		{
 			name:        "hostagent without deploymentMode errors",
 			cfg:         legacyHostAgent,
+			expectError: true,
+		},
+		{
+			name:        "unsupported deploymentMode errors",
+			cfg:         unsupportedMode,
 			expectError: true,
 		},
 		{

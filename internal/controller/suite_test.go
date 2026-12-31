@@ -77,21 +77,6 @@ func (f *fakeImageChecker) ListTags(_ context.Context, _ name.Repository, _ auth
 	return f.tags, nil
 }
 
-// dpfVersionClient reports a DPFOperatorConfig with DPF version v26.4.1, so the
-// image lookup can resolve the DOCA version without the DPFOperatorConfig CRD.
-type dpfVersionClient struct {
-	client.Client
-}
-
-func (c dpfVersionClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
-	if l, ok := list.(*operatorv1alpha1.DPFOperatorConfigList); ok {
-		version := "v26.4.1"
-		l.Items = []operatorv1alpha1.DPFOperatorConfig{{Status: operatorv1alpha1.DPFOperatorConfigStatus{Version: &version}}}
-		return nil
-	}
-	return c.Client.List(ctx, list, opts...)
-}
-
 // testDPFOperatorConfig returns the DPFOperatorConfig for fake-client tests.
 func testDPFOperatorConfig() *operatorv1alpha1.DPFOperatorConfig {
 	return &operatorv1alpha1.DPFOperatorConfig{
@@ -189,6 +174,11 @@ var _ = BeforeSuite(func() {
 	err = k8sClient.Create(ctx, dpfOperatorConfig)
 	Expect(err).NotTo(HaveOccurred())
 
+	dpfVersion := "v30.0.0"
+	dpfOperatorConfig.Status.Version = &dpfVersion
+	err = k8sClient.Status().Update(ctx, dpfOperatorConfig)
+	Expect(err).NotTo(HaveOccurred())
+
 	By("creating DPFHCPProvisionerConfig CR")
 	configCR := &provisioningv1alpha1.DPFHCPProvisionerConfig{
 		ObjectMeta: metav1.ObjectMeta{
@@ -213,7 +203,7 @@ var _ = BeforeSuite(func() {
 		Scheme:   k8sManager.GetScheme(),
 		Recorder: k8sManager.GetEventRecorderFor(common.ProvisionerControllerName),
 		ImageLookup: func() *bfocplookup.ImageLookup {
-			lookup := bfocplookup.NewImageLookup(dpfVersionClient{k8sManager.GetClient()},
+			lookup := bfocplookup.NewImageLookup(k8sManager.GetClient(),
 				k8sManager.GetEventRecorderFor("bluefield-ocp-layer-lookup"))
 			lookup.ImageChecker = &fakeImageChecker{tags: []string{
 				"4.17.0-doca3.4.2", "4.19.0-doca3.4.2", "4.19.0-ec.5-doca3.4.2", "4.19.0-ec.6-doca3.4.2",

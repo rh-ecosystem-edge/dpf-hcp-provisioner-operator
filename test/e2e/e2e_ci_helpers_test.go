@@ -378,6 +378,10 @@ func createDPFOperatorConfig() {
 	}
 	err := k8sClient.Create(ctx, dpfOperatorConfig)
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to create DPFOperatorConfig")
+
+	dpfOperatorConfig.Status.Version = ptr.To(stubDPFVersion)
+	err = k8sClient.Status().Update(ctx, dpfOperatorConfig)
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to set DPFOperatorConfig version")
 }
 
 // createDPFHCPProvisioner creates a DPFHCPProvisioner CR.

@@ -199,8 +199,8 @@ var _ = Describe("BlueField OCP Layer Image Lookup", func() {
 				Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 				Expect(cond.Reason).To(Equal("ImageFound"))
 			},
-			Entry("DPF 26.4 uses DOCA 3.4", "v26.4.1", "4.22.17-doca3.4.2"),
-			Entry("unknown DPF version uses the default DOCA version", "v26.12.0", "4.22.17-doca3.4.2"),
+			Entry("DPF 30.0 uses DOCA 3.4", "v30.0.0", "4.22.17-doca3.4.2"),
+			Entry("unknown DPF version uses the default DOCA version", "v30.1.0", "4.22.17-doca3.4.2"),
 		)
 
 		DescribeTable("should retry when the DPF version is not available",

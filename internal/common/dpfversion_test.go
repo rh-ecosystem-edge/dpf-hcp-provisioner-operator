@@ -18,28 +18,41 @@ package common
 
 import "testing"
 
-func TestDPFVersionGreaterThan(t *testing.T) {
+func TestDPFVersionAtLeast(t *testing.T) {
 	for _, tc := range []struct {
 		name, version, threshold string
 		want                     bool
+		wantErr                  bool
 	}{
-		{"older minor", "v26.3.9", "26.4", false},
-		{"threshold minor", "v26.4.0", "26.4", false},
-		{"threshold patch", "v26.4.999", "26.4", false},
-		{"newer minor", "v26.5.0", "26.4", true},
-		{"numeric minor", "26.11.0", "26.4", true},
-		{"development build", "v26.11.0-main.81164ef.hostname-jsonfix.2", "26.4", true},
-		{"newer major", "v27.0.0", "26.4", true},
-		{"older major", "v25.12.0", "26.4", false},
-		{"missing version", "", "26.4", false},
-		{"invalid version", "not-a-version", "26.4", false},
-		{"missing minor", "v26", "26.4", false},
-		{"missing threshold", "v26.11.0", "", false},
-		{"invalid threshold", "v26.11.0", "invalid", false},
+		{"older minor", "v29.12.0", "30.0", false, false},
+		{"older patch", "v29.12.999", "30.0", false, false},
+		{"threshold minor", "v30.0.0", "30.0", true, false},
+		{"threshold patch", "v30.0.999", "30.0", true, false},
+		{"numeric minor", "30.0.0", "30.0", true, false},
+		{"development build", "v30.0.0-main.81164ef.hostname-jsonfix.2", "30.0", true, false},
+		{"newer minor", "v30.1.0", "30.0", true, false},
+		{"newer major", "v31.0.0", "30.0", true, false},
+		{"older major", "v29.12.0", "30.0", false, false},
+		{"missing version", "", "30.0", false, true},
+		{"invalid version", "not-a-version", "30.0", false, true},
+		{"major only below threshold", "v29", "30.0", false, false},
+		{"major only at threshold", "v30", "30.0", true, false},
+		{"missing threshold", "v30.0.0", "", false, true},
+		{"invalid threshold", "v30.0.0", "invalid", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := DPFVersionGreaterThan(tc.version, tc.threshold); got != tc.want {
-				t.Fatalf("DPFVersionGreaterThan(%q, %q) = %t, want %t", tc.version, tc.threshold, got, tc.want)
+			got, err := DPFVersionAtLeast(tc.version, tc.threshold)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("DPFVersionAtLeast(%q, %q) = %t, want error", tc.version, tc.threshold, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("DPFVersionAtLeast(%q, %q) unexpected error: %v", tc.version, tc.threshold, err)
+			}
+			if got != tc.want {
+				t.Fatalf("DPFVersionAtLeast(%q, %q) = %t, want %t", tc.version, tc.threshold, got, tc.want)
 			}
 		})
 	}
