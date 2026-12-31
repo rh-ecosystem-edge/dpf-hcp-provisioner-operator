@@ -3,12 +3,61 @@
 BLOCK_DEVICE=/dev/nvme0n1
 IGNITION_FILE="/var/target.ign"
 DPUFLAVOR_FILE="/etc/dpf/dpuflavor.yaml"
+OOB_NETWORK_DIR=/etc/dpf/network
 # dpuflavor_json converts the YAML flavor to JSON for jq.
 dpuflavor_json() {
     python3 -c 'import sys, yaml, json
 print(json.dumps(yaml.safe_load(open(sys.argv[1])) or {}))' "$DPUFLAVOR_FILE"
 }
 is_zero_trust() { [ "$DPUMode" = "zero-trust" ]; }
+
+kernel_parameters() {
+    dpuflavor_json | python3 -c 'import json, sys
+params = ((json.load(sys.stdin).get("spec") or {}).get("grub") or {}).get("kernelParameters") or []
+for param in params:
+    if any(char in param for char in "\0\n\r"):
+        sys.stderr.write("kernel parameter contains a NUL or line break\n")
+        sys.exit(1)
+for param in params:
+    sys.stdout.write(param + "\0")'
+}
+
+build_kernel_parameters() {
+    KERNEL_PARAMETERS="console=hvc0 console=ttyAMA0 earlycon=pl011,0x13010000 ignore_loglevel"
+    KERNEL_PARAM_LIST=(console=hvc0 console=ttyAMA0 earlycon=pl011,0x13010000 ignore_loglevel)
+    local param existing found
+    while IFS= read -r -d '' param; do
+        case "$param" in
+        *$'\n'* | *$'\r'*)
+            printf 'kernel parameter contains a line break\n' >&2
+            return 1
+            ;;
+        esac
+        [ -z "$param" ] && continue
+        found=false
+        for existing in "${KERNEL_PARAM_LIST[@]}"; do
+            if [ "$existing" = "$param" ]; then
+                found=true
+                break
+            fi
+        done
+        if [ "$found" = false ]; then
+            KERNEL_PARAM_LIST+=("$param")
+            KERNEL_PARAMETERS="$KERNEL_PARAMETERS $param"
+        fi
+    done
+}
+
+persistence_blocked() {
+    local status
+    python3 "${KERNEL_ARGS_HELPER:-/usr/local/bin/kernel-args.py}" "$KERNEL_PARAMETERS"
+    status=$?
+    case "$status" in
+    0) return 0 ;;
+    10) return 1 ;;
+    *) return 2 ;;
+    esac
+}
 
 SECUREBOOT=false
 NVCONFIG_CHANGED=false
@@ -210,20 +259,56 @@ set_nvconfig() {
 install_rhcos() {
     log "INFO: Installing Red Hat CoreOS on $BLOCK_DEVICE with ignition file $IGNITION_FILE"
 
-    KERNEL_PARAMETERS="console=hvc0 console=ttyAMA0 earlycon=pl011,0x13010000 ignore_loglevel"
-    FLAVOR_KARGS=$(dpuflavor_json | jq -r '.spec.grub.kernelParameters[]')
+    local params_file
+    params_file=$(mktemp) || {
+        error "RHCOSInstallation" "Failed to create a temporary kernel parameter file"
+        exit 1
+    }
+    if ! kernel_parameters >"$params_file"; then
+        rm -f "$params_file"
+        error "RHCOSInstallation" "Failed to read kernel parameters"
+        exit 1
+    fi
+    if ! build_kernel_parameters <"$params_file"; then
+        rm -f "$params_file"
+        error "RHCOSInstallation" "Failed to assemble kernel parameters"
+        exit 1
+    fi
+    rm -f "$params_file"
 
-    for param in $FLAVOR_KARGS; do
-        case " $KERNEL_PARAMETERS " in
-        *" $param "*) ;;
-        *) KERNEL_PARAMETERS="$KERNEL_PARAMETERS $param" ;;
-        esac
-    done
-
-    coreos-installer install "$BLOCK_DEVICE" \
-        --append-karg "$KERNEL_PARAMETERS" \
-        --ignition-file "$IGNITION_FILE" \
+    local -a installer_args=(
+        install "$BLOCK_DEVICE"
+        --ignition-file "$IGNITION_FILE"
         --offline
+    )
+    if [ -f "$OOB_NETWORK_DIR/oob_net0.nmconnection" ]; then
+        local no_persist_status
+        persistence_blocked
+        no_persist_status=$?
+        case "$no_persist_status" in
+        0)
+            error "RHCOSInstallation" "static OOB networking requires the installer persistence flags; remove coreos.no_persist_ip and coreos.force_persist_ip from spec.grub.kernelParameters and fix any unbalanced quotes"
+            exit 1
+            ;;
+        1)
+            ;;
+        *)
+            error "RHCOSInstallation" "Failed to evaluate static OOB persistence kernel arguments"
+            exit 1
+            ;;
+        esac
+        log "INFO: Copying the static OOB keyfile to the installed OS"
+        installer_args+=(
+            --copy-network
+            --network-dir "$OOB_NETWORK_DIR"
+            # Put the persistence flag before the flavor arguments so a long
+            # command line cannot truncate it.
+            --append-karg "coreos.force_persist_ip=1"
+        )
+    fi
+    installer_args+=(--append-karg "$KERNEL_PARAMETERS")
+
+    coreos-installer "${installer_args[@]}"
 
     if [ $? -ne 0 ]; then
         error "RHCOSInstallation" "Failed to install Red Hat CoreOS."

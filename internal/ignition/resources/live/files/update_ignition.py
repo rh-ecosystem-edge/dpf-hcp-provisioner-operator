@@ -13,9 +13,16 @@ BOOTSTRAP_KUBECONFIG = '/var/lib/dpf/dpuagent/bootstrap-kubeconfig'
 CA_TRUST_BUNDLE = '/etc/pki/ca-trust/source/anchors/dpf-ca.crt'
 DPU_FLAVOR = '/etc/dpf/dpuflavor.yaml'
 OVS_SCRIPT = '/usr/local/bin/dpf-ovs-script.sh'
+OOB_NMCONNECTION = '/etc/NetworkManager/system-connections/oob_net0.nmconnection'
 
 ignition = json.load(open(IGNITION_FILE))
 flavor_spec = (yaml.safe_load(open(DPU_FLAVOR)) or {}).get('spec') or {}
+with open(ENV_FILE) as f:
+    environment = f.read()
+zero_trust = any(
+    line.strip() == 'DPUMode=zero-trust'
+    for line in environment.splitlines()
+)
 
 
 def add_file(path, mode, source):
@@ -46,13 +53,22 @@ def apply_config_files(config_files):
     for cf in config_files:
         if cf.get('type', 'cloud-init') != 'cloud-init' or not cf.get('path'):
             continue
+        path = cf['path']
+        if (zero_trust
+                and os.path.normpath(path) == OOB_NMCONNECTION
+                and cf.get('operation') != 'append'):
+            # The static OOB override is delivered to the target by
+            # coreos-installer --copy-network, not by the target ignition.
+            # Trusted mode has no such handoff, and append entries are
+            # fragments for the normal cloud-init path.
+            continue
         if cf.get('raw') is None:
-            raise ValueError('config file %s has no raw content' % cf['path'])
+            raise ValueError('config file %s has no raw content' % path)
         mode = int(cf.get('permissions') or '0644', 8)
         source = b64_source(cf['raw'])
-        entry = next((f for f in files if f.get('path') == cf['path']), None)
+        entry = next((f for f in files if f.get('path') == path), None)
         if entry is None:
-            entry = {'path': cf['path']}
+            entry = {'path': path}
             files.append(entry)
         entry['mode'] = mode
         if cf.get('operation') == 'append':
@@ -67,7 +83,7 @@ apply_config_files(flavor_spec.get('configFiles') or [])
 hostname: str = open('/etc/hostname').read().strip()
 add_file('/etc/hostname', 420, 'data:,' + hostname)
 
-identity = open(ENV_FILE).read()
+identity = environment
 add_file(ENV_FILE, 420, b64_source(identity))
 
 if os.path.exists(BOOTSTRAP_KUBECONFIG):

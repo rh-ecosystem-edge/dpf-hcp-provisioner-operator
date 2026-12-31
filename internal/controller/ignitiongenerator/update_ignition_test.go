@@ -42,7 +42,7 @@ try:
 except ImportError:
     sys.modules['yaml'] = types.SimpleNamespace(safe_load=lambda f: json.loads(f.read()))
 
-script, target, flavor = sys.argv[1:]
+script, target, flavor, dpu_mode = sys.argv[1:]
 real_open = builtins.open
 def live_open(path, mode='r', *args, **kwargs):
     if path == '/etc/dpf/dpuflavor.yaml':
@@ -50,7 +50,7 @@ def live_open(path, mode='r', *args, **kwargs):
     if path == '/etc/hostname':
         return io.StringIO('test-dpu\n')
     if path == '/etc/dpf/environment':
-        return io.StringIO('DPUName=test-dpu\n')
+        return io.StringIO('DPUName=test-dpu\nDPUMode=' + dpu_mode + '\n')
     if path == '/etc/pki/ca-trust/source/anchors/dpf-ca.crt':
         raise FileNotFoundError(path)
     if path == target:
@@ -61,8 +61,14 @@ with patch('builtins.open', side_effect=live_open), patch('os.path.exists', retu
     exec(compile(real_open(script).read(), script, 'exec'), {'__name__': '__main__'})
 `
 
-// runUpdateIgnition runs the updater on base with the given flavor spec.
+// runUpdateIgnition runs the updater in trusted mode.
 func runUpdateIgnition(t *testing.T, base *igntypes.Config, spec map[string]any) (*igntypes.Config, string, error) {
+	t.Helper()
+	return runUpdateIgnitionMode(t, base, spec, "trusted")
+}
+
+// runUpdateIgnitionMode runs the updater on base with the given flavor spec and DPU mode.
+func runUpdateIgnitionMode(t *testing.T, base *igntypes.Config, spec map[string]any, mode string) (*igntypes.Config, string, error) {
 	t.Helper()
 	g := NewWithT(t)
 	python, err := exec.LookPath("python3")
@@ -75,7 +81,7 @@ func runUpdateIgnition(t *testing.T, base *igntypes.Config, spec map[string]any)
 	flavor, err := json.Marshal(map[string]any{"spec": spec})
 	g.Expect(err).NotTo(HaveOccurred())
 
-	out, runErr := exec.Command(python, "-c", updateIgnitionHarness, updateIgnitionScript, targetPath, string(flavor)).CombinedOutput()
+	out, runErr := exec.Command(python, "-c", updateIgnitionHarness, updateIgnitionScript, targetPath, string(flavor), mode).CombinedOutput()
 	updatedRaw, err := os.ReadFile(targetPath)
 	g.Expect(err).NotTo(HaveOccurred())
 	updated := &igntypes.Config{}
@@ -213,4 +219,47 @@ func TestUpdateIgnitionConfigFiles(t *testing.T) {
 			g.Expect(out).To(Equal(base))
 		})
 	}
+}
+
+func TestUpdateIgnitionOOBKeyfile(t *testing.T) {
+	t.Run("zero-trust override is left for coreos-installer copy-network", func(t *testing.T) {
+		g := NewWithT(t)
+		out, log, err := runUpdateIgnitionMode(t, baseTarget(t, nil), map[string]any{"configFiles": []map[string]any{
+			{"path": "/etc/NetworkManager/system-connections/oob_net0.nmconnection", "raw": "x"},
+		}}, "zero-trust")
+		g.Expect(err).NotTo(HaveOccurred(), log)
+		g.Expect(findFile(out, "/etc/NetworkManager/system-connections/oob_net0.nmconnection")).To(BeNil())
+	})
+
+	t.Run("trusted override is still copied", func(t *testing.T) {
+		g := NewWithT(t)
+		out, log, err := runUpdateIgnition(t, baseTarget(t, nil), map[string]any{"configFiles": []map[string]any{
+			{"path": "/etc/NetworkManager/system-connections/oob_net0.nmconnection", "raw": "x"},
+		}})
+		g.Expect(err).NotTo(HaveOccurred(), log)
+		f := findFile(out, "/etc/NetworkManager/system-connections/oob_net0.nmconnection")
+		g.Expect(f).NotTo(BeNil())
+		g.Expect(f.Contents.Source).To(HaveValue(Equal(b64Source("x"))))
+	})
+
+	t.Run("zero-trust append is still applied", func(t *testing.T) {
+		g := NewWithT(t)
+		out, log, err := runUpdateIgnitionMode(t, baseTarget(t, nil), map[string]any{"configFiles": []map[string]any{
+			{"path": "/etc/NetworkManager/system-connections/oob_net0.nmconnection", "operation": "append", "raw": "x"},
+		}}, "zero-trust")
+		g.Expect(err).NotTo(HaveOccurred(), log)
+		f := findFile(out, "/etc/NetworkManager/system-connections/oob_net0.nmconnection")
+		g.Expect(f).NotTo(BeNil())
+		g.Expect(f.Append).To(HaveLen(1))
+		g.Expect(f.Append[0].Source).To(HaveValue(Equal(b64Source("x"))))
+	})
+
+	t.Run("other NetworkManager keyfiles are still copied", func(t *testing.T) {
+		g := NewWithT(t)
+		out, log, err := runUpdateIgnition(t, baseTarget(t, nil), map[string]any{"configFiles": []map[string]any{
+			{"path": "/etc/NetworkManager/system-connections/other.nmconnection", "raw": "x"},
+		}})
+		g.Expect(err).NotTo(HaveOccurred(), log)
+		g.Expect(findFile(out, "/etc/NetworkManager/system-connections/other.nmconnection")).NotTo(BeNil())
+	})
 }
