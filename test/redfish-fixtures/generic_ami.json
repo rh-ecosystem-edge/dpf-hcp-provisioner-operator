@@ -1,0 +1,67 @@
+{
+  "source": {
+    "repo": "github.com/dsx-ai-factory/infra-controller",
+    "commit": "61b0341ee105429f7152c9fda3d275bfa0e427fc",
+    "profile": "generic_ami"
+  },
+  "resources": {
+    "/redfish/v1/Chassis": {
+      "status": 200,
+      "body": {
+        "Members": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/Self"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Chassis/Self": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/Self",
+        "PCIeDevices": {
+          "@odata.id": "/redfish/v1/Chassis/Self/PCIeDevices"
+        }
+      }
+    },
+    "/redfish/v1/Chassis/Self/PCIeDevices": {
+      "status": 200,
+      "body": {
+        "Members": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/Self/PCIeDevices/mat_1"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Chassis/Self/PCIeDevices/mat_1": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Chassis/Self/PCIeDevices/mat_1",
+        "SerialNumber": "MT020000000003                 "
+      }
+    },
+    "/redfish/v1/Systems": {
+      "status": 200,
+      "body": {
+        "Members": [
+          {
+            "@odata.id": "/redfish/v1/Systems/Self"
+          }
+        ]
+      }
+    },
+    "/redfish/v1/Systems/Self": {
+      "status": 200,
+      "body": {
+        "@odata.id": "/redfish/v1/Systems/Self",
+        "PCIeDevices": [
+          {
+            "@odata.id": "/redfish/v1/Chassis/Self/PCIeDevices/mat_1"
+          }
+        ],
+        "SerialNumber": "020000000004"
+      }
+    }
+  }
+}
