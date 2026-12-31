@@ -46,6 +46,7 @@ import (
 	provisioningv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
 	operatorcommon "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/common"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/ignition"
+	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/ignition/resources/live"
 )
 
 const dpfEnvironmentIgnitionPath = "/etc/dpf/environment"
@@ -653,7 +654,7 @@ var _ = Describe("buildLiveIgnition", func() {
 	It("should produce live ignition with embedded target at /var/target.ign", func() {
 		targetIgnition := ignition.NewEmptyIgnition("3.4.0")
 		hcpJSON, _ := json.Marshal(ignition.NewEmptyIgnition("3.4.0"))
-		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, false, false, false, false)
+		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, live.LiveProviderOptions{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Ignition.Version).To(Equal(testIgnitionVersion))
 
@@ -699,7 +700,7 @@ var _ = Describe("buildLiveIgnition", func() {
 			targetIgnition := ignition.NewEmptyIgnition("3.4.0")
 			hcpJSON, err := json.Marshal(ignition.NewEmptyIgnition("3.4.0"))
 			Expect(err).NotTo(HaveOccurred())
-			result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, zeroTrust, true, false, false)
+			result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, live.LiveProviderOptions{ZeroTrust: zeroTrust, BootstrapKubeconfig: true})
 			Expect(err).NotTo(HaveOccurred())
 
 			var kubeconfigs []igntypes.File
@@ -718,6 +719,44 @@ var _ = Describe("buildLiveIgnition", func() {
 		Entry("zero-trust", true),
 	)
 
+	DescribeTable("should gate the static OOB keyfile preparation on zero-trust",
+		func(zeroTrust bool) {
+			targetIgnition := ignition.NewEmptyIgnition("3.4.0")
+			hcpJSON, err := json.Marshal(ignition.NewEmptyIgnition("3.4.0"))
+			Expect(err).NotTo(HaveOccurred())
+			result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, live.LiveProviderOptions{ZeroTrust: zeroTrust})
+			Expect(err).NotTo(HaveOccurred())
+
+			var script *igntypes.File
+			for i := range result.Storage.Files {
+				if result.Storage.Files[i].Path == "/usr/local/bin/prepare-oob-nmconnection.py" {
+					script = &result.Storage.Files[i]
+					break
+				}
+			}
+			var unit *igntypes.Unit
+			for i := range result.Systemd.Units {
+				if result.Systemd.Units[i].Name == "dpf-oob-nmconnection.service" {
+					unit = &result.Systemd.Units[i]
+					break
+				}
+			}
+
+			if zeroTrust {
+				Expect(script).NotTo(BeNil())
+				Expect(*script.Mode).To(Equal(0755))
+				Expect(unit).NotTo(BeNil())
+				Expect(*unit.Contents).To(ContainSubstring("Before=NetworkManager.service"))
+				Expect(*unit.Contents).To(ContainSubstring("RequiredBy=NetworkManager.service install-rhcos-dpf.service"))
+			} else {
+				Expect(script).To(BeNil())
+				Expect(unit).To(BeNil())
+			}
+		},
+		Entry("trusted", false),
+		Entry("zero-trust", true),
+	)
+
 	It("should copy passwd from HCP ignition", func() {
 		targetIgnition := ignition.NewEmptyIgnition("3.4.0")
 		hcpIgnition := ignition.NewEmptyIgnition("3.4.0")
@@ -726,7 +765,7 @@ var _ = Describe("buildLiveIgnition", func() {
 		}
 		hcpJSON, _ := json.Marshal(hcpIgnition)
 
-		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, false, false, false, false)
+		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, live.LiveProviderOptions{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Passwd.Users).To(HaveLen(1))
 		Expect(result.Passwd.Users[0].Name).To(Equal("core"))
@@ -735,7 +774,7 @@ var _ = Describe("buildLiveIgnition", func() {
 	It("should work when HCP ignition has no passwd", func() {
 		targetIgnition := ignition.NewEmptyIgnition("3.4.0")
 		hcpJSON, _ := json.Marshal(ignition.NewEmptyIgnition("3.4.0"))
-		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, false, false, false, false)
+		result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, live.LiveProviderOptions{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Passwd.Users).To(BeEmpty())
 	})
@@ -743,7 +782,7 @@ var _ = Describe("buildLiveIgnition", func() {
 	It("should return error for invalid HCP JSON", func() {
 		targetIgnition := ignition.NewEmptyIgnition("3.4.0")
 
-		_, err := ig.buildLiveIgnition(targetIgnition, []byte("invalid"), false, false, false, false)
+		_, err := ig.buildLiveIgnition(targetIgnition, []byte("invalid"), live.LiveProviderOptions{})
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("failed to parse HCP ignition for passwd"))
 	})
@@ -753,7 +792,7 @@ var _ = Describe("buildLiveIgnition", func() {
 			targetIgnition := ignition.NewEmptyIgnition("3.4.0")
 			hcpJSON, err := json.Marshal(ignition.NewEmptyIgnition("3.4.0"))
 			Expect(err).NotTo(HaveOccurred())
-			result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, zeroTrust, true, bfbRegistryURLTemplate, false)
+			result, err := ig.buildLiveIgnition(targetIgnition, hcpJSON, live.LiveProviderOptions{ZeroTrust: zeroTrust, BootstrapKubeconfig: true, BFBRegistryURLTemplate: bfbRegistryURLTemplate})
 			Expect(err).NotTo(HaveOccurred())
 
 			var envFile *igntypes.File

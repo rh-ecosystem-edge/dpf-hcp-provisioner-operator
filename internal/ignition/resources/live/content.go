@@ -4,6 +4,7 @@ import (
 	"embed"
 
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/ignition/content"
+	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/ignition/resources/common"
 )
 
 //go:embed files/*
@@ -14,16 +15,27 @@ var systemdFS embed.FS
 
 const nl = "%0A" // URL-encoded newline for data URIs
 
-// NewProvider builds the live-ignition content provider. bootstrapKubeconfig
-// controls whether the dpu-agent bootstrap kubeconfig template is embedded;
-// bfbRegistryURLTemplate controls whether the BFBRegistryURL environment
-// template parameter is included; caTrustBundleTemplate independently controls
-// whether the CA template is included for supported DPF versions.
-func NewProvider(zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrustBundleTemplate bool) *content.EmbeddedProvider {
+// LiveProviderOptions configures the live-ignition content provider.
+type LiveProviderOptions struct {
+	// ZeroTrust selects zero-trust DPU mode.
+	ZeroTrust bool
+	// BootstrapKubeconfig controls whether the dpu-agent bootstrap kubeconfig
+	// template is embedded.
+	BootstrapKubeconfig bool
+	// BFBRegistryURLTemplate controls whether the BFBRegistryURL environment
+	// template parameter is included.
+	BFBRegistryURLTemplate bool
+	// CATrustBundleTemplate controls whether the CA template is included for
+	// supported DPF versions.
+	CATrustBundleTemplate bool
+}
+
+// NewProvider builds the live-ignition content provider.
+func NewProvider(opts LiveProviderOptions) *content.EmbeddedProvider {
 	f := func(name string) []byte { return content.EmbedFile(filesFS, "files/"+name) }
 
 	dpuMode := "trusted"
-	if zeroTrust {
+	if opts.ZeroTrust {
 		dpuMode = "zero-trust"
 	}
 
@@ -34,7 +46,7 @@ func NewProvider(zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrust
 		"DPUMode=" + dpuMode + nl +
 		"ControlPlaneMTU={{.ControlPlaneMTU}}" + nl
 	// DPF only populates BFBRegistryURL for Redfish installs, independently of security mode.
-	if bfbRegistryURLTemplate {
+	if opts.BFBRegistryURLTemplate {
 		envSource += "BFBRegistryURL={{.BFBRegistryURL}}" + nl
 	}
 
@@ -61,6 +73,11 @@ func NewProvider(zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrust
 			ContentSource: f("install-rhcos-dpf.sh"),
 		},
 		{
+			Path:          "/usr/local/bin/kernel-args.py",
+			Mode:          0755,
+			ContentSource: f("kernel-args.py"),
+		},
+		{
 			Path:          "/usr/local/bin/update_ignition.py",
 			Mode:          0755,
 			ContentSource: f("update_ignition.py"),
@@ -73,7 +90,28 @@ func NewProvider(zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrust
 		},
 	}
 
-	if caTrustBundleTemplate {
+	// The static oob_net0 keyfile is zero-trust only for now. The preparation
+	// script is always included in zero-trust mode and decides from the
+	// rendered flavor whether there is a static keyfile to install.
+	var skipUnits []string
+	if opts.ZeroTrust {
+		files = append(files,
+			content.FileDefinition{
+				Path:          "/usr/local/bin/prepare-oob-nmconnection.py",
+				Mode:          0755,
+				ContentSource: f("prepare-oob-nmconnection.py"),
+			},
+			content.FileDefinition{
+				Path:          "/etc/dpf/oob_net0.dhcp.nmconnection",
+				Mode:          0600,
+				ContentSource: common.ZeroTrustOOBFallback(),
+			},
+		)
+	} else {
+		skipUnits = append(skipUnits, "dpf-oob-nmconnection.service")
+	}
+
+	if opts.CATrustBundleTemplate {
 		files = append(files, content.FileDefinition{
 			// DPF supplies raw PEM; encode it when the outer bf.cfg template is rendered.
 			Path:          "/etc/pki/ca-trust/source/anchors/dpf-ca.crt",
@@ -82,7 +120,7 @@ func NewProvider(zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrust
 		})
 	}
 
-	if bootstrapKubeconfig {
+	if opts.BootstrapKubeconfig {
 		files = append(files, content.FileDefinition{
 			Path:          "/var/lib/dpf/dpuagent/bootstrap-kubeconfig",
 			Mode:          0600,
@@ -93,5 +131,6 @@ func NewProvider(zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrust
 	return &content.EmbeddedProvider{
 		Files:     files,
 		SystemdFS: &systemdFS,
+		SkipUnits: skipUnits,
 	}
 }

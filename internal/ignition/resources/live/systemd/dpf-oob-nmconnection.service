@@ -1,0 +1,17 @@
+[Unit]
+Description=Install the static oob_net0 NetworkManager keyfile from the DPU flavor
+# NetworkManager must not activate the DHCP fallback before the static keyfile
+# is in place. A failed preparation keeps NetworkManager and the installer down.
+After=dbus.service
+Before=NetworkManager.service network-online.target NetworkManager-wait-online.service install-rhcos-dpf.service
+ConditionPathExists=/etc/dpf/dpuflavor.yaml
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/prepare-oob-nmconnection.py
+RemainAfterExit=no
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+RequiredBy=NetworkManager.service install-rhcos-dpf.service

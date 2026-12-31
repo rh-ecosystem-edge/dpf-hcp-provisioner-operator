@@ -283,7 +283,12 @@ func (ig *IgnitionGenerator) generateIgnition(ctx context.Context, cr *provision
 	bfbRegistryURLTemplate := isRedfishInstall(dpfOperatorConfig) && dpfNewerThan26x4
 	// CATrustBundle is unavailable on DPF 26.4 and older, regardless of transport.
 	caTrustBundleTemplate := dpfNewerThan26x4
-	liveIgnition, err := ig.buildLiveIgnition(targetIgnition, hcpIgnitionBytes, zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrustBundleTemplate)
+	liveIgnition, err := ig.buildLiveIgnition(targetIgnition, hcpIgnitionBytes, live.LiveProviderOptions{
+		ZeroTrust:              zeroTrust,
+		BootstrapKubeconfig:    bootstrapKubeconfig,
+		BFBRegistryURLTemplate: bfbRegistryURLTemplate,
+		CATrustBundleTemplate:  caTrustBundleTemplate,
+	})
 	if err != nil {
 		return fmt.Errorf("failed to build live ignition: %w", err)
 	}
@@ -663,7 +668,7 @@ func (ig *IgnitionGenerator) buildTargetIgnition(hcpIgnitionBytes []byte, machin
 }
 
 // buildLiveIgnition builds the live ignition with embedded target ignition
-func (ig *IgnitionGenerator) buildLiveIgnition(targetIgnition *igntypes.Config, hcpIgnitionBytes []byte, zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrustBundleTemplate bool) (*igntypes.Config, error) {
+func (ig *IgnitionGenerator) buildLiveIgnition(targetIgnition *igntypes.Config, hcpIgnitionBytes []byte, opts live.LiveProviderOptions) (*igntypes.Config, error) {
 	// Parse HCP to extract passwd
 	hcpIgnition := &igntypes.Config{}
 	if err := json.Unmarshal(hcpIgnitionBytes, hcpIgnition); err != nil {
@@ -679,13 +684,13 @@ func (ig *IgnitionGenerator) buildLiveIgnition(targetIgnition *igntypes.Config, 
 	}
 
 	// Add live content files and systemd units
-	liveProvider := live.NewProvider(zeroTrust, bootstrapKubeconfig, bfbRegistryURLTemplate, caTrustBundleTemplate)
+	liveProvider := live.NewProvider(opts)
 	if err := igncontent.AddContent(liveIgnition, liveProvider); err != nil {
 		return nil, fmt.Errorf("failed to add live content: %w", err)
 	}
 
 	// Add common content files and systemd units
-	commonProvider := common.NewProvider(zeroTrust)
+	commonProvider := common.NewProvider(opts.ZeroTrust)
 	if err := igncontent.AddContent(liveIgnition, commonProvider); err != nil {
 		return nil, fmt.Errorf("failed to add common content: %w", err)
 	}

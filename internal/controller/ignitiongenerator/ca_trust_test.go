@@ -38,6 +38,7 @@ import (
 
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/ignition"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/ignition/content"
+	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/ignition/resources/live"
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/ignition/resources/target"
 )
 
@@ -78,11 +79,11 @@ func TestCATrustBundleTemplateGate(t *testing.T) {
 			t.Run(fmt.Sprintf("zero-trust=%t/include-ca=%t", zeroTrust, includeCA), func(t *testing.T) {
 				g := NewWithT(t)
 				ig := &IgnitionGenerator{}
-				live, err := ig.buildLiveIgnition(ignition.NewEmptyIgnition(testIgnitionVersion),
-					buildRealisticHCPIgnition(), zeroTrust, zeroTrust || includeCA, false, includeCA)
+				liveIgnition, err := ig.buildLiveIgnition(ignition.NewEmptyIgnition(testIgnitionVersion),
+					buildRealisticHCPIgnition(), live.LiveProviderOptions{ZeroTrust: zeroTrust, BootstrapKubeconfig: zeroTrust || includeCA, CATrustBundleTemplate: includeCA})
 				g.Expect(err).NotTo(HaveOccurred())
 				var anchors []igntypes.File
-				for _, file := range live.Storage.Files {
+				for _, file := range liveIgnition.Storage.Files {
 					if file.Path == caTrustPath {
 						anchors = append(anchors, file)
 					}
@@ -92,7 +93,7 @@ func TestCATrustBundleTemplateGate(t *testing.T) {
 				} else {
 					g.Expect(anchors).To(BeEmpty())
 				}
-				raw, err := ignition.MarshalJSON(live)
+				raw, err := ignition.MarshalJSON(liveIgnition)
 				g.Expect(err).NotTo(HaveOccurred())
 				g.Expect(strings.Contains(string(raw), "{{ .CATrustBundle | b64enc }}")).To(Equal(includeCA))
 			})
@@ -110,11 +111,11 @@ func TestCATrustBundleRendering(t *testing.T) {
 			t.Run(fmt.Sprintf("zero-trust=%t/%s", zeroTrust, name), func(t *testing.T) {
 				g := NewWithT(t)
 				ig := &IgnitionGenerator{}
-				live, err := ig.buildLiveIgnition(ignition.NewEmptyIgnition(testIgnitionVersion),
-					buildRealisticHCPIgnition(), zeroTrust, true, false, true)
+				liveIgnition, err := ig.buildLiveIgnition(ignition.NewEmptyIgnition(testIgnitionVersion),
+					buildRealisticHCPIgnition(), live.LiveProviderOptions{ZeroTrust: zeroTrust, BootstrapKubeconfig: true, CATrustBundleTemplate: true})
 				g.Expect(err).NotTo(HaveOccurred())
 				var anchors []igntypes.File
-				for _, file := range live.Storage.Files {
+				for _, file := range liveIgnition.Storage.Files {
 					if file.Path == caTrustPath {
 						anchors = append(anchors, file)
 					}
@@ -125,7 +126,7 @@ func TestCATrustBundleRendering(t *testing.T) {
 				g.Expect(anchors[0].Contents.Compression).To(BeNil())
 				g.Expect(anchors[0].Contents.Source).To(HaveValue(Equal("data:;base64,{{ .CATrustBundle | b64enc }}")))
 
-				raw, err := ignition.MarshalJSON(live)
+				raw, err := ignition.MarshalJSON(liveIgnition)
 				g.Expect(err).NotTo(HaveOccurred())
 				rendered, err := renderDPFTemplate(raw, bundle)
 				g.Expect(err).NotTo(HaveOccurred())
@@ -204,11 +205,11 @@ with patch('builtins.open', side_effect=live_open), patch('os.path.exists', retu
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewWithT(t)
 			ig := &IgnitionGenerator{}
-			live, err := ig.buildLiveIgnition(ignition.NewEmptyIgnition(testIgnitionVersion),
-				buildRealisticHCPIgnition(), false, true, false, true)
+			liveIgnition, err := ig.buildLiveIgnition(ignition.NewEmptyIgnition(testIgnitionVersion),
+				buildRealisticHCPIgnition(), live.LiveProviderOptions{BootstrapKubeconfig: true, CATrustBundleTemplate: true})
 			g.Expect(err).NotTo(HaveOccurred())
 			var updater igntypes.File
-			for _, file := range live.Storage.Files {
+			for _, file := range liveIgnition.Storage.Files {
 				if file.Path == "/usr/local/bin/update_ignition.py" {
 					updater = file
 				}
@@ -282,12 +283,12 @@ with patch('builtins.open', side_effect=live_open), patch('os.path.exists', retu
 func TestCAHandoffPreservesInstallerCommands(t *testing.T) {
 	for _, zeroTrust := range []bool{false, true} {
 		ig := &IgnitionGenerator{}
-		live, err := ig.buildLiveIgnition(ignition.NewEmptyIgnition(testIgnitionVersion),
-			buildRealisticHCPIgnition(), zeroTrust, true, false, true)
+		liveIgnition, err := ig.buildLiveIgnition(ignition.NewEmptyIgnition(testIgnitionVersion),
+			buildRealisticHCPIgnition(), live.LiveProviderOptions{ZeroTrust: zeroTrust, BootstrapKubeconfig: true, CATrustBundleTemplate: true})
 		NewWithT(t).Expect(err).NotTo(HaveOccurred())
 		targetIgn := ignition.NewEmptyIgnition(testIgnitionVersion)
 		NewWithT(t).Expect(content.AddContent(targetIgn, target.NewProvider(zeroTrust))).To(Succeed())
-		for name, cfg := range map[string]*igntypes.Config{"install-rhcos-dpf": live, "install-dpu-agent": targetIgn} {
+		for name, cfg := range map[string]*igntypes.Config{"install-rhcos-dpf": liveIgnition, "install-dpu-agent": targetIgn} {
 			t.Run(fmt.Sprintf("zero-trust=%t/%s", zeroTrust, name), func(t *testing.T) {
 				g := NewWithT(t)
 				var unit string
