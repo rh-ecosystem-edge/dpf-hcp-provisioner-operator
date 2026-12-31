@@ -40,13 +40,13 @@ from unittest.mock import patch
 try:
     import yaml
 except ImportError:
-    sys.modules['yaml'] = types.SimpleNamespace(safe_load=lambda f: json.loads(f.read()))
+    sys.modules['yaml'] = types.SimpleNamespace(safe_load=json.loads)
 
 script, target, flavor = sys.argv[1:]
 real_open = builtins.open
 def live_open(path, mode='r', *args, **kwargs):
     if path == '/etc/dpf/dpuflavor.yaml':
-        return io.StringIO(flavor)
+        return io.BytesIO(flavor.encode())
     if path == '/etc/hostname':
         return io.StringIO('test-dpu\n')
     if path == '/etc/dpf/environment':
@@ -113,6 +113,26 @@ func baseTarget(t *testing.T, files map[string]string) *igntypes.Config {
 		})
 	}
 	return cfg
+}
+
+func TestUpdateIgnitionLegacyAgentFlavor(t *testing.T) {
+	g := NewWithT(t)
+	const path = "/etc/dpf/dpuflavor.yaml"
+	base := baseTarget(t, nil)
+	out, log, err := runUpdateIgnition(t, base, map[string]any{})
+	g.Expect(err).NotTo(HaveOccurred(), log)
+	g.Expect(findFile(out, path)).To(BeNil())
+	base.Systemd.Units = []igntypes.Unit{{
+		Name:     "dpu-agent.service",
+		Contents: ignition.Ptr("[Service]\nExecStart=/usr/local/bin/dpu-agent --dpuflavor=" + path + "\n"),
+	}}
+	out, log, err = runUpdateIgnition(t, base, map[string]any{})
+	g.Expect(err).NotTo(HaveOccurred(), log)
+	g.Expect(ignition.ValidateConfig(out)).To(Succeed())
+	file := findFile(out, path)
+	g.Expect(file).NotTo(BeNil())
+	g.Expect(file.Contents.Source).To(HaveValue(Equal(b64Source(`{"spec":{}}`))))
+	g.Expect(file.Mode).To(HaveValue(Equal(0600)))
 }
 
 func TestUpdateIgnitionConfigFiles(t *testing.T) {

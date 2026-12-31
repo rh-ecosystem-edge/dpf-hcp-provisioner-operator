@@ -15,7 +15,9 @@ DPU_FLAVOR = '/etc/dpf/dpuflavor.yaml'
 OVS_SCRIPT = '/usr/local/bin/dpf-ovs-script.sh'
 
 ignition = json.load(open(IGNITION_FILE))
-flavor_spec = (yaml.safe_load(open(DPU_FLAVOR)) or {}).get('spec') or {}
+with open(DPU_FLAVOR, 'rb') as f:
+    flavor_data = f.read()
+flavor_spec = (yaml.safe_load(flavor_data) or {}).get('spec') or {}
 
 
 def add_file(path, mode, source):
@@ -63,6 +65,12 @@ def apply_config_files(config_files):
 
 
 apply_config_files(flavor_spec.get('configFiles') or [])
+
+# Only the legacy agent needs the same resolved flavor in the installed OS.
+if any(unit.get('name') == 'dpu-agent.service' and
+       '--dpuflavor=' + DPU_FLAVOR in (unit.get('contents') or '')
+       for unit in ignition.get('systemd', {}).get('units', [])):
+    add_file(DPU_FLAVOR, 384, b64_source(flavor_data))
 
 hostname: str = open('/etc/hostname').read().strip()
 add_file('/etc/hostname', 420, 'data:,' + hostname)
