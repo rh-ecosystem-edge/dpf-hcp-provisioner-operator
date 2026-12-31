@@ -58,11 +58,19 @@ apply-crds-for-e2e: generate-crds-for-e2e ## [E2E] Generate and install external
 	$(KUBECTL) apply --server-side --force-conflicts -f internal/controller/testdata/crds/
 	$(KUBECTL) wait --for=condition=Established -f internal/controller/testdata/crds/ --timeout=60s
 
-# Minimal stub CRDs for BMH, HFC, Agent and Machine used by the
-# host-reboot e2e spec. Kind only: on OCP these would replace the real CRDs.
+# Minimal stub CRDs for BMH, HFC, Agent and Machine used by the synthetic
+# host-mapping suite. Each CRD is created only when it is absent; an existing
+# CRD is verified with `kubectl get -f` and left untouched. This makes the
+# target safe on OCP, where the real CRDs must not be replaced.
 .PHONY: apply-host-reboot-crds-for-e2e
-apply-host-reboot-crds-for-e2e: ## [E2E][kind only] Install stub CRDs for the host-reboot e2e spec.
-	$(KUBECTL) apply -f test/e2e/manifests/host-reboot-crds/
+apply-host-reboot-crds-for-e2e: ## [E2E] Install stub CRDs that are not already present.
+	@set -e; for crd in test/e2e/manifests/host-reboot-crds/*.yaml; do \
+		if $(KUBECTL) get -f "$$crd" >/dev/null 2>&1; then \
+			echo "$$crd already exists, leaving it untouched"; \
+		else \
+			$(KUBECTL) create -f "$$crd"; \
+		fi; \
+	done
 	$(KUBECTL) wait --for=condition=Established -f test/e2e/manifests/host-reboot-crds/ --timeout=60s
 
 E2E_KIND_TIMEOUT ?= 10m

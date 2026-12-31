@@ -10,9 +10,10 @@ Tests are split into two groups using Ginkgo labels:
   DPUServiceTemplate controller lifecycle (creation, self-heal, deletion) and the DPU host
   mapping feature: one mapping per DPUDevice, mapping lifecycle across DPU/DPUNode changes,
   explicit BMH association, Metal3 firmware inventory fallback, Agent/Machine dependency
-  updates, and the `dpuHostMappingEnabled` flag. On kind the suite installs stub
+  updates, and the `dpuHostMappingEnabled` flag. The suite installs stub
   BMH/HFC/Agent/Machine CRDs from `test/e2e/manifests/host-reboot-crds/`
-  (`make apply-host-reboot-crds-for-e2e`); never apply them on OCP.
+  (`make apply-host-reboot-crds-for-e2e`) only when they are missing; existing
+  CRDs, including the real ones on OCP, are left untouched.
 
 ## Running on Kind
 
@@ -33,6 +34,21 @@ make test-e2e-kind
 
 The `test-e2e-kind` target installs all required CRDs (DPF, HyperShift, OpenShift ClusterVersion),
 deploys the operator via Helm, and runs tests filtered by `--label-filter='!ocp-required'`.
+
+### Host-mapping synthetic suite (AWS)
+
+The operator AWS job runs `make test-e2e`, which includes the `host-mapping`
+synthetic suite (`test/e2e/zt_assisted_flow_*_test.go`, 45 specs). It covers
+explicit BMH association, firmware serial fallback and ambiguity, tenant
+attribution, and mapping lifecycle without a real DPU, BMH, tenant, or mapping.
+The specs use the suite `k8sClient` and `dpfOperatorConfigNamespace`, create
+only suite-labeled synthetic objects, and fail closed: `BeforeAll` removes
+stale suite objects and stops before creating test DPUNodes if cleanup fails.
+
+The suite needs the BMH, HFC, Agent, and Machine APIs. `BeforeSuite` runs
+`make apply-host-reboot-crds-for-e2e` on OCP and Kind before Helm installs the
+operator. The target creates each CRD only when it is absent and verifies an
+existing object with `kubectl get -f`, so the real OCP CRDs are never replaced.
 
 ## Requirements
 
@@ -74,7 +90,8 @@ The test suite automatically:
 
 1. **Deploys HyperShift operator** on the management cluster (`make e2e-deploy-hypershift`)
 2. **Generates and installs CRDs** both ours and from vendored types (`make apply-crds-for-e2e`)
-3. **Deploys the operator** via Helm chart with the specified image
+3. **Installs missing host-mapping stub CRDs** (`make apply-host-reboot-crds-for-e2e`); existing CRDs are verified and left untouched
+4. **Deploys the operator** via Helm chart with the specified image
 
 ### Test Resources Created (BeforeAll)
 

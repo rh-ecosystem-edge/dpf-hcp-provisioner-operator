@@ -151,16 +151,14 @@ var _ = BeforeSuite(func() {
 	_, err = utils.Run(cmd)
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to install external CRDs")
 
-	if !testingOnOCP {
-		// Stub CRDs for the host-reboot spec. Installed before Helm so the
-		// operator discovers these APIs at startup and starts the mapping
-		// controller. Never on OCP: they would replace the real
-		// BMH/HFC/Agent/Machine CRDs.
-		By("installing host-reboot stub CRDs (kind only)")
-		cmd = exec.Command("make", "apply-host-reboot-crds-for-e2e")
-		_, err = utils.Run(cmd)
-		ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to install host-reboot stub CRDs")
-	}
+	// Stub CRDs for the synthetic host-mapping suite. Installed before Helm so
+	// the operator discovers these APIs at startup and starts the mapping
+	// controller. The target creates each CRD only when it is missing, so on
+	// OCP the real BMH/HFC/Agent/Machine CRDs are verified and left untouched.
+	By("installing host-mapping stub CRDs when missing")
+	cmd = exec.Command("make", "apply-host-reboot-crds-for-e2e")
+	_, err = utils.Run(cmd)
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to install host-mapping stub CRDs")
 
 	// Determine operator image and chart.
 	// In CI, IMAGE_DPF_HCP_PROVISIONER_OPERATOR_CI is injected automatically via the
