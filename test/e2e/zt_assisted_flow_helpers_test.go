@@ -22,10 +22,11 @@ import (
 )
 
 const (
-	ztAssistedFlowSuiteLabel = "e2e-zt-assisted-flow-suite"
-	ztAssistedFlowSuiteValue = "zt-assisted-flow"
-	ztAssistedFlowRunLabel   = "e2e-zt-assisted-flow-run"
-	ztAssistedFlowTrue       = "true"
+	ztAssistedFlowSuiteLabel  = "e2e-zt-assisted-flow-suite"
+	ztAssistedFlowSuiteValue  = "zt-assisted-flow"
+	ztAssistedFlowRunLabel    = "e2e-zt-assisted-flow-run"
+	ztAssistedFlowTrue        = "true"
+	ztAssistedFlowReasonReady = "Ready"
 )
 
 // The operator CRDs are handled as unstructured objects so this suite does not
@@ -69,8 +70,8 @@ func ztAssistedFlowMappingFeatureEnabled(config *unstructured.Unstructured) (boo
 }
 
 // ztAssistedFlowPreflight verifies that the hub can run the synthetic suite. It
-// never changes shared configuration: the dedicated Prow job requires the
-// DPUHostMapping CRD and an enabled feature before the suite starts.
+// never changes shared configuration: the AWS job's operator install provides
+// the DPUHostMapping CRD and enables the feature before the suite starts.
 func ztAssistedFlowPreflight(cfg ztAssistedFlowConfig, c client.Client) {
 	GinkgoHelper()
 	ctx := context.Background()
@@ -86,7 +87,8 @@ func ztAssistedFlowPreflight(cfg ztAssistedFlowConfig, c client.Client) {
 		enabled, err := ztAssistedFlowMappingFeatureEnabled(config)
 		Expect(err).NotTo(HaveOccurred(), "read spec.dpuHostMappingEnabled")
 		Expect(enabled).To(BeTrue(),
-			"DPU host mapping is disabled in DPFHCPProvisionerConfig/default; set spec.dpuHostMappingEnabled to true before running the host-mapping suite")
+			"DPU host mapping is disabled in DPFHCPProvisionerConfig/default; "+
+				"set spec.dpuHostMappingEnabled to true before running the host-mapping suite")
 	}
 
 	mappings := &unstructured.UnstructuredList{}
@@ -108,12 +110,14 @@ type ztAssistedFlowFixture struct {
 // metal3-io/baremetal-operator (apis/metal3.io/v1alpha1/baremetalhost_types.go).
 // BMO keeps the desired power state in spec.online and the BMC endpoint plus
 // its credential reference in spec.bmc.
-func ztAssistedFlowBMHObject(namespace, name string, labels, annotations map[string]string) *unstructured.Unstructured {
+func ztAssistedFlowBMHObject(
+	namespace, name string, labelMap, annotations map[string]string,
+) *unstructured.Unstructured {
 	bmh := &unstructured.Unstructured{}
 	bmh.SetGroupVersionKind(ztAssistedFlowBMHGVK)
 	bmh.SetName(name)
 	bmh.SetNamespace(namespace)
-	bmh.SetLabels(labels)
+	bmh.SetLabels(labelMap)
 	bmh.SetAnnotations(annotations)
 	bmh.Object["spec"] = map[string]any{
 		"online": false,
@@ -128,12 +132,14 @@ func ztAssistedFlowBMHObject(namespace, name string, labels, annotations map[str
 // ztAssistedFlowHFCObject builds HostFirmwareComponents as BMO writes it
 // (metal3-io/baremetal-operator apis/metal3.io/v1alpha1/hostfirmwarecomponents_types.go).
 // BMO's owner reference is a non-controller reference to the BareMetalHost.
-func ztAssistedFlowHFCObject(bmh *unstructured.Unstructured, labels map[string]string, components []any) *unstructured.Unstructured {
+func ztAssistedFlowHFCObject(
+	bmh *unstructured.Unstructured, labelMap map[string]string, components []any,
+) *unstructured.Unstructured {
 	hfc := &unstructured.Unstructured{}
 	hfc.SetGroupVersionKind(ztAssistedFlowHFCGVK)
 	hfc.SetName(bmh.GetName())
 	hfc.SetNamespace(bmh.GetNamespace())
-	hfc.SetLabels(labels)
+	hfc.SetLabels(labelMap)
 	hfc.SetOwnerReferences([]metav1.OwnerReference{{
 		APIVersion: ztAssistedFlowBMHGVK.GroupVersion().String(),
 		Kind:       ztAssistedFlowBMHGVK.Kind,
@@ -160,13 +166,15 @@ func ztAssistedFlowBMHOwnerRef(bmhName string, uid types.UID) metav1.OwnerRefere
 // openshift/assisted-service. The BMH and AgentMachine links live in labels
 // and the agentMachineRefNamespace annotation; the tenant binding is
 // spec.clusterDeploymentName.
-func ztAssistedFlowAgentObject(namespace, name, bmhName, cluster, agentMachine string, labels map[string]string) *unstructured.Unstructured {
+func ztAssistedFlowAgentObject(
+	namespace, name, bmhName, cluster, agentMachine string, labelMap map[string]string,
+) *unstructured.Unstructured {
 	agent := &unstructured.Unstructured{Object: map[string]any{}}
 	agent.SetGroupVersionKind(ztAssistedFlowAgentGVK)
 	agent.SetNamespace(namespace)
 	agent.SetName(name)
-	agentLabels := make(map[string]string, len(labels)+2)
-	for key, value := range labels {
+	agentLabels := make(map[string]string, len(labelMap)+2)
+	for key, value := range labelMap {
 		agentLabels[key] = value
 	}
 	agentLabels["agent-install.openshift.io/bmh"] = bmhName
@@ -189,7 +197,9 @@ func ztAssistedFlowAgentObject(namespace, name, bmhName, cluster, agentMachine s
 // providerID uses the agent:// scheme and infrastructureRef points at the
 // AgentMachine. The optional node argument sets status.nodeRef for the
 // synthetic tenant node.
-func ztAssistedFlowMachineObject(namespace, name, agentName, agentMachine, providerID string, node ...string) *unstructured.Unstructured {
+func ztAssistedFlowMachineObject(
+	namespace, name, agentName, agentMachine, providerID string, node ...string,
+) *unstructured.Unstructured {
 	machine := &unstructured.Unstructured{Object: map[string]any{}}
 	machine.SetGroupVersionKind(ztAssistedFlowMachineGVK)
 	machine.SetNamespace(namespace)
@@ -341,7 +351,7 @@ func (f *ztAssistedFlowFixture) setDeviceReady(device *provisioningv1.DPUDevice,
 		status.Conditions = []metav1.Condition{{
 			Type:               string(provisioningv1.ConditionDpuDeviceReady),
 			Status:             metav1.ConditionTrue,
-			Reason:             "Ready",
+			Reason:             ztAssistedFlowReasonReady,
 			LastTransitionTime: metav1.Now(),
 		}}
 	})
@@ -370,7 +380,7 @@ func (f *ztAssistedFlowFixture) setDeviceReadyCondition(
 	GinkgoHelper()
 	reason := "NotReady"
 	if status == metav1.ConditionTrue {
-		reason = "Ready"
+		reason = ztAssistedFlowReasonReady
 	}
 	f.updateDeviceStatus(device, func(deviceStatus *provisioningv1.DPUDeviceStatus) {
 		deviceStatus.DPUMode = provisioningv1.DpuMode
@@ -569,16 +579,16 @@ func (f *ztAssistedFlowFixture) setAgentMachineRef(
 		if err := f.client.Get(context.Background(), client.ObjectKeyFromObject(agent), latest); err != nil {
 			return err
 		}
-		labels := latest.GetLabels()
-		if labels == nil {
-			labels = map[string]string{}
+		labelMap := latest.GetLabels()
+		if labelMap == nil {
+			labelMap = map[string]string{}
 		}
 		if name == "" {
-			delete(labels, "agentMachineRef")
+			delete(labelMap, "agentMachineRef")
 		} else {
-			labels["agentMachineRef"] = name
+			labelMap["agentMachineRef"] = name
 		}
-		latest.SetLabels(labels)
+		latest.SetLabels(labelMap)
 		annotations := latest.GetAnnotations()
 		if annotations == nil {
 			annotations = map[string]string{}
@@ -604,16 +614,16 @@ func (f *ztAssistedFlowFixture) setAgentBMH(agent *unstructured.Unstructured, bm
 		if err := f.client.Get(context.Background(), client.ObjectKeyFromObject(agent), latest); err != nil {
 			return err
 		}
-		labels := latest.GetLabels()
-		if labels == nil {
-			labels = map[string]string{}
+		labelMap := latest.GetLabels()
+		if labelMap == nil {
+			labelMap = map[string]string{}
 		}
 		if bmh == "" {
-			delete(labels, "agent-install.openshift.io/bmh")
+			delete(labelMap, "agent-install.openshift.io/bmh")
 		} else {
-			labels["agent-install.openshift.io/bmh"] = bmh
+			labelMap["agent-install.openshift.io/bmh"] = bmh
 		}
-		latest.SetLabels(labels)
+		latest.SetLabels(labelMap)
 		return f.client.Update(context.Background(), latest)
 	})
 	Expect(err).NotTo(HaveOccurred(), "update Agent %s BMH label", agent.GetName())

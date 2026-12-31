@@ -99,8 +99,11 @@ func hrCreateMachineChain() {
 			"name":       hrAgentMachine,
 		},
 	}
-	machine.Object["status"] = map[string]any{"nodeRef": map[string]any{"name": hrNodeName}}
 	ExpectWithOffset(1, k8sClient.Create(ctx, machine)).To(Succeed())
+	// The Machine stub enables the status subresource, so nodeRef is written
+	// through the status endpoint after the object exists.
+	machine.Object["status"] = map[string]any{"nodeRef": map[string]any{"name": hrNodeName}}
+	ExpectWithOffset(1, k8sClient.Status().Update(ctx, machine)).To(Succeed())
 
 	agent := hrNewUnstructured(hrAgentGVK, hrTenantNS, hrAgentName)
 	agent.SetLabels(map[string]string{
@@ -118,8 +121,8 @@ func hrCreateMachineChain() {
 	ExpectWithOffset(1, k8sClient.Create(ctx, agent)).To(Succeed())
 }
 
-// hrCreateHFC publishes Metal3 firmware inventory for a BMH. The stub CRD has
-// no status subresource, so status is written with the object.
+// hrCreateHFC publishes Metal3 firmware inventory for a BMH. The stub CRD
+// enables the status subresource, so components are written after the object.
 func hrCreateHFC(bmhName, serial string) {
 	bmh := &bmov1alpha1.BareMetalHost{}
 	ExpectWithOffset(1, k8sClient.Get(context.Background(),
@@ -137,15 +140,16 @@ func hrCreateHFC(bmhName, serial string) {
 				UID:        bmh.UID,
 			}},
 		},
-		Status: bmov1alpha1.HostFirmwareComponentsStatus{
-			Components: []bmov1alpha1.FirmwareComponentStatus{
-				{Component: "bmc"},
-				{Component: "bios"},
-				{Component: "nic:" + serial},
-			},
-		},
 	}
 	ExpectWithOffset(1, k8sClient.Create(context.Background(), hfc)).To(Succeed())
+	hfc.Status = bmov1alpha1.HostFirmwareComponentsStatus{
+		Components: []bmov1alpha1.FirmwareComponentStatus{
+			{Component: "bmc"},
+			{Component: "bios"},
+			{Component: "nic:" + serial},
+		},
+	}
+	ExpectWithOffset(1, k8sClient.Status().Update(context.Background(), hfc)).To(Succeed())
 }
 
 // hrCreateBMH creates an unannotated host and its firmware inventory.

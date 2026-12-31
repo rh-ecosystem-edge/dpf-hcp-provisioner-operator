@@ -45,7 +45,7 @@ func loadZTAssistedFlowConfig() ztAssistedFlowConfig {
 	}
 }
 
-var _ = Describe("ZT assisted flow", Label("host-mapping"), Ordered, ContinueOnFailure, func() {
+var _ = Describe("ZT assisted flow", Label("host-mapping", "ocp-required"), Ordered, ContinueOnFailure, func() {
 	var (
 		testCfg ztAssistedFlowConfig
 		c       client.Client
@@ -61,9 +61,9 @@ var _ = Describe("ZT assisted flow", Label("host-mapping"), Ordered, ContinueOnF
 
 		By("Removing objects left by earlier zt-assisted-flow runs")
 		// This is a safety gate: do not create test DPUNodes if prior state
-		// could not be removed. The dedicated Prow job is serialized and is the
-		// only CI entry point allowed to run this suite, so removing stale
-		// suite-labeled objects from interrupted earlier runs is safe.
+		// could not be removed. The operator AWS job runs this suite in an
+		// isolated cluster and is serialized, so removing stale suite-labeled
+		// objects from interrupted earlier runs is safe.
 		cleanupZTAssistedFlow(testCfg, c, true, true)
 
 		By("Checking the hub is ready for synthetic host-mapping tests")
@@ -122,7 +122,8 @@ func ztAssistedFlowObjectKey(namespace, name string) types.NamespacedName {
 const (
 	ztAssistedFlowTestFinalizer       = "e2e.zt-assisted-flow.openshift.io/hold"
 	ztAssistedFlowDanglingAnnotation  = "<dangling>"
-	ztAssistedFlowInvalidAssociations = "rejects empty, whitespace, malformed, and dangling explicit associations without firmware fallback"
+	ztAssistedFlowInvalidAssociations = "rejects empty, whitespace, malformed, and dangling explicit " +
+		"associations without firmware fallback"
 )
 
 // ztAssistedFlowExplicitAssociationSpecs covers the explicit
@@ -166,13 +167,12 @@ func ztAssistedFlowExplicitAssociationSpecs(current func() (ztAssistedFlowConfig
 		testExplicitAssociationPrecedesFirmware(cfg, c)
 	})
 
-	// DPF's validating webhook rejects a second DPUNode that lists a device
-	// already owned by another DPUNode, so the controller's two-DPUNode
-	// Ambiguous branch cannot be reached through the live API. The operator
-	// unit tests cover that branch; the live spec verifies the API guard.
-	It("rejects a second DPUNode that lists one device", func() {
+	// The DPF validating webhook rejects a second DPUNode that lists a
+	// device already owned by another DPUNode. Where the webhook is absent,
+	// the controller's defensive Ambiguous branch is exercised instead.
+	It("handles a second DPUNode that lists one device with or without admission", func() {
 		cfg, c := current()
-		testSecondDPUNodeListingDeviceRejected(cfg, c)
+		testSecondDPUNodeListingDevice(cfg, c)
 	})
 
 	It("treats duplicate device entries in one DPUNode as one", func() {
@@ -287,14 +287,16 @@ func testDeletingExplicitBMH(cfg ztAssistedFlowConfig, c client.Client) {
 	firmwareAgent := f.newAgent("agent-deleting-firmware", firmware.GetName(), "tenant-del", firmwareMachine)
 	f.newMachine("machine-deleting-firmware", firmwareAgent.GetName(), firmwareMachine, "worker-deleting-firmware")
 
-	f.expectMapping(device.Name, explicit.GetName(), "tenant-del", "worker-deleting-explicit", metav1.ConditionTrue, "Synced")
+	f.expectMapping(device.Name, explicit.GetName(), "tenant-del", "worker-deleting-explicit",
+		metav1.ConditionTrue, "Synced")
 
 	By("Deleting the explicitly associated BMH while it remains terminating")
 	f.addBMHFinalizer(explicit.GetName(), ztAssistedFlowTestFinalizer)
 	f.delete(explicit)
 	f.expectBMHTerminating(explicit.GetName())
 
-	f.expectMapping(device.Name, firmware.GetName(), "tenant-del", "worker-deleting-firmware", metav1.ConditionTrue, "Synced")
+	f.expectMapping(device.Name, firmware.GetName(), "tenant-del", "worker-deleting-firmware",
+		metav1.ConditionTrue, "Synced")
 }
 
 func testExplicitAssociationPrecedesFirmware(cfg ztAssistedFlowConfig, c client.Client) {
@@ -317,23 +319,27 @@ func testExplicitAssociationPrecedesFirmware(cfg ztAssistedFlowConfig, c client.
 	firmwareAgent := f.newAgent("agent-precedence-firmware", firmware.GetName(), "tenant-pref", firmwareMachine)
 	f.newMachine("machine-precedence-firmware", firmwareAgent.GetName(), firmwareMachine, "worker-precedence-firmware")
 
-	f.expectMapping(device.Name, explicit.GetName(), "tenant-pref", "worker-precedence-explicit", metav1.ConditionTrue, "Synced")
+	f.expectMapping(device.Name, explicit.GetName(), "tenant-pref", "worker-precedence-explicit",
+		metav1.ConditionTrue, "Synced")
 
 	By("Removing the explicit association to confirm the firmware BMH is a valid match")
 	f.removeBMHAnnotation(explicit.GetName(), ztAssistedFlowBMHDPUNodeAnnotation)
-	f.expectMapping(device.Name, firmware.GetName(), "tenant-pref", "worker-precedence-firmware", metav1.ConditionTrue, "Synced")
+	f.expectMapping(device.Name, firmware.GetName(), "tenant-pref", "worker-precedence-firmware",
+		metav1.ConditionTrue, "Synced")
 
 	By("Restoring the explicit association")
 	f.setBMHAnnotation(explicit.GetName(), ztAssistedFlowBMHDPUNodeAnnotation, cfg.dpfNamespace+"/"+node.Name)
-	f.expectMapping(device.Name, explicit.GetName(), "tenant-pref", "worker-precedence-explicit", metav1.ConditionTrue, "Synced")
+	f.expectMapping(device.Name, explicit.GetName(), "tenant-pref", "worker-precedence-explicit",
+		metav1.ConditionTrue, "Synced")
 }
 
-// testSecondDPUNodeListingDeviceRejected verifies the DPF admission guard that
-// keeps a device in at most one DPUNode. The controller's defensive Ambiguous
-// result for an already-persisted duplicate is covered by the operator's
-// TestMappingDeviceListedByTwoDPUNodes and
-// TestMappingExplicitAssociationOnADeviceListedByTwoDPUNodesIsAmbiguous.
-func testSecondDPUNodeListingDeviceRejected(cfg ztAssistedFlowConfig, c client.Client) {
+// testSecondDPUNodeListingDevice verifies both sides of the DPF admission
+// guard that keeps a device in at most one DPUNode. With the validating
+// webhook, the duplicate is rejected and the existing mapping stays Synced.
+// Without it (for example a direct Kind run), the controller's defensive
+// Ambiguous result is verified, then the duplicate is removed and the mapping
+// returns to Synced.
+func testSecondDPUNodeListingDevice(cfg ztAssistedFlowConfig, c client.Client) {
 	GinkgoHelper()
 	f := newZTAssistedFlowFixture(cfg, c)
 	device := f.newDevice("dev-two-nodes", "E2E"+strings.ToUpper(cfg.runID)+"TWO0", true)
@@ -344,9 +350,10 @@ func testSecondDPUNodeListingDeviceRejected(cfg ztAssistedFlowConfig, c client.C
 	agentMachine := f.prefix + "am-two-nodes"
 	agent := f.newAgent("agent-two-nodes", bmh.GetName(), "tenant-two", agentMachine)
 	f.newMachine("machine-two-nodes", agent.GetName(), agentMachine, "worker-two-nodes")
-	f.expectMapping(device.Name, bmh.GetName(), "tenant-two", "worker-two-nodes", metav1.ConditionTrue, "Synced")
+	f.expectMapping(device.Name, bmh.GetName(), "tenant-two", "worker-two-nodes",
+		metav1.ConditionTrue, "Synced")
 
-	By("Rejecting a second DPUNode that lists the same device")
+	By("Creating a second DPUNode that lists the same device")
 	assertZTAssistedFlowDPUSetSafety(cfg, c)
 	duplicate := &provisioningv1.DPUNode{
 		ObjectMeta: metav1.ObjectMeta{
@@ -359,14 +366,26 @@ func testSecondDPUNodeListingDeviceRejected(cfg ztAssistedFlowConfig, c client.C
 		},
 	}
 	err := f.client.Create(context.Background(), duplicate)
-	if err == nil {
-		f.delete(duplicate)
-	}
-	Expect(apierrors.IsInvalid(err)).To(BeTrue(),
-		"expected DPUNode admission to reject duplicate device, got %v", err)
-	Expect(err.Error()).To(ContainSubstring("already in use by DPUNode"))
+	if err != nil {
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(),
+			"expected DPUNode admission to reject duplicate device, got %v", err)
+		Expect(err.Error()).To(ContainSubstring("already in use by DPUNode"))
 
-	f.expectMapping(device.Name, bmh.GetName(), "tenant-two", "worker-two-nodes", metav1.ConditionTrue, "Synced")
+		By("Keeping the existing mapping Synced after the rejected duplicate")
+		f.expectMapping(device.Name, bmh.GetName(), "tenant-two", "worker-two-nodes",
+			metav1.ConditionTrue, "Synced")
+		f.expectMappingDPUNode(device.Name, node.Name)
+		return
+	}
+
+	By("Reporting Ambiguous while the duplicate DPUNode is persisted")
+	f.expectMapping(device.Name, "", "", "", metav1.ConditionFalse, "Ambiguous")
+	f.expectMappingDPUNode(device.Name, "")
+
+	By("Returning to Synced after the duplicate DPUNode is deleted")
+	f.delete(duplicate)
+	f.expectMapping(device.Name, bmh.GetName(), "tenant-two", "worker-two-nodes",
+		metav1.ConditionTrue, "Synced")
 	f.expectMappingDPUNode(device.Name, node.Name)
 }
 
@@ -545,10 +564,11 @@ func firmwareComponent(base, variant string) string {
 }
 
 func firmwareHFCComponents(base string, variants []string) []any {
-	components := []any{
+	components := make([]any, 0, 2+len(variants))
+	components = append(components,
 		map[string]any{"component": "bmc", "initialVersion": ""},
 		map[string]any{"component": "bios", "initialVersion": ""},
-	}
+	)
 	for _, variant := range variants {
 		components = append(components,
 			map[string]any{"component": firmwareComponent(base, variant), "initialVersion": ""})
@@ -876,7 +896,8 @@ func ztAssistedFlowAttributionSpecs(current func() (ztAssistedFlowConfig, client
 			testAttributionSecondNamespace(cfg, c)
 		})
 
-		It("clears tenant Node and stale Machine and cluster fields from Synced through AgentUnbound to AgentMissing", func() {
+		It("clears tenant Node and stale Machine and cluster fields from Synced "+
+			"through AgentUnbound to AgentMissing", func() {
 			cfg, c := current()
 			testAttributionClearsStaleFields(cfg, c)
 		})
@@ -1067,7 +1088,8 @@ func testMultipleMachinesForAgentMachine(cfg ztAssistedFlowConfig, c client.Clie
 	agentMachine := f.prefix + "am-attr-multimachine"
 	agent := f.newAgent("agent-attr-multimachine", bmh.GetName(), "tenant-attr-multimachine", agentMachine)
 	f.newMachine("machine-attr-multimachine-a", agent.GetName(), agentMachine, "worker-attr-multimachine-a")
-	f.expectMapping(device, bmh.GetName(), "tenant-attr-multimachine", "worker-attr-multimachine-a", metav1.ConditionTrue, "Synced")
+	f.expectMapping(device, bmh.GetName(), "tenant-attr-multimachine", "worker-attr-multimachine-a",
+		metav1.ConditionTrue, "Synced")
 
 	By("Adding a second Machine with the same infrastructure reference")
 	f.newMachine("machine-attr-multimachine-b", agent.GetName(), agentMachine, "worker-attr-multimachine-b")
@@ -1113,7 +1135,8 @@ func testTerminatingAgentExcluded(cfg ztAssistedFlowConfig, c client.Client) {
 	f.delete(other)
 	f.expectAgentTerminating(other.GetName())
 
-	f.expectMapping(device, bmh.GetName(), "tenant-attr-terminating", "worker-attr-terminating", metav1.ConditionTrue, "Synced")
+	f.expectMapping(device, bmh.GetName(), "tenant-attr-terminating", "worker-attr-terminating",
+		metav1.ConditionTrue, "Synced")
 	f.expectMappingRefs(device,
 		attributionRef(f.namespace, keep.GetName()),
 		attributionRef(f.namespace, keepMachine),

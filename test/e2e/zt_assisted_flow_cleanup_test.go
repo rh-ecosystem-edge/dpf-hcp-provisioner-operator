@@ -56,11 +56,6 @@ func ztAssistedFlowIsSuiteObject(labels map[string]string, cfg ztAssistedFlowCon
 // names. Other DPF objects must carry the suite label. Lifecycle mappings use
 // the same synthetic prefix, either because the operator names them after a
 // synthetic DPUDevice or because the spec sets the prefix explicitly.
-func ztAssistedFlowIsMappingObject(labels map[string]string, name string, cfg ztAssistedFlowConfig, allRuns bool) bool {
-	return ztAssistedFlowIsSuiteObject(labels, cfg, allRuns) ||
-		ztAssistedFlowIsMappingName(name, cfg, allRuns)
-}
-
 func ztAssistedFlowIsMappingName(name string, cfg ztAssistedFlowConfig, allRuns bool) bool {
 	if allRuns {
 		return strings.HasPrefix(name, ztAssistedFlowMappingNamePrefix)
