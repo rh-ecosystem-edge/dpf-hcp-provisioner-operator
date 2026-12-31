@@ -62,8 +62,8 @@ var _ = Describe("ZT assisted flow", Label("host-mapping", "ocp-required"), Orde
 		By("Removing objects left by earlier zt-assisted-flow runs")
 		// This is a safety gate: do not create test DPUNodes if prior state
 		// could not be removed. The operator AWS job runs this suite in an
-		// isolated cluster and is serialized, so removing stale suite-labeled
-		// objects from interrupted earlier runs is safe.
+		// isolated cluster per run, so removing stale suite-labeled objects
+		// from interrupted earlier runs is safe.
 		cleanupZTAssistedFlow(testCfg, c, true, true)
 
 		By("Checking the hub is ready for synthetic host-mapping tests")

@@ -47,7 +47,7 @@ fallback and ambiguity, tenant attribution, and mapping lifecycle without a
 real DPU, BMH, tenant, or mapping. The specs use the suite `k8sClient` and
 `dpfOperatorConfigNamespace`, create only suite-labeled synthetic objects, and
 fail closed: `BeforeAll` removes stale suite objects and stops before creating
-test DPUNodes if cleanup fails. The AWS job is isolated and serialized, so the
+test DPUNodes if cleanup fails. The AWS job is isolated per run, so the
 `allRuns` cleanup of stale suite objects is safe.
 
 The suite needs the BMH, HFC, Agent, and Machine APIs, including the status
