@@ -3,7 +3,6 @@ package e2e
 import (
 	"context"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -62,16 +61,23 @@ func lceIsSuiteObject(labels map[string]string, cfg lceConfig, allRuns bool) boo
 	return allRuns || labels[lceRunLabel] == cfg.runID
 }
 
-// The operator creates DPUHostMappings without our labels, so match their
-// names. Other DPF objects must carry the suite label.
-func lceIsMappingObject(labels map[string]string, name string, cfg lceConfig, allRuns bool) bool {
-	if lceIsSuiteObject(labels, cfg, allRuns) {
-		return true
+// lceShouldDeleteMapping requires positive suite ownership. The operator
+// creates mappings without suite labels, so an unlabeled mapping is removed
+// only when both its name and immutable spec.dpuDeviceName match a synthetic
+// DPUDevice selected by this cleanup.
+func lceShouldDeleteMapping(
+	obj *operatorv1alpha1.DPUHostMapping,
+	cfg lceConfig,
+	allRuns, deviceListOK bool,
+	suiteDeviceNames map[string]bool,
+) bool {
+	if obj.Labels[lceSuiteLabel] == lceSuiteValue {
+		return allRuns || obj.Labels[lceRunLabel] == cfg.runID
 	}
-	if allRuns {
-		return strings.HasPrefix(name, "e2e-cust-")
+	if !deviceListOK || !suiteDeviceNames[obj.Name] {
+		return false
 	}
-	return strings.HasPrefix(name, "e2e-cust-"+cfg.runID+"-")
+	return obj.Spec.DPUDeviceName == obj.Name
 }
 
 func lceStripAndDelete(
@@ -79,15 +85,23 @@ func lceStripAndDelete(
 	report func(string, ...any),
 ) {
 	t.Helper()
+	uid := obj.GetUID()
 	if len(obj.GetFinalizers()) > 0 {
 		patched := obj.DeepCopyObject().(client.Object)
 		patched.SetFinalizers(nil)
-		if err := c.Patch(ctx, patched, client.MergeFrom(obj)); err != nil && !apierrors.IsNotFound(err) {
-			report("strip finalizers from %T %s: %v", obj, obj.GetName(), err)
+		patch := client.MergeFromWithOptions(obj, client.MergeFromWithOptimisticLock{})
+		if err := c.Patch(ctx, patched, patch); err != nil {
+			if !apierrors.IsNotFound(err) {
+				report("strip finalizers from %T %s: %v", obj, obj.GetName(), err)
+			}
+			return
 		}
-		obj = patched
 	}
-	if err := c.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) {
+	var deleteOpts []client.DeleteOption
+	if uid != "" {
+		deleteOpts = append(deleteOpts, client.Preconditions{UID: &uid})
+	}
+	if err := c.Delete(ctx, obj, deleteOpts...); err != nil && !apierrors.IsNotFound(err) {
 		report("delete %T %s: %v", obj, obj.GetName(), err)
 	}
 }
@@ -99,12 +113,16 @@ func lceCleanupDPFObjects(
 	t.Helper()
 	namespace := cfg.dpfNamespace
 	devices := &dpuprovisioningv1.DPUDeviceList{}
+	suiteDeviceNames := make(map[string]bool)
+	deviceListOK := false
 	if err := c.List(ctx, devices, client.InNamespace(namespace)); err != nil {
 		report("list DPUDevices: %v", err)
 	} else {
+		deviceListOK = true
 		for i := range devices.Items {
 			obj := &devices.Items[i]
 			if lceIsSuiteObject(obj.Labels, cfg, allRuns) {
+				suiteDeviceNames[obj.Name] = true
 				lceStripAndDelete(t, ctx, c, obj, report)
 			}
 		}
@@ -120,35 +138,18 @@ func lceCleanupDPFObjects(
 			}
 		}
 	}
-	dpus := &dpuprovisioningv1.DPUList{}
-	if err := c.List(ctx, dpus, client.InNamespace(namespace)); err != nil {
-		report("list DPUs: %v", err)
-	} else {
-		for i := range dpus.Items {
-			obj := &dpus.Items[i]
-			if lceIsSuiteObject(obj.Labels, cfg, allRuns) {
-				lceStripAndDelete(t, ctx, c, obj, report)
-			}
-		}
-	}
-	maintenance := &dpuprovisioningv1.DPUNodeMaintenanceList{}
-	if err := c.List(ctx, maintenance, client.InNamespace(namespace)); err != nil {
-		report("list DPUNodeMaintenances: %v", err)
-	} else {
-		for i := range maintenance.Items {
-			obj := &maintenance.Items[i]
-			if lceIsSuiteObject(obj.Labels, cfg, allRuns) {
-				lceStripAndDelete(t, ctx, c, obj, report)
-			}
-		}
-	}
+
+	// DPU and DPUNodeMaintenance objects are owned by DPF on a live hub.
+	// The live suite never creates, modifies, or deletes them, including
+	// during cleanup.
+
 	mappings := &operatorv1alpha1.DPUHostMappingList{}
 	if err := c.List(ctx, mappings, client.InNamespace(namespace)); err != nil {
 		report("list DPUHostMappings: %v", err)
 	} else {
 		for i := range mappings.Items {
 			obj := &mappings.Items[i]
-			if lceIsMappingObject(obj.Labels, obj.Name, cfg, allRuns) {
+			if lceShouldDeleteMapping(obj, cfg, allRuns, deviceListOK, suiteDeviceNames) {
 				lceStripAndDelete(t, ctx, c, obj, report)
 			}
 		}
@@ -202,17 +203,10 @@ func lceDeleteNamespace(t *testing.T, ctx context.Context, c client.Client, name
 			return
 		}
 		if time.Now().After(deadline) {
-			if latest.Status.Phase != corev1.NamespaceTerminating {
-				report("namespace %s is still %s after 60s", name, latest.Status.Phase)
-				return
-			}
-			// Give the namespace controller time to remove the contents first.
-			// Only force-finalize a namespace that is still stuck after that.
-			lceCleanupNamespacedObjects(t, ctx, c, name, report)
-			latest.Spec.Finalizers = nil
-			if err := c.SubResource("finalize").Update(ctx, latest); err != nil && !apierrors.IsNotFound(err) {
-				report("finalize namespace %s: %v", name, err)
-			}
+			// Never clear the namespace finalizer while resources may remain.
+			// Leave the namespace in place so the failure is diagnosable and a
+			// later cleanup can retry it.
+			report("namespace %s is still %s after 60s; leaving it for diagnosis", name, latest.Status.Phase)
 			return
 		}
 		time.Sleep(2 * time.Second)

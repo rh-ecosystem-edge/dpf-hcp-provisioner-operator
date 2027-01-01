@@ -17,18 +17,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// ztAssistedFlowStaleAge is longer than the AWS job timeout. Cross-run
-// cleanup only removes suite objects older than this, so a second local
-// invocation cannot delete another active run's fixtures.
-const ztAssistedFlowStaleAge = 2 * time.Hour
-
 // ztAssistedFlowStateConfigMap is the name of the ConfigMap written by older
 // suite versions that saved and restored dpuHostMappingEnabled. Current runs
-// never create it, but cleanup still removes it when it carries the suite
-// label so interrupted older runs do not leak state.
+// never create it. Cleanup removes it only when it carries this run's labels;
+// older state is left for explicit administrative cleanup.
 const ztAssistedFlowStateConfigMap = "e2e-zt-assisted-flow-state"
 
-func cleanupZTAssistedFlow(cfg ztAssistedFlowConfig, c client.Client, allRuns, fail bool) {
+func cleanupZTAssistedFlow(cfg ztAssistedFlowConfig, c client.Client, fail bool) {
 	GinkgoHelper()
 	ctx := context.Background()
 	var errs []string
@@ -37,72 +32,37 @@ func cleanupZTAssistedFlow(cfg ztAssistedFlowConfig, c client.Client, allRuns, f
 		errs = append(errs, msg)
 		GinkgoWriter.Printf("%s\n", msg)
 	}
-	cleanupZTAssistedFlowDPFObjects(cfg, ctx, c, allRuns, report)
-	cleanupZTAssistedFlowTestNamespaces(ctx, c, cfg, allRuns, report)
+	cleanupZTAssistedFlowDPFObjects(cfg, ctx, c, report)
+	cleanupZTAssistedFlowTestNamespaces(ctx, c, cfg, report)
 	if fail {
 		Expect(errs).To(BeEmpty(), "zt-assisted-flow cleanup failures:\n%s", joinZTAssistedFlowErrors(errs))
 	}
 }
 
-func ztAssistedFlowIsSuiteObject(labels map[string]string, cfg ztAssistedFlowConfig, allRuns bool) bool {
-	if labels[ztAssistedFlowSuiteLabel] != ztAssistedFlowSuiteValue {
-		return false
-	}
-	return allRuns || labels[ztAssistedFlowRunLabel] == cfg.runID
-}
-
-// ztAssistedFlowObjectInScope selects the current run unconditionally. Objects
-// from other runs are selected only by the explicit cross-run cleanup and only
-// after they are older than the stale threshold.
-func ztAssistedFlowObjectInScope(
-	obj client.Object,
-	cfg ztAssistedFlowConfig,
-	allRuns bool,
-	staleBefore time.Time,
-) bool {
-	if !ztAssistedFlowIsSuiteObject(obj.GetLabels(), cfg, allRuns) {
-		return false
-	}
-	if !allRuns || obj.GetLabels()[ztAssistedFlowRunLabel] == cfg.runID {
-		return true
-	}
-	created := obj.GetCreationTimestamp().Time
-	return !created.IsZero() && created.Before(staleBefore)
+func ztAssistedFlowIsSuiteObject(labels map[string]string, cfg ztAssistedFlowConfig) bool {
+	return labels[ztAssistedFlowSuiteLabel] == ztAssistedFlowSuiteValue &&
+		labels[ztAssistedFlowRunLabel] == cfg.runID
 }
 
 // ztAssistedFlowShouldDeleteMapping requires positive suite ownership. The
 // operator creates mappings without suite labels, so an unlabeled mapping is
-// removed only when its name or DPUDevice owner reference belongs to a
-// synthetic DPUDevice selected by this cleanup. A missing owner reference or a
-// reserved-looking name is not enough.
+// removed only when both its name and immutable spec.dpuDeviceName match a
+// synthetic DPUDevice selected by this cleanup. A matching name alone is not
+// enough because the lifecycle specs deliberately create conflicting mappings.
 func ztAssistedFlowShouldDeleteMapping(
 	obj *unstructured.Unstructured,
 	cfg ztAssistedFlowConfig,
-	allRuns bool,
-	staleBefore time.Time,
 	deviceListOK bool,
 	suiteDeviceNames map[string]bool,
-	suiteDeviceUIDs map[types.UID]bool,
 ) bool {
 	if obj.GetLabels()[ztAssistedFlowSuiteLabel] == ztAssistedFlowSuiteValue {
-		return ztAssistedFlowObjectInScope(obj, cfg, allRuns, staleBefore)
+		return ztAssistedFlowIsSuiteObject(obj.GetLabels(), cfg)
 	}
-	if !deviceListOK {
+	if !deviceListOK || !suiteDeviceNames[obj.GetName()] {
 		return false
 	}
-	if suiteDeviceNames[obj.GetName()] {
-		return true
-	}
-	for _, ref := range obj.GetOwnerReferences() {
-		if ref.APIVersion != provisioningv1.DPUDeviceGroupVersionKind.GroupVersion().String() ||
-			ref.Kind != provisioningv1.DPUDeviceGroupVersionKind.Kind {
-			continue
-		}
-		if suiteDeviceUIDs[ref.UID] {
-			return true
-		}
-	}
-	return false
+	deviceName, _, _ := unstructured.NestedString(obj.Object, "spec", "dpuDeviceName")
+	return deviceName == obj.GetName()
 }
 
 func stripAndDeleteZTAssistedFlowObject(
@@ -137,16 +97,13 @@ func cleanupZTAssistedFlowDPFObjects(
 	cfg ztAssistedFlowConfig,
 	ctx context.Context,
 	c client.Client,
-	allRuns bool,
 	report func(string, ...any),
 ) {
 	GinkgoHelper()
 	namespace := cfg.dpfNamespace
-	staleBefore := time.Now().Add(-ztAssistedFlowStaleAge)
 
 	devices := &provisioningv1.DPUDeviceList{}
 	suiteDeviceNames := make(map[string]bool)
-	suiteDeviceUIDs := make(map[types.UID]bool)
 	deviceListOK := false
 	if err := c.List(ctx, devices, client.InNamespace(namespace)); err != nil {
 		report("list DPUDevices: %v", err)
@@ -154,9 +111,8 @@ func cleanupZTAssistedFlowDPFObjects(
 		deviceListOK = true
 		for i := range devices.Items {
 			obj := &devices.Items[i]
-			if ztAssistedFlowObjectInScope(obj, cfg, allRuns, staleBefore) {
+			if ztAssistedFlowIsSuiteObject(obj.Labels, cfg) {
 				suiteDeviceNames[obj.Name] = true
-				suiteDeviceUIDs[obj.UID] = true
 				stripAndDeleteZTAssistedFlowObject(ctx, c, obj, report)
 			}
 		}
@@ -168,7 +124,7 @@ func cleanupZTAssistedFlowDPFObjects(
 	} else {
 		for i := range nodes.Items {
 			obj := &nodes.Items[i]
-			if ztAssistedFlowObjectInScope(obj, cfg, allRuns, staleBefore) {
+			if ztAssistedFlowIsSuiteObject(obj.Labels, cfg) {
 				stripAndDeleteZTAssistedFlowObject(ctx, c, obj, report)
 			}
 		}
@@ -185,27 +141,22 @@ func cleanupZTAssistedFlowDPFObjects(
 	} else {
 		for i := range mappings.Items {
 			obj := &mappings.Items[i]
-			if ztAssistedFlowShouldDeleteMapping(
-				obj, cfg, allRuns, staleBefore, deviceListOK, suiteDeviceNames, suiteDeviceUIDs,
-			) {
+			if ztAssistedFlowShouldDeleteMapping(obj, cfg, deviceListOK, suiteDeviceNames) {
 				stripAndDeleteZTAssistedFlowObject(ctx, c, obj, report)
 			}
 		}
 	}
 
-	cleanupZTAssistedFlowLegacyState(cfg, ctx, c, allRuns, staleBefore, report)
+	cleanupZTAssistedFlowLegacyState(cfg, ctx, c, report)
 }
 
 // cleanupZTAssistedFlowLegacyState deletes the state ConfigMap left by older
-// suite versions. It only touches the well-known name when the suite label
-// matches and the object is in this cleanup's scope, so an unrelated or active
+// suite versions only when it belongs to this run, so an unrelated or active
 // ConfigMap with the same name is left alone.
 func cleanupZTAssistedFlowLegacyState(
 	cfg ztAssistedFlowConfig,
 	ctx context.Context,
 	c client.Client,
-	allRuns bool,
-	staleBefore time.Time,
 	report func(string, ...any),
 ) {
 	GinkgoHelper()
@@ -220,7 +171,7 @@ func cleanupZTAssistedFlowLegacyState(
 		report("get legacy state ConfigMap: %v", err)
 		return
 	}
-	if !ztAssistedFlowObjectInScope(state, cfg, allRuns, staleBefore) {
+	if !ztAssistedFlowIsSuiteObject(state.Labels, cfg) {
 		return
 	}
 	if err := c.Delete(ctx, state); err != nil && !apierrors.IsNotFound(err) {
@@ -232,11 +183,9 @@ func cleanupZTAssistedFlowTestNamespaces(
 	ctx context.Context,
 	c client.Client,
 	cfg ztAssistedFlowConfig,
-	allRuns bool,
 	report func(string, ...any),
 ) {
 	GinkgoHelper()
-	staleBefore := time.Now().Add(-ztAssistedFlowStaleAge)
 	namespaces := &corev1.NamespaceList{}
 	if err := c.List(ctx, namespaces); err != nil {
 		report("list namespaces: %v", err)
@@ -244,7 +193,7 @@ func cleanupZTAssistedFlowTestNamespaces(
 	}
 	for i := range namespaces.Items {
 		ns := &namespaces.Items[i]
-		if !ztAssistedFlowObjectInScope(ns, cfg, allRuns, staleBefore) {
+		if !ztAssistedFlowIsSuiteObject(ns.Labels, cfg) {
 			continue
 		}
 		cleanupZTAssistedFlowNamespacedObjects(ctx, c, ns.Name, report)

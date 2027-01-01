@@ -76,6 +76,8 @@ func ztAssistedFlowPreflight(cfg ztAssistedFlowConfig, c client.Client) {
 	GinkgoHelper()
 	ctx := context.Background()
 
+	verifyHostMappingCRDs()
+
 	config := &unstructured.Unstructured{}
 	config.SetGroupVersionKind(ztAssistedFlowConfigGVK)
 	err := c.Get(ctx, types.NamespacedName{Name: "default"}, config)
@@ -294,7 +296,7 @@ func (f *ztAssistedFlowFixture) cleanup() {
 		errs = append(errs, fmt.Sprintf(format, args...))
 	}
 
-	cleanupZTAssistedFlowDPFObjects(f.cfg, ctx, f.client, false, report)
+	cleanupZTAssistedFlowDPFObjects(f.cfg, ctx, f.client, report)
 	cleanupZTAssistedFlowNamespacedObjects(ctx, f.client, f.namespace, report)
 	if f.createdNS {
 		deleteZTAssistedFlowNamespace(ctx, f.client, f.namespace, report)

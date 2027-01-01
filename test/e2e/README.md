@@ -48,9 +48,10 @@ label filter and runs it. It covers explicit BMH association, firmware serial
 fallback and ambiguity, tenant attribution, and mapping lifecycle without a
 real DPU, BMH, tenant, or mapping. The specs use the suite `k8sClient` and
 `dpfOperatorConfigNamespace`, create only suite-labeled synthetic objects, and
-fail closed: `BeforeAll` removes stale suite objects and stops before creating
-test DPUNodes if cleanup fails. Cross-run cleanup only removes suite objects
-older than two hours, so a concurrent local run is not treated as stale.
+clean them up per run. The suite never deletes objects from another run, so a
+concurrent local invocation cannot remove active fixtures. Object names and
+namespaces are run-scoped, so interrupted runs do not collide; their leftovers
+remain until an explicit cleanup or cluster teardown.
 
 The suite needs the BMH, HFC, Agent, and Machine APIs, including the status
 subresource for HFC and Machine. `BeforeSuite` runs

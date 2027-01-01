@@ -26,9 +26,10 @@ The suite creates uniquely named objects and cleans them up:
 
 Cleanup runs through `t.Cleanup` on success and failure, including finalizer
 removal for test objects. Object names use the `e2e-cust-<run>-` prefix, and
-objects carry the `e2e-cust-suite=customer-flow` label. Startup removes all
-objects and namespaces left by earlier runs of this suite. The cleanup-only
-target does the same and also restores the feature flag.
+objects carry the `e2e-cust-suite=customer-flow` label. Startup and per-test
+cleanup only touch the current run, so a second live invocation cannot delete
+another active run's fixtures. The cleanup-only target removes all runs' objects
+and restores the feature flag; run it only when no live test is active.
 
 The original `DPFHCPProvisionerConfig/default` `dpuHostMappingEnabled` value is
 stored in a labeled ConfigMap in the DPF namespace, so an interrupted run can
@@ -36,7 +37,8 @@ be restored by the next run or by the cleanup target.
 
 An interrupted run can leave objects behind because `t.Cleanup` does not run
 when the test process is killed. To remove all runs' objects and restore the
-feature flag without running the tests:
+feature flag without running the tests, first make sure no live test is active,
+then run:
 
 ```bash
 make test-e2e-live-cleanup

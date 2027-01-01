@@ -65,24 +65,26 @@ apply-crds-for-e2e: generate-crds-for-e2e ## [E2E] Generate and install external
 .PHONY: apply-host-reboot-crds-for-e2e
 apply-host-reboot-crds-for-e2e: ## [E2E] Install or refresh stub CRDs for the host-mapping suite.
 	@set -e; for crd in test/e2e/manifests/host-reboot-crds/*.yaml; do \
-		if [ "$(KIND_ONLY_TESTS)" = "true" ]; then \
-			if $(KUBECTL) get -f "$$crd" >/dev/null 2>&1; then \
-				owned=$$($(KUBECTL) get -f "$$crd" -o jsonpath='{.metadata.labels}' | \
-					grep -q 'e2e-test-owned:true' && echo true || echo false); \
-				if [ "$$owned" != "true" ]; then \
-					echo "Refusing to overwrite $$crd: the existing CRD is not test-owned"; \
-					exit 1; \
-				fi; \
-			fi; \
-			echo "Kind: applying test-owned stub $$crd"; \
-			$(KUBECTL) apply -f "$$crd"; \
-		else \
-			if $(KUBECTL) get -f "$$crd" >/dev/null 2>&1; then \
-				echo "$$crd already exists, leaving it untouched"; \
-			else \
-				$(KUBECTL) create -f "$$crd"; \
-			fi; \
+		uid=$$($(KUBECTL) get -f "$$crd" --ignore-not-found -o jsonpath='{.metadata.uid}') || { \
+			echo "Failed to query $$crd"; exit 1; \
+		}; \
+		if [ -z "$$uid" ]; then \
+			$(KUBECTL) create -f "$$crd"; \
+			continue; \
 		fi; \
+		if [ "$(KIND_ONLY_TESTS)" != "true" ]; then \
+			echo "$$crd already exists, leaving it untouched"; \
+			continue; \
+		fi; \
+		owned=$$($(KUBECTL) get -f "$$crd" -o go-template='{{index .metadata.labels "e2e-test-owned"}}') || { \
+			echo "Failed to read ownership label on $$crd"; exit 1; \
+		}; \
+		if [ "$$owned" != "true" ]; then \
+			echo "Refusing to overwrite $$crd: the existing CRD is not test-owned"; \
+			exit 1; \
+		fi; \
+		echo "Kind: refreshing test-owned stub $$crd"; \
+		$(KUBECTL) apply -f "$$crd"; \
 	done
 	$(KUBECTL) wait --for=condition=Established -f test/e2e/manifests/host-reboot-crds/ --timeout=60s
 

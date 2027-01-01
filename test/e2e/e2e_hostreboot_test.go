@@ -39,6 +39,9 @@ var _ = Describe("Host reboot E2E", Ordered, func() {
 			Skip("Host reboot tests require Kind — they install stub BMH, HFC, Agent and CAPI CRDs")
 		}
 
+		By("verifying host-mapping CRD versions and status endpoints")
+		verifyHostMappingCRDs()
+
 		By("removing leftovers from a previous run")
 		hrCleanup()
 

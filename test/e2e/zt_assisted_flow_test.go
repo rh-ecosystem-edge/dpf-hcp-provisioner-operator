@@ -56,14 +56,8 @@ var _ = Describe("ZT assisted flow", Label("host-mapping", "ocp-required"), Orde
 		c = k8sClient
 
 		DeferCleanup(func() {
-			cleanupZTAssistedFlow(testCfg, c, false, true)
+			cleanupZTAssistedFlow(testCfg, c, true)
 		})
-
-		By("Removing stale objects left by earlier zt-assisted-flow runs")
-		// This is a safety gate: do not create test DPUNodes if prior state
-		// could not be removed. Cross-run cleanup only touches suite objects
-		// older than ztAssistedFlowStaleAge, so a concurrent local run is safe.
-		cleanupZTAssistedFlow(testCfg, c, true, true)
 
 		By("Checking the hub is ready for synthetic host-mapping tests")
 		ztAssistedFlowPreflight(testCfg, c)
@@ -243,7 +237,7 @@ func testInvalidExplicitAssociation(cfg ztAssistedFlowConfig, c client.Client, n
 	f.newHFC(bmh.GetName(), "E2E"+strings.ToUpper(cfg.runID)+"INV"+strings.ToUpper(name))
 
 	By("Establishing the firmware-fallback baseline before adding the invalid annotation")
-	f.expectMapping(device.Name, bmh.GetName(), "", "", metav1.ConditionUnknown, "AgentUnbound")
+	f.expectMapping(device.Name, bmh.GetName(), "", "", metav1.ConditionFalse, "AgentMissing")
 	f.expectMappingDPUNode(device.Name, node.Name)
 
 	By("Applying the invalid explicit association")

@@ -54,6 +54,10 @@ var (
 		bmov1alpha1.GroupVersion.WithKind("HostFirmwareComponents"),
 		agentGVK,
 		machineGVK,
+		provisioningv1alpha1.GroupVersion.WithKind("DPUDevice"),
+		provisioningv1alpha1.GroupVersion.WithKind("DPUNode"),
+		provisioningv1alpha1.GroupVersion.WithKind("DPU"),
+		provisioningv1alpha1.GroupVersion.WithKind("DPUNodeMaintenance"),
 	}
 	// A device key always has a namespace. Reserve this key for a full resync.
 	syncAllKey = types.NamespacedName{Name: "dpuhostmapping"}

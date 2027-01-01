@@ -124,8 +124,9 @@ func TestCustomerFlowLive(t *testing.T) {
 	lceRequireOptIn(t)
 	cfg := lceLoadConfig(t)
 	c := lceNewClient(t)
-	// Clear objects and namespaces left by earlier runs before starting.
-	lceCleanupStale(t, cfg, c, true, false)
+	// Only touch this run's objects. A second live invocation must not delete
+	// another active run's fixtures; use the explicit cleanup target for that.
+	lceCleanupStale(t, cfg, c, false, false)
 	t.Cleanup(func() {
 		lceRestoreState(t, cfg, c, false)
 		lceCleanupStale(t, cfg, c, false, false)

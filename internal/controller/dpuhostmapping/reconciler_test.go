@@ -30,6 +30,10 @@ func TestRequiredAPIsServed(t *testing.T) {
 		bmov1alpha1.GroupVersion.WithKind("HostFirmwareComponents"),
 		agentGVK,
 		machineGVK,
+		provisioningv1alpha1.GroupVersion.WithKind("DPUDevice"),
+		provisioningv1alpha1.GroupVersion.WithKind("DPUNode"),
+		provisioningv1alpha1.GroupVersion.WithKind("DPU"),
+		provisioningv1alpha1.GroupVersion.WithKind("DPUNodeMaintenance"),
 	}
 	tests := []struct {
 		name      string

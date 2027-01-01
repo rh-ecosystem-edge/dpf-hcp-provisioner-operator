@@ -203,9 +203,6 @@ var _ = BeforeSuite(func() {
 	_, err = utils.Run(cmd)
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to install host-mapping stub CRDs")
 
-	By("verifying host-mapping CRD versions and status endpoints")
-	verifyHostMappingCRDs()
-
 	// Determine operator image and chart.
 	// In CI, IMAGE_DPF_HCP_PROVISIONER_OPERATOR_CI is injected automatically via the
 	// workflow dependencies block. For local testing, set it manually:
