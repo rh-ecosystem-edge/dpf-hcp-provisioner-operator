@@ -4,10 +4,20 @@ End-to-end tests for the dpf-hcp-provisioner-operator.
 
 Tests are split into two groups using Ginkgo labels:
 
-- **`ocp-required`** — tests that need a real OCP cluster with HyperShift (HostedCluster lifecycle,
-  CSR approval, upgrades, cleanup). These validate the full DPFHCPProvisioner lifecycle.
+- **`ocp-required`** — tests that need a real OCP cluster. This includes the HyperShift-based
+  HostedCluster lifecycle, CSR approval, upgrades, cleanup, and the ZT assisted flow synthetic
+  `host-mapping` suite used by the AWS job.
 - **Unlabeled** — tests that run on any Kubernetes cluster, including Kind. Currently covers
-  DPUServiceTemplate controller lifecycle (creation, self-heal, deletion).
+  DPUServiceTemplate controller lifecycle (creation, self-heal, deletion) and the host-reboot
+  mapping spec: one mapping per DPUDevice, mapping lifecycle across DPU/DPUNode changes,
+  explicit BMH association, Metal3 firmware inventory fallback, Agent/Machine dependency
+  updates, and the `dpuHostMappingEnabled` flag. The suite installs stub
+  BMH/HFC/Agent/Machine CRDs from `test/e2e/manifests/host-reboot-crds/`
+  (`make apply-host-reboot-crds-for-e2e`). On Kind only CRDs labeled
+  `e2e-test-owned=true` are refreshed, so a real CRD is never overwritten. On
+  OCP each CRD is created only when missing and existing CRDs are left
+  untouched. The suite then verifies the served versions and the HFC and
+  Machine status subresources before starting the operator.
 
 ## Running on Kind
 
@@ -28,6 +38,37 @@ make test-e2e-kind
 
 The `test-e2e-kind` target installs all required CRDs (DPF, HyperShift, OpenShift ClusterVersion),
 deploys the operator via Helm, and runs tests filtered by `--label-filter='!ocp-required'`.
+
+### Host-mapping synthetic suite (AWS)
+
+The operator AWS job runs `make test-e2e`, which includes the `host-mapping`
+synthetic suite (`test/e2e/zt_assisted_flow_*_test.go`, 45 specs). The suite is
+labeled `ocp-required`, so `make test-e2e-kind` excludes it; the AWS job has no
+label filter and runs it. It covers explicit BMH association, firmware serial
+fallback and ambiguity, tenant attribution, and mapping lifecycle without a
+real DPU, BMH, tenant, or mapping. The specs use the suite `k8sClient` and
+`dpfOperatorConfigNamespace`, create only suite-labeled synthetic objects, and
+clean them up per run. The suite never deletes objects from another run, so a
+concurrent local invocation cannot remove active fixtures. Object names and
+namespaces are run-scoped, so interrupted runs do not collide; their leftovers
+remain until an explicit cleanup or cluster teardown.
+
+The suite needs the BMH, HFC, Agent, and Machine APIs, including the status
+subresource for HFC and Machine. `BeforeSuite` runs
+`make apply-host-reboot-crds-for-e2e` before Helm installs the operator. On Kind
+the stubs are applied only when absent or already labeled
+`e2e-test-owned=true`; on OCP each CRD is created only when absent. The suite
+then verifies that the expected versions are served and that HFC and Machine
+expose `/status`, failing before operator startup if an existing CRD is
+incompatible.
+
+To exercise the suite directly on Kind, which also covers the branch where the
+DPF validating webhook is absent, run:
+
+```bash
+KIND_ONLY_TESTS=true go test ./test/e2e/ -run '^TestE2E$' -v -ginkgo.v \
+  -ginkgo.label-filter='host-mapping'
+```
 
 ## Requirements
 
@@ -69,7 +110,8 @@ The test suite automatically:
 
 1. **Deploys HyperShift operator** on the management cluster (`make e2e-deploy-hypershift`)
 2. **Generates and installs CRDs** both ours and from vendored types (`make apply-crds-for-e2e`)
-3. **Deploys the operator** via Helm chart with the specified image
+3. **Installs or refreshes host-mapping stub CRDs** (`make apply-host-reboot-crds-for-e2e`); Kind refreshes the status subresource, OCP creates only missing CRDs and leaves existing ones untouched
+4. **Deploys the operator** via Helm chart with the specified image
 
 ### Test Resources Created (BeforeAll)
 

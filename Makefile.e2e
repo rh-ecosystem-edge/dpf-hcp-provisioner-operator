@@ -2,6 +2,19 @@
 # See test/e2e/README.md for full documentation on setup, requirements, and usage.
 
 E2E_TEST_TIMEOUT ?= 90m
+LIVE_E2E_SUITE_TIMEOUT ?= 20m
+
+# Run the live-hub customer-flow suite. It creates isolated objects and never
+# changes the real DPU, BMH, Agent, Machine, or tenant Node. Set KUBECONFIG and
+# the optional LIVE_E2E_* variables documented in test/e2e/customer_flow_live_README.md.
+# The -run filter keeps the Ginkgo TestE2E suite and its BeforeSuite from running.
+.PHONY: test-e2e-live
+test-e2e-live: ## Run live-hub customer-flow tests.
+	LIVE_E2E_ENABLED=true go test ./test/e2e/ -run '^TestCustomerFlowLive$$' -v -count=1 -timeout $(LIVE_E2E_SUITE_TIMEOUT)
+
+.PHONY: test-e2e-live-cleanup
+test-e2e-live-cleanup: ## Remove objects left by interrupted live-hub tests.
+	LIVE_E2E_CLEANUP_ENABLED=true go test ./test/e2e/ -run '^TestCustomerFlowCleanup$$' -v -count=1 -timeout $(LIVE_E2E_SUITE_TIMEOUT)
 
 # Run e2e tests on an existing OCP cluster.
 # Required env vars:
@@ -13,7 +26,7 @@ E2E_TEST_TIMEOUT ?= 90m
 #   export IMAGE_DPF_HCP_PROVISIONER_OPERATOR_CI=quay.io/your-org/your-image:tag
 .PHONY: test-e2e
 test-e2e: ## Run e2e tests on an existing OCP cluster.
-	go test ./test/e2e/ -v -ginkgo.v \
+	go test ./test/e2e/ -run '^TestE2E$$' -v -ginkgo.v \
 		-ginkgo.timeout=$(E2E_TEST_TIMEOUT) \
 		-timeout $(E2E_TEST_TIMEOUT)
 
@@ -45,11 +58,54 @@ apply-crds-for-e2e: generate-crds-for-e2e ## [E2E] Generate and install external
 	$(KUBECTL) apply --server-side --force-conflicts -f internal/controller/testdata/crds/
 	$(KUBECTL) wait --for=condition=Established -f internal/controller/testdata/crds/ --timeout=60s
 
+# Minimal stub CRDs for BMH, HFC, Agent and Machine used by the synthetic
+# host-mapping suite. On Kind (KIND_ONLY_TESTS=true) only CRDs carrying the
+# e2e-test-owned label are refreshed; a real CRD is never overwritten. On OCP
+# each CRD is created only when absent and an existing CRD is left untouched.
+.PHONY: apply-host-reboot-crds-for-e2e
+apply-host-reboot-crds-for-e2e: ## [E2E] Install or refresh stub CRDs for the host-mapping suite.
+	@set -e; for crd in test/e2e/manifests/host-reboot-crds/*.yaml; do \
+		identity=$$($(KUBECTL) get -f "$$crd" --ignore-not-found \
+			-o jsonpath='{.metadata.uid}{" "}{.metadata.resourceVersion}') || { \
+			echo "Failed to query $$crd"; exit 1; \
+		}; \
+		uid=$${identity%% *}; rv=$${identity#* }; \
+		if [ -z "$$uid" ]; then \
+			$(KUBECTL) create -f "$$crd"; \
+			continue; \
+		fi; \
+		if [ "$(KIND_ONLY_TESTS)" != "true" ]; then \
+			echo "$$crd already exists, leaving it untouched"; \
+			continue; \
+		fi; \
+		owned=$$($(KUBECTL) get -f "$$crd" -o go-template='{{if .metadata.labels}}{{index .metadata.labels "e2e-test-owned"}}{{end}}') || { \
+			echo "Failed to read ownership label on $$crd"; exit 1; \
+		}; \
+		if [ "$$owned" != "true" ]; then \
+			echo "Refusing to overwrite $$crd: the existing CRD is not test-owned"; \
+			exit 1; \
+		fi; \
+		echo "Kind: refreshing test-owned stub $$crd"; \
+		tmp=$$(mktemp); \
+		awk -v uid="$$uid" -v rv="$$rv" '\
+			/^metadata:/ { \
+				print; \
+				printf "  uid: %s\n", uid; \
+				printf "  resourceVersion: \"%s\"\n", rv; \
+				next; \
+			} \
+			{ print } \
+		' "$$crd" > "$$tmp"; \
+		$(KUBECTL) replace -f "$$tmp"; \
+		rm -f "$$tmp"; \
+	done
+	$(KUBECTL) wait --for=condition=Established -f test/e2e/manifests/host-reboot-crds/ --timeout=60s
+
 E2E_KIND_TIMEOUT ?= 10m
 
 .PHONY: test-e2e-kind
-test-e2e-kind: manifests apply-crds-for-e2e ## Run kind-compatible e2e tests (no OCP required).
-	KIND_ONLY_TESTS=true go test ./test/e2e/ -v -ginkgo.v \
+test-e2e-kind: manifests ## Run kind-compatible e2e tests (no OCP required).
+	KIND_ONLY_TESTS=true go test ./test/e2e/ -run '^TestE2E$$' -v -ginkgo.v \
 		-ginkgo.label-filter='!ocp-required' \
 		-ginkgo.timeout=$(E2E_KIND_TIMEOUT) \
 		-timeout $(E2E_KIND_TIMEOUT)

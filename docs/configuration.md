@@ -77,7 +77,7 @@ When `placement.target` is `master` or `worker`, the chart automatically configu
 
 | Value | Type | Default | Description |
 |-------|------|---------|-------------|
-| `provisionerConfig` | `map` | `{}` | Override fields in the deployed DPFHCPProvisionerConfig singleton |
+| `provisionerConfig` | `map` | `{}` | Set initial values for the DPFHCPProvisionerConfig singleton at installation |
 
 ### Metadata
 
@@ -91,7 +91,20 @@ When `placement.target` is `master` or `worker`, the chart automatically configu
 
 The `DPFHCPProvisionerConfig` is a cluster-scoped singleton CR that controls operator-wide behavior. It must be named `default`.
 
-The Helm chart automatically creates this CR with default values. You can customize it post-deployment:
+Helm creates this CR at installation using the chart's `provisionerConfig` values.
+For example, install with `--set provisionerConfig.dpuHostMappingEnabled=false`
+to start with host mapping disabled. Helm upgrades preserve the live CR, even
+when you pass new `provisionerConfig` values.
+
+After installation, edit `DPFHCPProvisionerConfig/default` directly or manage
+it through GitOps. To disable host mapping, run the following command.
+Set the value to `true` to re-enable it.
+
+```bash
+kubectl patch dpfhcpconfig default --type merge -p '{"spec":{"dpuHostMappingEnabled":false}}'
+```
+
+To change the BlueField OCP layer repository, run the following command.
 
 ```bash
 kubectl patch dpfhcpconfig default --type merge -p '{"spec":{"blueFieldOCPLayerRepo":"quay.io/<user>/bluefield-ocp-layer"}}'
@@ -102,9 +115,10 @@ kubectl patch dpfhcpconfig default --type merge -p '{"spec":{"blueFieldOCPLayerR
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `spec.blueFieldOCPLayerRepo` | `string` | `quay.io/edge-infrastructure/bluefield-ocp` | Container registry repository for BlueField RHCOS OCP image layers. The operator queries this repo to find an image tag matching the OCP version. The lookup is skipped when `machineOSURL` is provided in the DPFHCPProvisioner spec. |
+| `spec.dpuHostMappingEnabled` | `bool` | `true` | Enables the DPU-to-host mapping feature: explicit BMH associations, the Metal3 firmware inventory fallback and the `DPUHostMapping` objects the console reads. When `false`, existing `DPUHostMapping` objects are deleted. |
 
 ### Behavior
 
 - If the `DPFHCPProvisionerConfig` CR does not exist, the operator will not reconcile any `DPFHCPProvisioner` CRs
 - The config is loaded on each reconciliation cycle, so changes take effect immediately
-- Deleting the config CR effectively makes the operator idle
+- A missing CR leaves the DPU host mapping feature enabled; only an explicit `dpuHostMappingEnabled: false` disables it
