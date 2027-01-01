@@ -32,10 +32,44 @@ var (
 	e2eLastRenew       atomic.Int64
 	e2eCmdCtx          context.Context
 	e2eCmdCancel       context.CancelFunc
+	e2eWatchdogStop    chan struct{}
 )
 
 func e2eResetCommandContext() {
+	if e2eWatchdogStop != nil {
+		close(e2eWatchdogStop)
+	}
+	e2eWatchdogStop = make(chan struct{})
 	e2eCmdCtx, e2eCmdCancel = context.WithCancel(context.Background())
+	go e2eWatchCommands(e2eWatchdogStop, e2eCmdCtx)
+}
+
+func e2eWatchCommands(stop <-chan struct{}, ctx context.Context) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			last := e2eLastRenew.Load()
+			if last == 0 || time.Since(time.Unix(0, last)) <= lceLockLease {
+				continue
+			}
+			e2eLockLost.Store(true)
+			e2eCancelCommands()
+			return
+		}
+	}
+}
+
+func e2eStopCommandWatchdog() {
+	if e2eWatchdogStop != nil {
+		close(e2eWatchdogStop)
+		e2eWatchdogStop = nil
+	}
 }
 
 func e2eCommandContext() context.Context {
@@ -332,6 +366,7 @@ func lceStartLockHeartbeat(c client.Client, uid types.UID, owner string) func() 
 			case <-stop:
 				return
 			case <-ticker.C:
+				attempt := time.Now()
 				if time.Since(lastOK) > lceLockLease {
 					e2eLockLost.Store(true)
 					e2eCancelCommands()
@@ -360,8 +395,8 @@ func lceStartLockHeartbeat(c client.Client, uid types.UID, owner string) func() 
 					}
 					lock.Data[lceLockRenewKey] = time.Now().UTC().Format(time.RFC3339)
 					if err := c.Update(ctx, lock); err == nil {
-						lastOK = time.Now()
-						e2eLastRenew.Store(lastOK.UnixNano())
+						lastOK = attempt
+						e2eLastRenew.Store(attempt.UnixNano())
 					}
 				}
 				cancel()
@@ -397,6 +432,7 @@ func lceReleaseLock(t *testing.T, c client.Client, uid types.UID, owner string, 
 		return
 	}
 	rv := lock.ResourceVersion
+	e2eStopCommandWatchdog()
 	if err := c.Delete(ctx, lock, client.Preconditions{
 		UID: &uid, ResourceVersion: &rv,
 	}); err != nil && !apierrors.IsNotFound(err) {

@@ -128,8 +128,17 @@ func e2eAbsoluteKubeconfig(value string) string {
 // group when the hub lock is lost, so make/kubectl/helm cannot keep mutating
 // the cluster after the test process stops.
 func e2eCommand(name string, args ...string) *exec.Cmd {
+	if name == "make" {
+		if kubeconfig := os.Getenv("KUBECONFIG"); kubeconfig != "" {
+			// Command-line make variables override MAKEFLAGS, so this also
+			// prevents a relative KUBECONFIG from the outer make leaking into
+			// nested make invocations.
+			args = append(args, "KUBECONFIG="+kubeconfig)
+		}
+	}
 	cmd := exec.CommandContext(e2eCommandContext(), name, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	e2eSetPdeathsig(cmd.SysProcAttr)
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil
@@ -193,6 +202,7 @@ func releaseGinkgoHubLock(c client.WithWatch, uid types.UID, owner string) {
 		return
 	}
 	rv := lock.ResourceVersion
+	e2eStopCommandWatchdog()
 	Expect(c.Delete(ctx, lock, client.Preconditions{
 		UID: &uid, ResourceVersion: &rv,
 	})).To(Succeed(), "release E2E hub lock")
