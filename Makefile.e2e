@@ -10,11 +10,11 @@ LIVE_E2E_SUITE_TIMEOUT ?= 20m
 # The -run filter keeps the Ginkgo TestE2E suite and its BeforeSuite from running.
 .PHONY: test-e2e-live
 test-e2e-live: ## Run live-hub customer-flow tests.
-	go test ./test/e2e/ -run '^TestCustomerFlowLive$$' -v -count=1 -timeout $(LIVE_E2E_SUITE_TIMEOUT)
+	LIVE_E2E_ENABLED=true go test ./test/e2e/ -run '^TestCustomerFlowLive$$' -v -count=1 -timeout $(LIVE_E2E_SUITE_TIMEOUT)
 
 .PHONY: test-e2e-live-cleanup
 test-e2e-live-cleanup: ## Remove objects left by interrupted live-hub tests.
-	go test ./test/e2e/ -run '^TestCustomerFlowCleanup$$' -v -count=1 -timeout $(LIVE_E2E_SUITE_TIMEOUT)
+	LIVE_E2E_ENABLED=true go test ./test/e2e/ -run '^TestCustomerFlowCleanup$$' -v -count=1 -timeout $(LIVE_E2E_SUITE_TIMEOUT)
 
 # Run e2e tests on an existing OCP cluster.
 # Required env vars:
@@ -59,24 +59,31 @@ apply-crds-for-e2e: generate-crds-for-e2e ## [E2E] Generate and install external
 	$(KUBECTL) wait --for=condition=Established -f internal/controller/testdata/crds/ --timeout=60s
 
 # Minimal stub CRDs for BMH, HFC, Agent and Machine used by the synthetic
-# host-mapping suite. On Kind (KIND_ONLY_TESTS=true) they are applied so an
-# existing stub gains the status subresource. On OCP each CRD is created only
-# when absent; an existing CRD is verified with `kubectl get -f` and left
-# untouched so the real CRDs are never replaced.
+# host-mapping suite. On Kind (KIND_ONLY_TESTS=true) only CRDs carrying the
+# e2e-test-owned label are refreshed; a real CRD is never overwritten. On OCP
+# each CRD is created only when absent and an existing CRD is left untouched.
 .PHONY: apply-host-reboot-crds-for-e2e
 apply-host-reboot-crds-for-e2e: ## [E2E] Install or refresh stub CRDs for the host-mapping suite.
-	@if [ "$(KIND_ONLY_TESTS)" = "true" ]; then \
-		echo "Kind: applying stub CRDs to refresh the status subresource"; \
-		$(KUBECTL) apply -f test/e2e/manifests/host-reboot-crds/; \
-	else \
-		set -e; for crd in test/e2e/manifests/host-reboot-crds/*.yaml; do \
+	@set -e; for crd in test/e2e/manifests/host-reboot-crds/*.yaml; do \
+		if [ "$(KIND_ONLY_TESTS)" = "true" ]; then \
+			if $(KUBECTL) get -f "$$crd" >/dev/null 2>&1; then \
+				owned=$$($(KUBECTL) get -f "$$crd" -o jsonpath='{.metadata.labels}' | \
+					grep -q 'e2e-test-owned:true' && echo true || echo false); \
+				if [ "$$owned" != "true" ]; then \
+					echo "Refusing to overwrite $$crd: the existing CRD is not test-owned"; \
+					exit 1; \
+				fi; \
+			fi; \
+			echo "Kind: applying test-owned stub $$crd"; \
+			$(KUBECTL) apply -f "$$crd"; \
+		else \
 			if $(KUBECTL) get -f "$$crd" >/dev/null 2>&1; then \
 				echo "$$crd already exists, leaving it untouched"; \
 			else \
 				$(KUBECTL) create -f "$$crd"; \
 			fi; \
-		done; \
-	fi
+		fi; \
+	done
 	$(KUBECTL) wait --for=condition=Established -f test/e2e/manifests/host-reboot-crds/ --timeout=60s
 
 E2E_KIND_TIMEOUT ?= 10m

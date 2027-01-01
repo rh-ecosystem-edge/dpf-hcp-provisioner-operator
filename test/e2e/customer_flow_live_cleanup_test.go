@@ -28,6 +28,7 @@ type lceOriginalState struct {
 }
 
 func TestCustomerFlowCleanup(t *testing.T) {
+	lceRequireOptIn(t)
 	cfg := lceLoadConfig(t)
 	c := lceNewClient(t)
 	// Restore the feature flag first so a cleanup timeout cannot leave it changed.

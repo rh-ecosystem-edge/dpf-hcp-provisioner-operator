@@ -113,7 +113,15 @@ func lceNewClient(t *testing.T) client.Client {
 	return c
 }
 
+func lceRequireOptIn(t *testing.T) {
+	t.Helper()
+	if os.Getenv("LIVE_E2E_ENABLED") != lceTrue {
+		t.Skip("set LIVE_E2E_ENABLED=true to run the live-hub customer-flow tests")
+	}
+}
+
 func TestCustomerFlowLive(t *testing.T) {
+	lceRequireOptIn(t)
 	cfg := lceLoadConfig(t)
 	c := lceNewClient(t)
 	// Clear objects and namespaces left by earlier runs before starting.

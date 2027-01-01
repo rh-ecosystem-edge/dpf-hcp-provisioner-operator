@@ -319,7 +319,7 @@ func hrSetMachineNode(node string) {
 	} else {
 		ExpectWithOffset(1, unstructured.SetNestedField(machine.Object, node, "status", "nodeRef", "name")).To(Succeed())
 	}
-	ExpectWithOffset(1, k8sClient.Update(ctx, machine)).To(Succeed())
+	ExpectWithOffset(1, k8sClient.Status().Update(ctx, machine)).To(Succeed())
 }
 
 // hrSetAgentBMH changes the host link on the Agent. Passing an empty name

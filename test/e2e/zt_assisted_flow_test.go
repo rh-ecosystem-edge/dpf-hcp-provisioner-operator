@@ -59,11 +59,10 @@ var _ = Describe("ZT assisted flow", Label("host-mapping", "ocp-required"), Orde
 			cleanupZTAssistedFlow(testCfg, c, false, true)
 		})
 
-		By("Removing objects left by earlier zt-assisted-flow runs")
+		By("Removing stale objects left by earlier zt-assisted-flow runs")
 		// This is a safety gate: do not create test DPUNodes if prior state
-		// could not be removed. The operator AWS job runs this suite in an
-		// isolated cluster per run, so removing stale suite-labeled objects
-		// from interrupted earlier runs is safe.
+		// could not be removed. Cross-run cleanup only touches suite objects
+		// older than ztAssistedFlowStaleAge, so a concurrent local run is safe.
 		cleanupZTAssistedFlow(testCfg, c, true, true)
 
 		By("Checking the hub is ready for synthetic host-mapping tests")
@@ -229,9 +228,9 @@ func testExplicitBMHWithoutFirmwareOrDeviceReadiness(cfg ztAssistedFlowConfig, c
 }
 
 // testInvalidExplicitAssociation covers present-but-invalid annotation values.
-// The HFC inventory gives the controller a firmware match it must not use:
-// DPUNodeClaim reports the annotation as present, so firmware fallback is
-// suppressed for the BMH.
+// The HFC inventory first proves that firmware fallback maps the BMH. After the
+// invalid annotation is present, DPUNodeClaim suppresses firmware fallback and
+// the same mapping must become Unmapped.
 func testInvalidExplicitAssociation(cfg ztAssistedFlowConfig, c client.Client, name, annotation string) {
 	GinkgoHelper()
 	f := newZTAssistedFlowFixture(cfg, c)
@@ -240,11 +239,15 @@ func testInvalidExplicitAssociation(cfg ztAssistedFlowConfig, c client.Client, n
 	}
 	device := f.newDevice("dev-invalid-"+name, "E2E"+strings.ToUpper(cfg.runID)+"INV"+strings.ToUpper(name), true)
 	node := f.newNode("node-invalid-"+name, device.Name)
-	bmh := f.newBMH("host-invalid-"+name, map[string]string{
-		ztAssistedFlowBMHDPUNodeAnnotation: annotation,
-	})
+	bmh := f.newBMH("host-invalid-"+name, nil)
 	f.newHFC(bmh.GetName(), "E2E"+strings.ToUpper(cfg.runID)+"INV"+strings.ToUpper(name))
 
+	By("Establishing the firmware-fallback baseline before adding the invalid annotation")
+	f.expectMapping(device.Name, bmh.GetName(), "", "", metav1.ConditionUnknown, "AgentUnbound")
+	f.expectMappingDPUNode(device.Name, node.Name)
+
+	By("Applying the invalid explicit association")
+	f.setBMHAnnotation(bmh.GetName(), ztAssistedFlowBMHDPUNodeAnnotation, annotation)
 	f.expectMapping(device.Name, "", "", "", metav1.ConditionFalse, "Unmapped")
 	f.expectMappingDPUNode(device.Name, node.Name)
 }

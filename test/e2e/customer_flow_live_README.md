@@ -3,7 +3,10 @@
 These tests exercise PR 429's mapping behavior and the customer's
 annotation-driven host flow against a live hub. They are standard Go tests in
 the `test/e2e` package. `make test-e2e-live` uses a `-run` filter so the
-Ginkgo `TestE2E` suite and its Kind/OCP setup never execute.
+Ginkgo `TestE2E` suite and its Kind/OCP setup never execute. Both live test
+entry points require `LIVE_E2E_ENABLED=true`, which the Make targets set, so a
+plain `go test ./test/e2e` skips them instead of touching the current
+kubeconfig.
 
 ## Safety model
 
@@ -51,6 +54,7 @@ Optional environment variables:
 
 | Variable | Default | Purpose |
 |---|---|---|
+| `LIVE_E2E_ENABLED` | unset | Must be `true` to run either live test entry point. Set by the Make targets. |
 | `LIVE_E2E_DPF_NAMESPACE` | `dpf-operator-system` | Namespace for DPUDevice, DPUNode, and DPUHostMapping |
 | `LIVE_E2E_TEST_NAMESPACE` | `dpf-customer-e2e` | Prefix for per-test namespaces holding BMH, HFC, Agent, and Machine stubs |
 | `LIVE_E2E_RUN_ID` | random | Unique suffix for object names |

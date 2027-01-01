@@ -13,9 +13,11 @@ Tests are split into two groups using Ginkgo labels:
   explicit BMH association, Metal3 firmware inventory fallback, Agent/Machine dependency
   updates, and the `dpuHostMappingEnabled` flag. The suite installs stub
   BMH/HFC/Agent/Machine CRDs from `test/e2e/manifests/host-reboot-crds/`
-  (`make apply-host-reboot-crds-for-e2e`). On Kind the stubs are applied so they gain the
-  status subresource; on OCP each CRD is created only when missing and existing CRDs are left
-  untouched.
+  (`make apply-host-reboot-crds-for-e2e`). On Kind only CRDs labeled
+  `e2e-test-owned=true` are refreshed, so a real CRD is never overwritten. On
+  OCP each CRD is created only when missing and existing CRDs are left
+  untouched. The suite then verifies the served versions and the HFC and
+  Machine status subresources before starting the operator.
 
 ## Running on Kind
 
@@ -47,15 +49,17 @@ fallback and ambiguity, tenant attribution, and mapping lifecycle without a
 real DPU, BMH, tenant, or mapping. The specs use the suite `k8sClient` and
 `dpfOperatorConfigNamespace`, create only suite-labeled synthetic objects, and
 fail closed: `BeforeAll` removes stale suite objects and stops before creating
-test DPUNodes if cleanup fails. The AWS job is isolated per run, so the
-`allRuns` cleanup of stale suite objects is safe.
+test DPUNodes if cleanup fails. Cross-run cleanup only removes suite objects
+older than two hours, so a concurrent local run is not treated as stale.
 
 The suite needs the BMH, HFC, Agent, and Machine APIs, including the status
 subresource for HFC and Machine. `BeforeSuite` runs
 `make apply-host-reboot-crds-for-e2e` before Helm installs the operator. On Kind
-the stubs are applied so existing CRDs gain `subresources.status`; on OCP each
-CRD is created only when absent and verified with `kubectl get -f`, so the real
-CRDs are never replaced.
+the stubs are applied only when absent or already labeled
+`e2e-test-owned=true`; on OCP each CRD is created only when absent. The suite
+then verifies that the expected versions are served and that HFC and Machine
+expose `/status`, failing before operator startup if an existing CRD is
+incompatible.
 
 To exercise the suite directly on Kind, which also covers the branch where the
 DPF validating webhook is absent, run:

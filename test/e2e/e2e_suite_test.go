@@ -36,7 +36,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -103,6 +105,46 @@ func imageDigest(image string) string {
 	return ""
 }
 
+func verifyHostMappingCRDs() {
+	GinkgoHelper()
+	verifyHostMappingCRD("baremetalhosts.metal3.io", ztAssistedFlowBMHGVK, false)
+	verifyHostMappingCRD("hostfirmwarecomponents.metal3.io", ztAssistedFlowHFCGVK, true)
+	verifyHostMappingCRD("agents.agent-install.openshift.io", ztAssistedFlowAgentGVK, false)
+	verifyHostMappingCRD("machines.cluster.x-k8s.io", ztAssistedFlowMachineGVK, true)
+}
+
+// verifyHostMappingCRD checks the served version and, for CRDs whose status the
+// suite writes, the status subresource. Existing OCP CRDs are never modified,
+// so an incompatible pre-existing CRD must fail before the operator starts.
+func verifyHostMappingCRD(name string, gvk schema.GroupVersionKind, requireStatus bool) {
+	GinkgoHelper()
+	crd := &unstructured.Unstructured{}
+	crd.SetGroupVersionKind(schema.GroupVersionKind{
+		Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition",
+	})
+	Expect(k8sClient.Get(context.Background(), client.ObjectKey{Name: name}, crd)).To(
+		Succeed(), "get CRD %s", name)
+
+	versions, found, err := unstructured.NestedSlice(crd.Object, "spec", "versions")
+	Expect(err).NotTo(HaveOccurred(), "read CRD %s versions", name)
+	Expect(found).To(BeTrue(), "CRD %s has no versions", name)
+	for _, raw := range versions {
+		version, ok := raw.(map[string]any)
+		if !ok || version["name"] != gvk.Version {
+			continue
+		}
+		served, _ := version["served"].(bool)
+		Expect(served).To(BeTrue(), "CRD %s does not serve %s", name, gvk.GroupVersion())
+		if requireStatus {
+			subresources, _ := version["subresources"].(map[string]any)
+			_, hasStatus := subresources["status"]
+			Expect(hasStatus).To(BeTrue(), "CRD %s has no status subresource for %s", name, gvk.GroupVersion())
+		}
+		return
+	}
+	Fail(fmt.Sprintf("CRD %s does not serve %s", name, gvk.GroupVersion()))
+}
+
 func TestE2E(t *testing.T) {
 	RegisterFailHandler(Fail)
 	_, _ = fmt.Fprintf(GinkgoWriter, "Starting dpf-hcp-provisioner-operator e2e test suite\n")
@@ -153,12 +195,16 @@ var _ = BeforeSuite(func() {
 
 	// Stub CRDs for the synthetic host-mapping suite. Installed before Helm so
 	// the operator discovers these APIs at startup and starts the mapping
-	// controller. The target creates each CRD only when it is missing, so on
-	// OCP the real BMH/HFC/Agent/Machine CRDs are verified and left untouched.
+	// controller. Kind refreshes only test-owned CRDs, and OCP creates each CRD
+	// only when it is missing, so real BMH/HFC/Agent/Machine CRDs are never
+	// overwritten.
 	By("installing host-mapping stub CRDs when missing")
 	cmd = exec.Command("make", "apply-host-reboot-crds-for-e2e")
 	_, err = utils.Run(cmd)
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to install host-mapping stub CRDs")
+
+	By("verifying host-mapping CRD versions and status endpoints")
+	verifyHostMappingCRDs()
 
 	// Determine operator image and chart.
 	// In CI, IMAGE_DPF_HCP_PROVISIONER_OPERATOR_CI is injected automatically via the
