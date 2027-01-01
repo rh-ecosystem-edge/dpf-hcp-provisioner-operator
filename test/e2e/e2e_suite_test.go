@@ -287,9 +287,18 @@ export E2E_PGID
 watchdog=$!
 if [ -z "$watchdog" ]; then exit 1; fi
 trap 'kill "$watchdog" 2>/dev/null' EXIT
+status=0
+trap 'exit $status' TERM INT
 "$@" &
 child=$!
 wait "$child"
+status=$?
+# Terminate descendants that outlive the primary command. The killer
+# subshell ignores TERM so stubborn descendants still die from SIGKILL.
+(trap '' TERM; sleep 1; kill -KILL -"$E2E_PGID" 2>/dev/null) &
+kill -TERM -"$E2E_PGID" 2>/dev/null
+wait "$child" 2>/dev/null
+exit "$status"
 `
 	shell, err := exec.LookPath("sh")
 	if err != nil {
@@ -351,7 +360,7 @@ func acquireGinkgoHubLock(c client.WithWatch) (types.UID, string, func()) {
 	GinkgoHelper()
 	e2eLockLost.Store(false)
 	e2eLeaseExpired.Store(false)
-	acquiredAt := time.Now()
+	acquiredAt := time.Now().Truncate(time.Second)
 	e2eLastRenew.Store(acquiredAt.UnixNano())
 	e2eResetCommandContext()
 	runID := "ginkgo-" + utilrand.String(5)

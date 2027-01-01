@@ -136,6 +136,9 @@ func (f *lceFixture) setDeviceReady(device *dpuprovisioningv1.DPUDevice, serial 
 		if err := f.client.Get(context.Background(), client.ObjectKeyFromObject(device), latest); err != nil {
 			return err
 		}
+		if device.UID != "" && latest.UID != device.UID {
+			return fmt.Errorf("DPUDevice %s was replaced", device.Name)
+		}
 		latest.Status.SerialNumber = ptr.To(serial)
 		latest.Status.DPUMode = dpuprovisioningv1.DpuMode
 		latest.Status.Conditions = []metav1.Condition{{

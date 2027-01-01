@@ -347,6 +347,9 @@ func (f *ztAssistedFlowFixture) updateDeviceStatus(
 		if err := f.client.Get(context.Background(), client.ObjectKeyFromObject(device), latest); err != nil {
 			return err
 		}
+		if device.UID != "" && latest.UID != device.UID {
+			return fmt.Errorf("DPUDevice %s was replaced", device.Name)
+		}
 		mutate(&latest.Status)
 		return f.client.Status().Update(context.Background(), latest)
 	})

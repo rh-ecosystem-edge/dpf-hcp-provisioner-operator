@@ -23,6 +23,7 @@ import (
 	dpuprovisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	configv1 "github.com/openshift/api/config/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -33,6 +34,17 @@ import (
 // operator with stub CRs only: the per-device mapping lifecycle, explicit BMH
 // association, Metal3 firmware inventory fallback, dependency updates and the
 // feature flag. Kind only: it installs stub BMH/HFC/Agent/CAPI CRDs.
+func hrRequireKind() {
+	GinkgoHelper()
+	_, err := k8sClient.RESTMapper().RESTMapping(
+		configv1.GroupVersion.WithKind("ClusterVersion").GroupKind())
+	if err == nil {
+		Fail("host reboot fixtures require a Kind cluster, but the target serves OpenShift APIs")
+	}
+	Expect(meta.IsNoMatchError(err)).To(BeTrue(),
+		"could not determine whether the target is Kind: %v", err)
+}
+
 var _ = Describe("Host reboot E2E", Ordered, func() {
 	var active bool
 
@@ -40,6 +52,9 @@ var _ = Describe("Host reboot E2E", Ordered, func() {
 		if testingOnOCP {
 			Skip("Host reboot tests require Kind — they install stub BMH, HFC, Agent and CAPI CRDs")
 		}
+
+		By("verifying the target is a Kind cluster")
+		hrRequireKind()
 
 		By("verifying host-mapping CRDs are test-owned and compatible")
 		verifyHostMappingCRDsOwned()

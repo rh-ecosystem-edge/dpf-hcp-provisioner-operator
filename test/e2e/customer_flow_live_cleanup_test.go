@@ -319,7 +319,7 @@ func lceAcquireLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, st
 	t.Helper()
 	e2eLockLost.Store(false)
 	e2eLeaseExpired.Store(false)
-	acquiredAt := time.Now()
+	acquiredAt := time.Now().Truncate(time.Second)
 	e2eLastRenew.Store(acquiredAt.UnixNano())
 	e2eResetCommandContext()
 	ctx := context.Background()
@@ -369,7 +369,7 @@ func lceTakeOverLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, s
 	t.Helper()
 	e2eLockLost.Store(false)
 	e2eLeaseExpired.Store(false)
-	acquiredAt := time.Now()
+	acquiredAt := time.Now().Truncate(time.Second)
 	e2eLastRenew.Store(acquiredAt.UnixNano())
 	e2eResetCommandContext()
 	ctx := context.Background()
@@ -463,13 +463,16 @@ func lceStartLockHeartbeat(c client.Client, uid types.UID, owner string) func() 
 		defer wg.Done()
 		ticker := time.NewTicker(lceLockHeartbeat)
 		defer ticker.Stop()
-		lastOK := time.Now()
+		lastOK := time.Unix(0, e2eLastRenew.Load())
+		if lastOK.IsZero() {
+			lastOK = time.Now()
+		}
 		for {
 			select {
 			case <-stop:
 				return
 			case <-ticker.C:
-				attempt := time.Now()
+				attempt := time.Now().Truncate(time.Second)
 				deadline := lastOK.Add(lceLockLease)
 				if e2eLeaseExpired.Load() || !time.Now().Before(deadline) {
 					e2eLeaseExpired.Store(true)
