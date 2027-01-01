@@ -43,6 +43,7 @@ var _ = Describe("Host reboot E2E", Ordered, func() {
 
 		By("verifying host-mapping CRDs are test-owned and compatible")
 		verifyHostMappingCRDsOwned()
+		hrSaveState()
 		active = true
 
 		By("removing leftovers from a previous run")
@@ -69,9 +70,7 @@ var _ = Describe("Host reboot E2E", Ordered, func() {
 			return
 		}
 		By("restoring the host mapping feature flag")
-		if err := hrSetHostMappingEnabled(true); err != nil {
-			warnError("failed to re-enable host mapping: %v", err)
-		}
+		hrRestoreState()
 		By("cleaning up host reboot test resources")
 		hrCleanup()
 	})

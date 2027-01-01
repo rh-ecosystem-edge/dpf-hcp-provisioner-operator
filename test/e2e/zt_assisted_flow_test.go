@@ -1342,6 +1342,7 @@ func testConflictingMappingUntouched(cfg ztAssistedFlowConfig, c client.Client) 
 	serial := "E2E" + strings.ToUpper(cfg.runID) + "LCF0"
 	device := f.newDevice("life-conflict", serial, false)
 	otherDevice := f.prefix + "life-conflict-other"
+	f.newDevice("life-conflict-other", "E2E"+strings.ToUpper(cfg.runID)+"LCF1", false)
 
 	By("Creating a same-name mapping with a different immutable spec")
 	conflict := f.createConflictingMapping(device.Name, otherDevice)

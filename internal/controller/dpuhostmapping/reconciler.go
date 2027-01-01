@@ -99,7 +99,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, r.syncAll(ctx, enabled)
 	}
 	if !enabled {
-		return ctrl.Result{}, r.deleteMapping(ctx, req.NamespacedName)
+		return ctrl.Result{}, r.deleteMappingUnconditionally(ctx, req.NamespacedName)
 	}
 	return ctrl.Result{}, r.syncDevice(ctx, req.NamespacedName)
 }

@@ -19,17 +19,21 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	dpuprovisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -280,6 +284,67 @@ func hrSetRebootAnnotation(present bool) {
 	node := &dpuprovisioningv1.DPUNode{ObjectMeta: metav1.ObjectMeta{Name: hrDPUNodeName, Namespace: hrDPFNS}}
 	ExpectWithOffset(1, k8sClient.Patch(context.Background(), node,
 		client.RawPatch(types.MergePatchType, []byte(patch)))).To(Succeed())
+}
+
+// hrSaveState records the original feature flag so an interrupted Kind run
+// can be restored by the explicit cleanup target.
+func hrSaveState() {
+	GinkgoHelper()
+	ctx := context.Background()
+	config := &provisioningv1alpha1.DPFHCPProvisionerConfig{}
+	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "default"}, config)).To(Succeed())
+	original := lceOriginalState{wasSet: config.Spec.DPUHostMappingEnabled != nil}
+	if original.wasSet {
+		original.value = *config.Spec.DPUHostMappingEnabled
+	}
+	state := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      lceStateConfigMap,
+			Namespace: hrDPFNS,
+			Labels:    map[string]string{lceSuiteLabel: lceSuiteValue},
+		},
+		Data: map[string]string{
+			"wasSet": strconv.FormatBool(original.wasSet),
+			"value":  strconv.FormatBool(original.value),
+		},
+	}
+	err := k8sClient.Create(ctx, state)
+	if apierrors.IsAlreadyExists(err) {
+		Fail("a host-mapping state snapshot already exists; run make test-e2e-live-cleanup")
+	}
+	Expect(err).NotTo(HaveOccurred(), "save host-mapping feature state")
+}
+
+func hrRestoreState() {
+	GinkgoHelper()
+	ctx := context.Background()
+	state := &corev1.ConfigMap{}
+	err := k8sClient.Get(ctx, types.NamespacedName{
+		Name: lceStateConfigMap, Namespace: hrDPFNS,
+	}, state)
+	if apierrors.IsNotFound(err) {
+		return
+	}
+	Expect(err).NotTo(HaveOccurred(), "get host-mapping state snapshot")
+	Expect(state.Labels[lceSuiteLabel]).To(Equal(lceSuiteValue),
+		"state ConfigMap %s is not owned by this suite", lceStateConfigMap)
+	wasSet, err := strconv.ParseBool(state.Data["wasSet"])
+	Expect(err).NotTo(HaveOccurred(), "parse state wasSet")
+	value, err := strconv.ParseBool(state.Data["value"])
+	Expect(err).NotTo(HaveOccurred(), "parse state value")
+	config := &provisioningv1alpha1.DPFHCPProvisionerConfig{}
+	Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if err := k8sClient.Get(ctx, types.NamespacedName{Name: "default"}, config); err != nil {
+			return err
+		}
+		if wasSet {
+			config.Spec.DPUHostMappingEnabled = &value
+		} else {
+			config.Spec.DPUHostMappingEnabled = nil
+		}
+		return k8sClient.Update(ctx, config)
+	})).To(Succeed(), "restore host-mapping feature state")
+	Expect(k8sClient.Delete(ctx, state)).To(Succeed(), "delete host-mapping state snapshot")
 }
 
 // hrSetHostMappingEnabled patches only the mapping flag on the shared config.

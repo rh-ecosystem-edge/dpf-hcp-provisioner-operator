@@ -52,6 +52,12 @@ func (r *Reconciler) syncAll(ctx context.Context, enabled bool) error {
 	keys := sets.New[client.ObjectKey]()
 	for i := range mappings.Items {
 		keys.Insert(objectKey(&mappings.Items[i]))
+		// A conflicting mapping can carry the name of a different device than
+		// its immutable spec. Queue the spec device too so a full sync removes
+		// the mapping after that device disappears, including across a restart.
+		if name := mappings.Items[i].Spec.DPUDeviceName; name != "" {
+			keys.Insert(client.ObjectKey{Namespace: mappings.Items[i].Namespace, Name: name})
+		}
 	}
 	for i := range devices.Items {
 		keys.Insert(objectKey(&devices.Items[i]))
@@ -114,6 +120,18 @@ func (r *Reconciler) syncMapping(ctx context.Context, want operatorv1alpha1.DPUH
 		return err
 	}
 	return r.updateMapping(ctx, &got, want)
+}
+
+// deleteMappingUnconditionally removes a mapping even when its immutable spec
+// names a different device. Disabled mode uses it because no mapping should
+// remain, including a conflicting object that enabled mode deliberately leaves
+// alone.
+func (r *Reconciler) deleteMappingUnconditionally(ctx context.Context, key types.NamespacedName) error {
+	var obj operatorv1alpha1.DPUHostMapping
+	if err := r.Get(ctx, key, &obj); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	return client.IgnoreNotFound(r.Delete(ctx, &obj, client.Preconditions{UID: &obj.UID}))
 }
 
 func (r *Reconciler) deleteMapping(ctx context.Context, key types.NamespacedName) error {

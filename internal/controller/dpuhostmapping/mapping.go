@@ -17,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -73,6 +74,21 @@ func (r *Reconciler) createMapping(ctx context.Context, want operatorv1alpha1.DP
 // reconciles again when it goes away.
 func (r *Reconciler) updateMapping(ctx context.Context, got *operatorv1alpha1.DPUHostMapping, want operatorv1alpha1.DPUHostMapping) error {
 	if !equality.Semantic.DeepEqual(got.Spec, want.Spec) {
+		// If the device named by the conflicting spec is gone, the object is an
+		// orphan and can be removed. This is also the recovery path after a
+		// controller restart, when the absent device produces no watch event.
+		if got.Spec.DPUDeviceName != "" {
+			var device provisioningv1alpha1.DPUDevice
+			err := r.Get(ctx, types.NamespacedName{
+				Namespace: got.Namespace, Name: got.Spec.DPUDeviceName,
+			}, &device)
+			if apierrors.IsNotFound(err) {
+				return client.IgnoreNotFound(r.Delete(ctx, got, client.Preconditions{UID: &got.UID}))
+			}
+			if err != nil {
+				return err
+			}
+		}
 		log.FromContext(ctx).Info("DPUHostMapping name is occupied by an object with a different spec; leaving it untouched",
 			"object", objectKey(got), "spec", got.Spec.DPUDeviceName, "want", want.Spec.DPUDeviceName)
 		return nil

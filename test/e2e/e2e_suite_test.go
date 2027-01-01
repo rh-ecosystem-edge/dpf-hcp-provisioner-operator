@@ -107,10 +107,11 @@ func imageDigest(image string) string {
 	return ""
 }
 
-func acquireGinkgoHubLock() (types.UID, string) {
+func acquireGinkgoHubLock() (types.UID, string, func()) {
 	GinkgoHelper()
 	runID := "ginkgo-" + utilrand.String(5)
 	owner := runID + "-" + utilrand.String(8)
+	now := time.Now().UTC().Format(time.RFC3339)
 	lock := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      lceLockConfigMap,
@@ -120,7 +121,8 @@ func acquireGinkgoHubLock() (types.UID, string) {
 		Data: map[string]string{
 			lceRunLabel:            runID,
 			lceStateNamespaceKey:   dpfOperatorConfigNamespace,
-			lceLockAcquiredDataKey: time.Now().UTC().Format(time.RFC3339),
+			lceLockAcquiredDataKey: now,
+			lceLockRenewKey:        now,
 			lceLockOwnerKey:        owner,
 		},
 	}
@@ -135,7 +137,7 @@ func acquireGinkgoHubLock() (types.UID, string) {
 		}
 		Expect(err).NotTo(HaveOccurred(), "acquire E2E hub lock")
 	}
-	return lock.UID, owner
+	return lock.UID, owner, lceStartLockHeartbeat(k8sClient, lock.UID, owner)
 }
 
 func releaseGinkgoHubLock(uid types.UID, owner string) {
@@ -155,8 +157,10 @@ func releaseGinkgoHubLock(uid types.UID, owner string) {
 	if lock.UID != uid || lock.Data[lceLockOwnerKey] != owner {
 		return
 	}
-	Expect(k8sClient.Delete(ctx, lock, client.Preconditions{UID: &uid})).To(
-		Succeed(), "release E2E hub lock")
+	rv := lock.ResourceVersion
+	Expect(k8sClient.Delete(ctx, lock, client.Preconditions{
+		UID: &uid, ResourceVersion: &rv,
+	})).To(Succeed(), "release E2E hub lock")
 }
 
 func verifyHostMappingCRDs() {
@@ -253,8 +257,11 @@ var _ = BeforeSuite(func() {
 
 	// The suite mutates cluster-scoped resources (Helm release, CRDs, feature
 	// flag), so serialize it with every other E2E run on this hub.
-	suiteLockUID, suiteLockOwner := acquireGinkgoHubLock()
-	DeferCleanup(releaseGinkgoHubLock, suiteLockUID, suiteLockOwner)
+	suiteLockUID, suiteLockOwner, stopHeartbeat := acquireGinkgoHubLock()
+	DeferCleanup(func() {
+		stopHeartbeat()
+		releaseGinkgoHubLock(suiteLockUID, suiteLockOwner)
+	})
 
 	if testingOnOCP {
 		By("deploying HyperShift operator on management cluster")

@@ -33,6 +33,7 @@ const (
 	testSiblingSerial   = "MT2536600EMK"
 	testNICMode         = string(provisioningv1alpha1.NicMode)
 	testDeviceName      = "mt2536600emj"
+	testOtherDevice     = "another-device"
 	testDeviceUID       = types.UID("device-uid-" + testDeviceName)
 	testDPUName         = "dpu-node-worker-1-mt2536600emj"
 	testDPUNodeName     = "dpu-node-worker-1"
@@ -927,12 +928,27 @@ func TestMappingDeletesEverythingNotDesired(t *testing.T) {
 
 func TestMappingRemovesEverythingWhenDisabled(t *testing.T) {
 	stale := staleMapping(testDPFNamespace, testDeviceName)
-	objs := append(fixtureObjects(defaultFixture()), stale, disabledDPUHostMappingConfig())
+	otherDevice := &provisioningv1alpha1.DPUDevice{ObjectMeta: metav1.ObjectMeta{
+		Name: testOtherDevice, Namespace: testDPFNamespace,
+	}}
+	objs := append(fixtureObjects(defaultFixture()), stale, otherDevice, disabledDPUHostMappingConfig())
 	r, c := newReconciler(t, objs...)
 	reconcileMapping(t, r)
 
 	if got := managedMappings(t, c); len(got) != 0 {
 		t.Fatalf("mappings = %#v, want none while disabled", got)
+	}
+
+	// A conflicting mapping that appears after the disable sweep must also be
+	// removed by the per-key path, even though its spec names a live device.
+	conflict := staleMapping(testDPFNamespace, testDeviceName)
+	conflict.Spec.DPUDeviceName = testOtherDevice
+	if err := c.Create(context.Background(), conflict); err != nil {
+		t.Fatal(err)
+	}
+	reconcileKey(t, r, testDeviceName)
+	if got := managedMappings(t, c); len(got) != 0 {
+		t.Fatalf("mappings = %#v, want the conflicting row removed while disabled", got)
 	}
 }
 
@@ -1103,15 +1119,15 @@ func TestMappingIsIdempotent(t *testing.T) {
 
 func TestMappingLeavesAConflictingRowAlone(t *testing.T) {
 	wrong := staleMapping(testDPFNamespace, testDeviceName)
-	wrong.Spec = operatorv1alpha1.DPUHostMappingSpec{DPUDeviceName: "another-device"}
+	wrong.Spec = operatorv1alpha1.DPUHostMappingSpec{DPUDeviceName: testOtherDevice}
 	otherDevice := &provisioningv1alpha1.DPUDevice{ObjectMeta: metav1.ObjectMeta{
-		Name: "another-device", Namespace: testDPFNamespace,
+		Name: testOtherDevice, Namespace: testDPFNamespace,
 	}}
 	r, c := newReconciler(t, append(fixtureObjects(defaultFixture()), wrong, otherDevice)...)
 
 	reconcileMapping(t, r)
 	obj := findMapping(t, c, testDeviceName)
-	if obj == nil || obj.Spec.DPUDeviceName != "another-device" {
+	if obj == nil || obj.Spec.DPUDeviceName != testOtherDevice {
 		t.Fatalf("row = %#v, want the conflicting object left untouched", obj)
 	}
 	if len(obj.OwnerReferences) != 0 || len(obj.Status.Conditions) != 0 {
@@ -1125,12 +1141,12 @@ func TestMappingLeavesAConflictingRowAlone(t *testing.T) {
 	}})
 	reconcileKey(t, r, testDeviceName)
 	obj = findMapping(t, c, testDeviceName)
-	if obj == nil || obj.Spec.DPUDeviceName != "another-device" {
+	if obj == nil || obj.Spec.DPUDeviceName != testOtherDevice {
 		t.Fatalf("row = %#v, want the conflicting object preserved", obj)
 	}
 
 	deleteObject(t, c, otherDevice)
-	reconcileKey(t, r, "another-device")
+	reconcileKey(t, r, testOtherDevice)
 	if obj := findMapping(t, c, testDeviceName); obj != nil {
 		t.Fatalf("row = %#v, want the conflict removed after its device is gone", obj)
 	}
@@ -1146,6 +1162,19 @@ func TestMappingLeavesAConflictingRowAlone(t *testing.T) {
 	obj = findMapping(t, c, testDeviceName)
 	if obj == nil || obj.Spec.DPUDeviceName != testDeviceName {
 		t.Fatalf("row = %#v, want the correct row after the conflict is removed", obj)
+	}
+
+	// A full sync must also queue the absent device named by a conflicting
+	// mapping's spec, which is the recovery path after a controller restart.
+	deleteObject(t, c, obj)
+	conflict := staleMapping(testDPFNamespace, testDeviceName)
+	conflict.Spec.DPUDeviceName = "missing-device"
+	if err := c.Create(context.Background(), conflict); err != nil {
+		t.Fatal(err)
+	}
+	reconcileMapping(t, r)
+	if obj := findMapping(t, c, testDeviceName); obj != nil {
+		t.Fatalf("row = %#v, want the orphaned conflict removed by full sync", obj)
 	}
 }
 

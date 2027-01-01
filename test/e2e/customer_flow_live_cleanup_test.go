@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +28,9 @@ const (
 	lceStateNamespaceKey   = "stateNamespace"
 	lceLockAcquiredDataKey = "acquired"
 	lceLockOwnerKey        = "owner"
+	lceLockRenewKey        = "renewTime"
+	lceLockLease           = 60 * time.Second
+	lceLockHeartbeat       = 20 * time.Second
 )
 
 type lceOriginalState struct {
@@ -38,12 +42,14 @@ func TestCustomerFlowCleanup(t *testing.T) {
 	lceRequireCleanupOptIn(t)
 	cfg := lceLoadConfig(t)
 	c := lceNewClient(t)
-	lockUID, stateNamespace, lockOwner := lceTakeOverLock(t, cfg, c)
+	lockUID, stateNamespace, lockOwner, stopHeartbeat := lceTakeOverLock(t, cfg, c)
+	defer stopHeartbeat()
 	restoreCfg := cfg
 	restoreCfg.dpfNamespace = stateNamespace
 	// Restore the feature flag first so a cleanup timeout cannot leave it changed.
 	restored := lceRestoreState(t, restoreCfg, c, true, true)
 	lceCleanupStale(t, restoreCfg, c, true, true)
+	stopHeartbeat()
 	if restored {
 		lceReleaseLock(t, c, lockUID, lockOwner, true)
 	}
@@ -61,10 +67,11 @@ func lceReport(t *testing.T, fail bool) func(string, ...any) {
 // cluster-scoped, so a per-DPF-namespace state ConfigMap is not enough. The
 // lock lives in kube-system and records the DPF namespace holding the state
 // snapshot.
-func lceAcquireLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, string) {
+func lceAcquireLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, string, func()) {
 	t.Helper()
 	ctx := context.Background()
 	owner := cfg.runID + "-" + utilrand.String(8)
+	now := time.Now().UTC().Format(time.RFC3339)
 	lock := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      lceLockConfigMap,
@@ -74,7 +81,8 @@ func lceAcquireLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, st
 		Data: map[string]string{
 			lceRunLabel:            cfg.runID,
 			lceStateNamespaceKey:   cfg.dpfNamespace,
-			lceLockAcquiredDataKey: time.Now().UTC().Format(time.RFC3339),
+			lceLockAcquiredDataKey: now,
+			lceLockRenewKey:        now,
 			lceLockOwnerKey:        owner,
 		},
 	}
@@ -95,16 +103,19 @@ func lceAcquireLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, st
 		t.Fatalf("another E2E run (%s) is active; run make test-e2e-live-cleanup after it finishes",
 			existing.Data[lceRunLabel])
 	}
-	return lock.UID, owner
+	return lock.UID, owner, lceStartLockHeartbeat(c, lock.UID, owner)
 }
 
 // lceTakeOverLock atomically takes ownership of the hub lock for the explicit
-// cleanup target. It returns the lock UID, the DPF namespace that holds the
-// interrupted run's state snapshot, and a unique ownership token.
-func lceTakeOverLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, string, string) {
+// cleanup target. It only takes over a lock whose lease has expired, so an
+// active run or another cleanup keeps ownership. It returns the lock UID, the
+// DPF namespace holding the state snapshot, a unique ownership token, and a
+// heartbeat stop function.
+func lceTakeOverLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, string, string, func()) {
 	t.Helper()
 	ctx := context.Background()
 	owner := cfg.runID + "-" + utilrand.String(8)
+	now := time.Now().UTC().Format(time.RFC3339)
 	lock := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      lceLockConfigMap,
@@ -114,12 +125,13 @@ func lceTakeOverLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, s
 		Data: map[string]string{
 			lceRunLabel:            cfg.runID,
 			lceStateNamespaceKey:   cfg.dpfNamespace,
-			lceLockAcquiredDataKey: time.Now().UTC().Format(time.RFC3339),
+			lceLockAcquiredDataKey: now,
+			lceLockRenewKey:        now,
 			lceLockOwnerKey:        owner,
 		},
 	}
 	if err := c.Create(ctx, lock); err == nil {
-		return lock.UID, cfg.dpfNamespace, owner
+		return lock.UID, cfg.dpfNamespace, owner, lceStartLockHeartbeat(c, lock.UID, owner)
 	} else if !apierrors.IsAlreadyExists(err) {
 		t.Fatalf("acquire cleanup lock: %v", err)
 	}
@@ -137,6 +149,10 @@ func lceTakeOverLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, s
 			t.Fatalf("ConfigMap %s/%s exists and is not owned by this suite",
 				lceLockNamespace, lceLockConfigMap)
 		}
+		if !lceLockIsStale(existing) {
+			t.Fatalf("another E2E run (%s) is active; run cleanup after it finishes",
+				existing.Data[lceRunLabel])
+		}
 		uid = existing.UID
 		if existing.Data[lceStateNamespaceKey] != "" {
 			stateNamespace = existing.Data[lceStateNamespaceKey]
@@ -146,14 +162,75 @@ func lceTakeOverLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, s
 		}
 		existing.Data[lceRunLabel] = cfg.runID
 		existing.Data[lceStateNamespaceKey] = stateNamespace
-		existing.Data[lceLockAcquiredDataKey] = time.Now().UTC().Format(time.RFC3339)
+		existing.Data[lceLockAcquiredDataKey] = now
+		existing.Data[lceLockRenewKey] = now
 		existing.Data[lceLockOwnerKey] = owner
 		return c.Update(ctx, existing)
 	})
 	if err != nil {
 		t.Fatalf("take over live-run lock: %v", err)
 	}
-	return uid, stateNamespace, owner
+	return uid, stateNamespace, owner, lceStartLockHeartbeat(c, uid, owner)
+}
+
+func lceLockIsStale(lock *corev1.ConfigMap) bool {
+	for _, key := range []string{lceLockRenewKey, lceLockAcquiredDataKey} {
+		raw := lock.Data[key]
+		if raw == "" {
+			continue
+		}
+		stamp, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			continue
+		}
+		return time.Since(stamp) >= lceLockLease
+	}
+	return true
+}
+
+// lceStartLockHeartbeat renews the lease until the returned stop function is
+// called or the lock changes ownership.
+func lceStartLockHeartbeat(c client.Client, uid types.UID, owner string) func() {
+	stop := make(chan struct{})
+	var once sync.Once
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(lceLockHeartbeat)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				lock := &corev1.ConfigMap{}
+				err := c.Get(ctx, types.NamespacedName{
+					Name: lceLockConfigMap, Namespace: lceLockNamespace,
+				}, lock)
+				if apierrors.IsNotFound(err) {
+					cancel()
+					return
+				}
+				if err == nil {
+					if lock.UID != uid || lock.Data[lceLockOwnerKey] != owner {
+						cancel()
+						return
+					}
+					lock.Data[lceLockRenewKey] = time.Now().UTC().Format(time.RFC3339)
+					_ = c.Update(ctx, lock)
+				}
+				cancel()
+			}
+		}
+	}()
+	return func() {
+		once.Do(func() {
+			close(stop)
+			wg.Wait()
+		})
+	}
 }
 
 func lceReleaseLock(t *testing.T, c client.Client, uid types.UID, owner string, fail bool) {
@@ -176,7 +253,10 @@ func lceReleaseLock(t *testing.T, c client.Client, uid types.UID, owner string, 
 		report("live-run lock %s/%s changed ownership; leaving it alone", lceLockNamespace, lceLockConfigMap)
 		return
 	}
-	if err := c.Delete(ctx, lock, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
+	rv := lock.ResourceVersion
+	if err := c.Delete(ctx, lock, client.Preconditions{
+		UID: &uid, ResourceVersion: &rv,
+	}); err != nil && !apierrors.IsNotFound(err) {
 		report("delete live-run lock: %v", err)
 	}
 }

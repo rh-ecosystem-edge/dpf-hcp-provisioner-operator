@@ -134,16 +134,17 @@ func TestCustomerFlowLive(t *testing.T) {
 	// The lock is hub-wide because dpuHostMappingEnabled is cluster-scoped.
 	// Acquire it before any cleanup so a second invocation cannot touch the
 	// active run's fixtures or state.
-	lockUID, lockOwner := lceAcquireLock(t, cfg, c)
+	lockUID, lockOwner, stopHeartbeat := lceAcquireLock(t, cfg, c)
 	initialized := false
 	t.Cleanup(func() {
+		stopHeartbeat()
 		if !initialized {
 			lceReleaseLock(t, c, lockUID, lockOwner, false)
 			return
 		}
 		// Restore the snapshot before releasing the lock. If restoration fails,
 		// keep the lock so the explicit cleanup target can retry safely.
-		if lceRestoreState(t, cfg, c, false, false) {
+		if lceRestoreState(t, cfg, c, true, false) {
 			lceCleanupStale(t, cfg, c, false, false)
 			lceReleaseLock(t, c, lockUID, lockOwner, false)
 		}
