@@ -89,13 +89,27 @@ func NewDPUServiceTemplateManager(c client.Client, apiReader client.Reader, read
 }
 
 // EnsureTemplates creates or updates the three DPUServiceTemplate resources
-// (OVN, DTS, HBN) in the given namespace.
+// (OVN, DTS, HBN) in the given namespace when the installed DPF version is supported.
 func (m *DPUServiceTemplateManager) EnsureTemplates(ctx context.Context, namespace string, operatorConfig *common.OperatorConfig) error {
 	log := logf.FromContext(ctx).WithValues("namespace", namespace)
 
+	dpfVersion, supported, err := common.CheckInstalledDPFVersion(ctx, m.client)
+	if err != nil {
+		return err
+	}
+	if !supported {
+		log.Info("Skipping DPUServiceTemplate management because the installed DPF version is below the supported minimum",
+			"installed", dpfVersion, "minimum", common.MinimumSupportedDPFVersion)
+		return nil
+	}
+
 	log.Info("Ensuring DPUServiceTemplates")
 
-	dpuServiceTemplateValues, err := m.getDPUServiceTemplateValuesForCurrentDPF(ctx)
+	version, err := common.DPFMajorMinorFromVersion(dpfVersion)
+	if err != nil {
+		return fmt.Errorf("determining DPF major.minor version: %w", err)
+	}
+	dpuServiceTemplateValues, err := m.getDPUServiceTemplateValues(ctx, version)
 	if err != nil {
 		return fmt.Errorf("determining DPUServiceTemplate values: %w", err)
 	}
@@ -162,20 +176,6 @@ func (m *DPUServiceTemplateManager) DeleteTemplates(ctx context.Context, namespa
 
 	log.Info("DPUServiceTemplate cleanup complete")
 	return nil
-}
-
-// getDPUServiceTemplateValuesForCurrentDPF determines the running DPF major.minor version and
-// returns the matching template values with any user overrides applied.
-func (m *DPUServiceTemplateManager) getDPUServiceTemplateValuesForCurrentDPF(ctx context.Context) (*dpfdefaults.DPUServiceTemplateValues, error) {
-	dpfVersion, err := common.GetDPFVersion(ctx, m.client)
-	if err != nil {
-		return nil, fmt.Errorf("determining DPF version: %w", err)
-	}
-	version, err := common.DPFMajorMinorFromVersion(dpfVersion)
-	if err != nil {
-		return nil, err
-	}
-	return m.getDPUServiceTemplateValues(ctx, version)
 }
 
 func (m *DPUServiceTemplateManager) getDPUServiceTemplateValues(ctx context.Context, version string) (*dpfdefaults.DPUServiceTemplateValues, error) {

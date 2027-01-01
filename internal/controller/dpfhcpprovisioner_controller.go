@@ -106,6 +106,36 @@ const (
 // +kubebuilder:rbac:groups=provisioning.dpu.hcp.io,resources=dpfhcpprovisionerconfigs,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
 
+// enforceMinimumDPFVersion sets the DPFVersionSupported condition on cr and
+// returns the installed DPF version and whether it is below the minimum
+// supported version. A version that cannot be read or parsed is returned as an
+// error so the caller can retry.
+func (r *DPFHCPProvisionerReconciler) enforceMinimumDPFVersion(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner) (string, bool, error) {
+	version, supported, err := common.CheckInstalledDPFVersion(ctx, r.Client)
+	if err != nil {
+		return "", false, err
+	}
+	condition := metav1.Condition{
+		Type:               provisioningv1alpha1.DPFVersionSupported,
+		ObservedGeneration: cr.Generation,
+		LastTransitionTime: metav1.Now(),
+	}
+	if supported {
+		condition.Status = metav1.ConditionTrue
+		condition.Reason = provisioningv1alpha1.ReasonDPFVersionSupported
+		condition.Message = fmt.Sprintf("DPF version %s meets the minimum supported version %s", version, common.MinimumSupportedDPFVersion)
+	} else {
+		condition.Status = metav1.ConditionFalse
+		condition.Reason = provisioningv1alpha1.ReasonUnsupportedDPFVersion
+		condition.Message = fmt.Sprintf("DPF version %s is below the minimum supported version %s", version, common.MinimumSupportedDPFVersion)
+	}
+	changed := meta.SetStatusCondition(&cr.Status.Conditions, condition)
+	if !supported && changed && r.Recorder != nil {
+		r.Recorder.Event(cr, corev1.EventTypeWarning, provisioningv1alpha1.ReasonUnsupportedDPFVersion, condition.Message)
+	}
+	return version, !supported, nil
+}
+
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
 //
@@ -155,6 +185,30 @@ func (r *DPFHCPProvisionerReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		return ctrl.Result{Requeue: true}, nil
 	}
 
+	// Enforce the minimum supported DPF version before any feature that depends
+	// on the DPF API.
+	dpfVersion, unsupported, err := r.enforceMinimumDPFVersion(ctx, &cr)
+	if err != nil {
+		log.Error(err, "Failed to check the installed DPF version")
+		return ctrl.Result{}, err
+	}
+	if unsupported {
+		log.Info("Installed DPF version is below the minimum supported version; skipping reconciliation",
+			"minimum", common.MinimumSupportedDPFVersion)
+		r.computeReadyCondition(ctx, &cr)
+		r.updatePhaseFromConditions(ctx, &cr)
+		if err := r.Status().Update(ctx, &cr); err != nil {
+			log.Error(err, "Failed to update status for unsupported DPF version")
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{RequeueAfter: 5 * time.Minute}, nil
+	}
+
+	// The version condition may have just changed from False to True. Recompute
+	// the phase now so a stale Failed phase does not trigger phase-gated recovery
+	// paths such as the BlueField OCP layer image lookup.
+	r.updatePhaseFromConditions(ctx, &cr)
+
 	// Feature: DPUCluster Validation
 	log.V(1).Info("Running DPUCluster validation feature")
 	if result, err := r.DPUClusterValidator.ValidateDPUCluster(ctx, &cr); err != nil || result.RequeueAfter > 0 {
@@ -174,7 +228,7 @@ func (r *DPFHCPProvisionerReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	}
 
 	// Feature: BlueField OCP Layer Image Lookup
-	if result, err := r.lookupBlueFieldOCPLayerImage(ctx, &cr, operatorConfig); err != nil || result.RequeueAfter > 0 {
+	if result, err := r.lookupBlueFieldOCPLayerImage(ctx, &cr, operatorConfig, dpfVersion); err != nil || result.RequeueAfter > 0 {
 		return result, err
 	}
 
@@ -812,7 +866,7 @@ func conditionsEqual(oldConds, newConds []metav1.Condition) bool {
 // Skips lookup if machineOSURL is provided in the CR spec.
 // Runs lookup during initial creation/retry and ignition generation phases.
 // Skips during Provisioning/Ready to avoid false failures when old OCP versions are removed from registry.
-func (r *DPFHCPProvisionerReconciler) lookupBlueFieldOCPLayerImage(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner, operatorConfig *common.OperatorConfig) (ctrl.Result, error) {
+func (r *DPFHCPProvisionerReconciler) lookupBlueFieldOCPLayerImage(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner, operatorConfig *common.OperatorConfig, dpfVersion string) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
 	// Skip lookup if machineOSURL is provided directly
@@ -838,7 +892,7 @@ func (r *DPFHCPProvisionerReconciler) lookupBlueFieldOCPLayerImage(ctx context.C
 	r.ImageLookup.Repository = operatorConfig.BlueFieldOCPLayerRepo
 	if cr.Status.Phase == provisioningv1alpha1.PhasePending || cr.Status.Phase == provisioningv1alpha1.PhaseFailed || cr.Status.Phase == provisioningv1alpha1.PhaseGeneratingIgnition {
 		log.V(1).Info("Running BlueField OCP layer image lookup")
-		if result, err := r.ImageLookup.LookupBlueFieldOCPLayerImage(ctx, cr); err != nil || result.RequeueAfter > 0 {
+		if result, err := r.ImageLookup.LookupBlueFieldOCPLayerImage(ctx, cr, dpfVersion); err != nil || result.RequeueAfter > 0 {
 			return result, err
 		}
 	} else {
@@ -905,19 +959,13 @@ func (r *DPFHCPProvisionerReconciler) generateIgnition(ctx context.Context, cr *
 		return result, err
 	}
 
-	// When ignition generation fails, the IgnitionGenerator sets IgnitionConfigured=False
-	// and returns RequeueAfter (without error). In that case, recompute the phase so the
-	// CR transitions to Failed instead of staying in IgnitionGenerating indefinitely.
+	// Publish the ignition condition and derived status together before retrying.
 	if result.RequeueAfter > 0 {
-		ignConfigured := meta.FindStatusCondition(cr.Status.Conditions, provisioningv1alpha1.IgnitionConfigured)
-		if ignConfigured != nil && ignConfigured.Status == metav1.ConditionFalse {
-			r.updatePhaseFromConditions(ctx, cr)
-			// The IgnitionGenerator already persisted the IgnitionConfigured condition,
-			// but we need to persist the updated phase.
-			if statusErr := r.Status().Update(ctx, cr); statusErr != nil {
-				log.Error(statusErr, "Failed to update phase after ignition generation failure")
-				return ctrl.Result{}, statusErr
-			}
+		r.computeReadyCondition(ctx, cr)
+		r.updatePhaseFromConditions(ctx, cr)
+		if err := r.Status().Update(ctx, cr); err != nil {
+			log.Error(err, "Failed to update status for ignition retry")
+			return ctrl.Result{}, err
 		}
 	}
 
@@ -936,6 +984,32 @@ func (r *DPFHCPProvisionerReconciler) generateIgnition(ctx context.Context, cr *
 // TODO: Add additional requirement checks here as new features are implemented
 func (r *DPFHCPProvisionerReconciler) computeReadyCondition(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner) {
 	log := logf.FromContext(ctx)
+
+	dpfVersion := meta.FindStatusCondition(cr.Status.Conditions, provisioningv1alpha1.DPFVersionSupported)
+	if dpfVersion != nil && dpfVersion.Status == metav1.ConditionFalse {
+		meta.SetStatusCondition(&cr.Status.Conditions, metav1.Condition{
+			Type:               provisioningv1alpha1.Ready,
+			Status:             metav1.ConditionFalse,
+			Reason:             dpfVersion.Reason,
+			Message:            dpfVersion.Message,
+			ObservedGeneration: cr.Generation,
+		})
+		return
+	}
+
+	ignConfigured := meta.FindStatusCondition(cr.Status.Conditions, provisioningv1alpha1.IgnitionConfigured)
+	if ignConfigured != nil && ignConfigured.Status == metav1.ConditionFalse &&
+		ignConfigured.Reason == provisioningv1alpha1.ReasonIgnitionCredentialSyncPending &&
+		ignConfigured.ObservedGeneration == cr.Generation {
+		meta.SetStatusCondition(&cr.Status.Conditions, metav1.Condition{
+			Type:               provisioningv1alpha1.Ready,
+			Status:             metav1.ConditionFalse,
+			Reason:             "IgnitionNotConfigured",
+			Message:            "Waiting for HyperShift to sync the current ignition configuration",
+			ObservedGeneration: cr.Generation,
+		})
+		return
+	}
 
 	// MetalLB must be configured (if required)
 	// This is only required when exposing services through LoadBalancer
@@ -983,7 +1057,6 @@ func (r *DPFHCPProvisionerReconciler) computeReadyCondition(ctx context.Context,
 	}
 
 	// Ignition must be configured
-	ignConfigured := meta.FindStatusCondition(cr.Status.Conditions, provisioningv1alpha1.IgnitionConfigured)
 	if ignConfigured == nil || ignConfigured.Status != metav1.ConditionTrue ||
 		ignConfigured.ObservedGeneration != cr.Generation {
 		meta.SetStatusCondition(&cr.Status.Conditions, metav1.Condition{
@@ -1046,11 +1119,12 @@ func (r *DPFHCPProvisionerReconciler) updatePhaseFromConditions(ctx context.Cont
 		condType string
 		negative bool // true if ConditionTrue = bad, false if ConditionFalse = bad
 	}{
-		{"DPUClusterMissing", true},            // True = cluster missing = bad
-		{"ClusterTypeValid", false},            // False = type invalid = bad
-		{"DPUClusterInUse", true},              // True = cluster already in use = bad
-		{"SecretsValid", false},                // False = secrets invalid = bad
-		{"BlueFieldOCPLayerImageFound", false}, // False = OCP layer image not found = bad
+		{provisioningv1alpha1.DPFVersionSupported, false}, // False = installed DPF is too old
+		{"DPUClusterMissing", true},                       // True = cluster missing = bad
+		{"ClusterTypeValid", false},                       // False = type invalid = bad
+		{"DPUClusterInUse", true},                         // True = cluster already in use = bad
+		{"SecretsValid", false},                           // False = secrets invalid = bad
+		{"BlueFieldOCPLayerImageFound", false},            // False = OCP layer image not found = bad
 	}
 
 	// Check all validation conditions

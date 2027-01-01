@@ -145,7 +145,7 @@ func allPrereqs(ovnImage string) []client.Object {
 
 func allPrereqsWithRelease(ovnImage, releaseImage string) []client.Object {
 	return []client.Object{
-		newDPFOperatorConfig("26.4.0-f314aa17"),
+		newDPFOperatorConfig("30.0.0-f314aa17"),
 		newClusterVersion(releaseImage),
 		newPullSecret(),
 		newOVNDaemonSet(ovnImage),
@@ -388,7 +388,7 @@ var _ = Describe("DPUServiceTemplate Manager", func() {
 				ds.Status.UpdatedNumberScheduled = 0
 				ds.Status.NumberAvailable = 0
 
-				dpfConfig := newDPFOperatorConfig("26.4.0-f314aa17")
+				dpfConfig := newDPFOperatorConfig("30.0.0-f314aa17")
 				fakeClient = fake.NewClientBuilder().
 					WithScheme(scheme).
 					WithObjects(dpfConfig, newClusterVersion("quay.io/openshift-release-dev/ocp-release:4.19.0-ec.5"), newPullSecret(), ds).
@@ -603,7 +603,7 @@ var _ = Describe("DPUServiceTemplate Manager", func() {
 
 		Context("when OVN DaemonSet is missing", func() {
 			It("should return error", func() {
-				dpfConfig := newDPFOperatorConfig("26.4.0-f314aa17")
+				dpfConfig := newDPFOperatorConfig("30.0.0-f314aa17")
 
 				fakeClient = fake.NewClientBuilder().
 					WithScheme(scheme).
@@ -835,8 +835,8 @@ var _ = Describe("DPUServiceTemplate Manager", func() {
 	})
 
 	Describe("GetDefaultsForVersion", func() {
-		It("should return defaults for supported version 26.4", func() {
-			defaults, err := dpfdefaults.TemplateValues(context.Background(), "26.4")
+		It("should return defaults for supported version 30.0", func() {
+			defaults, err := dpfdefaults.TemplateValues(context.Background(), "30.0")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(defaults.OVN.ChartVersion).To(Equal("v26.4.1-ocp-release-v4.22"))
 			Expect(defaults.DTS.ChartVersion).To(Equal("1.25.5"))
@@ -845,11 +845,11 @@ var _ = Describe("DPUServiceTemplate Manager", func() {
 		})
 
 		It("should return embedded default for unknown DPF minors", func() {
-			defaults264, err := dpfdefaults.TemplateValues(context.Background(), "26.4")
+			defaults300, err := dpfdefaults.TemplateValues(context.Background(), "30.0")
 			Expect(err).NotTo(HaveOccurred())
-			defaults, err := dpfdefaults.TemplateValues(context.Background(), "26.12")
+			defaults, err := dpfdefaults.TemplateValues(context.Background(), "30.1")
 			Expect(err).NotTo(HaveOccurred())
-			Expect(*defaults).To(Equal(*defaults264))
+			Expect(*defaults).To(Equal(*defaults300))
 		})
 	})
 
@@ -943,6 +943,41 @@ var _ = Describe("DPUServiceTemplate Reconciler", func() {
 			Namespace: targetNamespace,
 		}, ovnTemplate)
 		Expect(err).NotTo(HaveOccurred())
+	})
+
+	It("should skip managing templates when the DPF version is below the minimum", func() {
+		prereqs := allPrereqs(x86OVNImage)
+		prereqs[0] = newDPFOperatorConfig("v29.12.0")
+		objects := append(prereqs,
+			newOperatorConfigCR(),
+			newTestDPUCluster(targetNamespace),
+			newTestProvisioner("test-provisioner", targetNamespace),
+			newTestDPUDeployment(deploymentName, targetNamespace),
+		)
+		fakeClient = fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(objects...).
+			WithStatusSubresource(prereqs[0]).
+			Build()
+		reconciler = &dpuservicetemplate.DPUServiceTemplateReconciler{
+			Client: fakeClient,
+			Scheme: scheme,
+			Manager: dpuservicetemplate.NewDPUServiceTemplateManager(
+				fakeClient, fakeClient, &fakeReleaseImageReader{image: arm64OVNImage}, testOperatorNamespace,
+			),
+		}
+
+		_, err := reconciler.Reconcile(ctx, ctrl.Request{
+			NamespacedName: types.NamespacedName{Name: targetNamespace},
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		ovnTemplate := &dpuservicev1alpha1.DPUServiceTemplate{}
+		err = fakeClient.Get(ctx, types.NamespacedName{
+			Name:      "ovn",
+			Namespace: targetNamespace,
+		}, ovnTemplate)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
 	})
 
 	It("should delete DPUServiceTemplates when the no DPUDeployment exists", func() {

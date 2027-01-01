@@ -36,9 +36,9 @@ upgrade, hosted clusters will temporarily run a newer version than DPF
 expects — this is generally safe but you should not remain in this state
 indefinitely.
 
-- **DPF HCP Provisioner** is released per DPF version and supports the current
-and immediately previous DPF version. Always upgrade to the matching
-provisioner version before upgrading DPF.
+- **DPF HCP Provisioner** requires DPF 30.0 or newer. The operator refuses to
+reconcile provisioners while an older DPF is installed and reports it in the
+`DPFVersionSupported` condition.
 
 - **HyperShift / MCE** does not support a newer hosted cluster version until
 MCE itself is upgraded to the corresponding release. Upgrade MCE after
@@ -58,6 +58,25 @@ Upgrades **must** follow this sequence:
 4. Upgrade your hosted clusters
 5. Upgrade DPF
 6. Upgrade DPUs on your hosted clusters
+
+### Upgrading from DPF older than 30.0
+
+The DPF HCP Provisioner version that requires DPF 30.0 cannot reconcile while
+the installed DPF version is older than 30.0, so it cannot perform the
+hosted-cluster upgrade in step 4. For this transition only, use the existing
+provisioner to upgrade the hosted clusters before upgrading the provisioner:
+
+1. Upgrade the management cluster.
+2. Upgrade MCE.
+3. Upgrade your hosted clusters using the existing provisioner.
+4. Upgrade the provisioner. It reports `DPFVersionSupported=False` and pauses
+   reconciliation until DPF is upgraded.
+5. Upgrade DPF to 30.0 or newer. The provisioner resumes reconciliation
+   automatically.
+6. Upgrade DPUs on your hosted clusters.
+
+The hosted control planes must still be upgraded before DPF. For upgrades
+between DPF 30.0 and later versions, use the normal order above.
 
 ## Management Cluster Upgrade
 

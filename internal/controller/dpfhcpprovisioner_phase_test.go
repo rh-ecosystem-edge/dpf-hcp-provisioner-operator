@@ -992,6 +992,58 @@ var _ = Describe("DPFHCPProvisioner Phase Transitions", func() {
 	})
 })
 
+var _ = DescribeTable("Publishing provisioner status before an ignition retry",
+	func(objects []client.Object, reason string, delay time.Duration, phase provisioningv1alpha1.DPFHCPProvisionerPhase) {
+		ctx := context.Background()
+		cr := &provisioningv1alpha1.DPFHCPProvisioner{
+			ObjectMeta: metav1.ObjectMeta{Name: "cluster", Namespace: "clusters", Generation: 1},
+			Spec: provisioningv1alpha1.DPFHCPProvisionerSpec{
+				PullSecretRef:   corev1.LocalObjectReference{Name: "pull-secret"},
+				SSHKeySecretRef: corev1.LocalObjectReference{Name: "ssh-key"},
+			},
+			Status: provisioningv1alpha1.DPFHCPProvisionerStatus{
+				Phase:            provisioningv1alpha1.PhaseGeneratingIgnition,
+				HostedClusterRef: &corev1.ObjectReference{Name: "cluster", Namespace: "clusters"},
+			},
+		}
+		for _, condition := range []string{
+			provisioningv1alpha1.HostedClusterAvailable, provisioningv1alpha1.KubeConfigInjected, provisioningv1alpha1.Ready,
+		} {
+			meta.SetStatusCondition(&cr.Status.Conditions, metav1.Condition{
+				Type: condition, Status: metav1.ConditionTrue, Reason: "AsExpected", ObservedGeneration: cr.Generation,
+			})
+		}
+
+		scheme := runtime.NewScheme()
+		Expect(provisioningv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		Expect(hyperv1.AddToScheme(scheme)).To(Succeed())
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cr).
+			WithObjects(objects...).WithStatusSubresource(cr).Build()
+		recorder := record.NewFakeRecorder(10)
+		r := &DPFHCPProvisionerReconciler{
+			Client: fakeClient, IgnitionGenerator: ignitiongenerator.NewIgnitionGenerator(fakeClient, scheme, recorder),
+		}
+
+		result, err := r.generateIgnition(ctx, cr)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(delay))
+
+		updated := &provisioningv1alpha1.DPFHCPProvisioner{}
+		Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(cr), updated)).To(Succeed())
+		Expect(updated.Status.Phase).To(Equal(phase))
+		Expect(meta.FindStatusCondition(updated.Status.Conditions, provisioningv1alpha1.IgnitionConfigured)).
+			To(HaveField("Reason", reason))
+		Expect(meta.IsStatusConditionFalse(updated.Status.Conditions, provisioningv1alpha1.Ready)).To(BeTrue())
+	},
+	Entry("generation fails when the ignition CA secret is missing", []client.Object{},
+		provisioningv1alpha1.ReasonIgnitionGenerationFailed, 30*time.Second, provisioningv1alpha1.PhaseFailed),
+	Entry("credential sync is pending while the HostedCluster is missing", []client.Object{&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "ignition-server-ca-cert", Namespace: "clusters-cluster"},
+		Data:       map[string][]byte{"tls.crt": []byte("test CA")},
+	}}, provisioningv1alpha1.ReasonIgnitionCredentialSyncPending, 10*time.Second, provisioningv1alpha1.PhaseGeneratingIgnition),
+)
+
 var _ = Describe("handleUpgrade", func() {
 	const (
 		oldImage       = "quay.io/openshift-release-dev/ocp-release:4.18.0-multi"
