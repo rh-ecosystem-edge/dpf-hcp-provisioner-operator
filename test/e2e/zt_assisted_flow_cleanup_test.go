@@ -286,6 +286,7 @@ func cleanupZTAssistedFlowNamespacedObjects(
 	if !ztAssistedFlowNamespaceMatches(ctx, c, namespace, namespaceUID, report) {
 		return
 	}
+	var objects []client.Object
 	for _, gvk := range []schema.GroupVersionKind{
 		ztAssistedFlowBMHGVK,
 		ztAssistedFlowHFCGVK,
@@ -299,7 +300,15 @@ func cleanupZTAssistedFlowNamespacedObjects(
 			continue
 		}
 		for i := range list.Items {
-			stripAndDeleteZTAssistedFlowObject(ctx, c, &list.Items[i], report)
+			objects = append(objects, &list.Items[i])
 		}
+	}
+	// The namespace may have been replaced while the child lists were read.
+	// Recheck before deleting anything from the replacement namespace.
+	if !ztAssistedFlowNamespaceMatches(ctx, c, namespace, namespaceUID, report) {
+		return
+	}
+	for _, obj := range objects {
+		stripAndDeleteZTAssistedFlowObject(ctx, c, obj, report)
 	}
 }

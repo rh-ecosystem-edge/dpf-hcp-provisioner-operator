@@ -527,7 +527,9 @@ func testFirmwareFallbackAndAmbiguity(cfg ztAssistedFlowConfig, c client.Client)
 // firmwareObservedSerial and firmwareComponent build the serial variants
 // from a run-scoped base. The base keeps the MT2437600N0P prefix from the
 // test plan, but the run suffix keeps the synthetic inventory from colliding
-// with the real BMH on the lab hub that publishes MT2437600N0P.
+// with the real BMH on the lab hub that publishes MT2437600N0P. The
+// resourceID variant also carries that suffix so overlapping runs cannot
+// collide on the same synthetic host.
 func firmwareObservedSerial(base, variant string) string {
 	switch variant {
 	case "lower":
@@ -535,7 +537,7 @@ func firmwareObservedSerial(base, variant string) string {
 	case "padded":
 		return " " + base + " "
 	case "resourceID":
-		return "NIC.Integrated.1-1-1"
+		return "NIC.Integrated.1-1-1-" + base
 	default:
 		return base
 	}
@@ -554,7 +556,7 @@ func firmwareComponent(base, variant string) string {
 	case "partial":
 		return "nic:MT2437600N0"
 	case "resourceID":
-		return "nic:NIC.Integrated.1-1-1"
+		return "nic:NIC.Integrated.1-1-1-" + base
 	default:
 		return "nic:" + base
 	}

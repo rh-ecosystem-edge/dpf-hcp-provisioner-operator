@@ -1096,7 +1096,10 @@ func TestMappingIsIdempotent(t *testing.T) {
 func TestMappingLeavesAConflictingRowAlone(t *testing.T) {
 	wrong := staleMapping(testDPFNamespace, testDeviceName)
 	wrong.Spec = operatorv1alpha1.DPUHostMappingSpec{DPUDeviceName: "another-device"}
-	r, c := newReconciler(t, append(fixtureObjects(defaultFixture()), wrong)...)
+	otherDevice := &provisioningv1alpha1.DPUDevice{ObjectMeta: metav1.ObjectMeta{
+		Name: "another-device", Namespace: testDPFNamespace,
+	}}
+	r, c := newReconciler(t, append(fixtureObjects(defaultFixture()), wrong, otherDevice)...)
 
 	reconcileMapping(t, r)
 	obj := findMapping(t, c, testDeviceName)
@@ -1107,7 +1110,30 @@ func TestMappingLeavesAConflictingRowAlone(t *testing.T) {
 		t.Fatalf("the controller adopted the conflicting object: %#v", obj)
 	}
 
-	deleteObject(t, c, obj)
+	// Deleting the device whose name the conflicting mapping occupies must not
+	// delete it while the device named by its immutable spec still exists.
+	deleteObject(t, c, &provisioningv1alpha1.DPUDevice{ObjectMeta: metav1.ObjectMeta{
+		Name: testDeviceName, Namespace: testDPFNamespace,
+	}})
+	reconcileMapping(t, r)
+	obj = findMapping(t, c, testDeviceName)
+	if obj == nil || obj.Spec.DPUDeviceName != "another-device" {
+		t.Fatalf("row = %#v, want the conflicting object preserved", obj)
+	}
+
+	deleteObject(t, c, otherDevice)
+	reconcileMapping(t, r)
+	if obj := findMapping(t, c, testDeviceName); obj != nil {
+		t.Fatalf("row = %#v, want the conflict removed after its device is gone", obj)
+	}
+
+	// Recreate the device and verify the controller writes the correct row.
+	recreated := &provisioningv1alpha1.DPUDevice{ObjectMeta: metav1.ObjectMeta{
+		Name: testDeviceName, Namespace: testDPFNamespace,
+	}}
+	if err := c.Create(context.Background(), recreated); err != nil {
+		t.Fatal(err)
+	}
 	reconcileMapping(t, r)
 	obj = findMapping(t, c, testDeviceName)
 	if obj == nil || obj.Spec.DPUDeviceName != testDeviceName {

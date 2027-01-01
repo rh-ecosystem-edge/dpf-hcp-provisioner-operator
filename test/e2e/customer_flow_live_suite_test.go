@@ -131,6 +131,13 @@ func TestCustomerFlowLive(t *testing.T) {
 	lceRequireOptIn(t)
 	cfg := lceLoadConfig(t)
 	c := lceNewClient(t)
+	// The lock is hub-wide because dpuHostMappingEnabled is cluster-scoped.
+	// Acquire it before any cleanup so a second invocation cannot touch the
+	// active run's fixtures or state.
+	lceAcquireLock(t, cfg, c)
+	t.Cleanup(func() {
+		lceReleaseLock(t, cfg, c, false, false)
+	})
 	// Only touch this run's objects. A second live invocation must not delete
 	// another active run's fixtures; use the explicit cleanup target for that.
 	lceCleanupStale(t, cfg, c, false, false)

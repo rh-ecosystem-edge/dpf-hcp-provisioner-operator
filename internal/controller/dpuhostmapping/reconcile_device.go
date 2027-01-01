@@ -117,6 +117,21 @@ func (r *Reconciler) deleteMapping(ctx context.Context, key types.NamespacedName
 	if err := r.Get(ctx, key, &obj); err != nil {
 		return client.IgnoreNotFound(err)
 	}
+	// A same-name object with a different immutable device identity is not
+	// ours to delete while that device still exists. Leave it for the device
+	// it names; the orphan path below still removes it if that device is gone.
+	if obj.Spec.DPUDeviceName != "" && obj.Spec.DPUDeviceName != key.Name {
+		var device provisioningv1alpha1.DPUDevice
+		err := r.Get(ctx, types.NamespacedName{
+			Namespace: key.Namespace, Name: obj.Spec.DPUDeviceName,
+		}, &device)
+		if err == nil {
+			return nil
+		}
+		if !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
 	return client.IgnoreNotFound(r.Delete(ctx, &obj, client.Preconditions{UID: &obj.UID}))
 }
 

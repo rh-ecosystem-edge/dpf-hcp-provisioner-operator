@@ -19,7 +19,11 @@ import (
 	operatorv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
 )
 
-const lceStateConfigMap = "e2e-cust-state"
+const (
+	lceStateConfigMap = "e2e-cust-state"
+	lceLockConfigMap  = "e2e-cust-live-lock"
+	lceLockNamespace  = "kube-system"
+)
 
 type lceOriginalState struct {
 	wasSet bool
@@ -30,6 +34,7 @@ func TestCustomerFlowCleanup(t *testing.T) {
 	lceRequireCleanupOptIn(t)
 	cfg := lceLoadConfig(t)
 	c := lceNewClient(t)
+	defer lceReleaseLock(t, cfg, c, true, true)
 	// Restore the feature flag first so a cleanup timeout cannot leave it changed.
 	lceRestoreState(t, cfg, c, true, true)
 	lceCleanupStale(t, cfg, c, true, true)
@@ -41,6 +46,73 @@ func lceReport(t *testing.T, fail bool) func(string, ...any) {
 		return func(format string, args ...any) { t.Errorf(format, args...) }
 	}
 	return func(format string, args ...any) { t.Logf(format, args...) }
+}
+
+// lceAcquireLock serializes live runs across the whole hub. The feature flag is
+// cluster-scoped, so a per-DPF-namespace state ConfigMap is not enough. The
+// lock lives in kube-system and is released by the owning run or by the
+// explicit cleanup target.
+func lceAcquireLock(t *testing.T, cfg lceConfig, c client.Client) {
+	t.Helper()
+	ctx := context.Background()
+	lock := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      lceLockConfigMap,
+			Namespace: lceLockNamespace,
+			Labels:    map[string]string{lceSuiteLabel: lceSuiteValue},
+		},
+		Data: map[string]string{
+			lceRunLabel: cfg.runID,
+			"acquired":  time.Now().UTC().Format(time.RFC3339),
+		},
+	}
+	err := c.Create(ctx, lock)
+	if err == nil {
+		return
+	}
+	if !apierrors.IsAlreadyExists(err) {
+		t.Fatalf("acquire live-run lock: %v", err)
+	}
+	existing := &corev1.ConfigMap{}
+	if getErr := c.Get(ctx, types.NamespacedName{
+		Name: lceLockConfigMap, Namespace: lceLockNamespace,
+	}, existing); getErr != nil {
+		t.Fatalf("get live-run lock: %v", getErr)
+	}
+	if existing.Labels[lceSuiteLabel] != lceSuiteValue {
+		t.Fatalf("ConfigMap %s/%s exists and is not owned by this suite",
+			lceLockNamespace, lceLockConfigMap)
+	}
+	t.Fatalf("another live run (%s) is active; run make test-e2e-live-cleanup after it finishes",
+		existing.Data[lceRunLabel])
+}
+
+func lceReleaseLock(t *testing.T, cfg lceConfig, c client.Client, allRuns, fail bool) {
+	t.Helper()
+	report := lceReport(t, fail)
+	ctx := context.Background()
+	lock := &corev1.ConfigMap{}
+	if err := c.Get(ctx, types.NamespacedName{
+		Name: lceLockConfigMap, Namespace: lceLockNamespace,
+	}, lock); err != nil {
+		if !apierrors.IsNotFound(err) {
+			report("get live-run lock: %v", err)
+		}
+		return
+	}
+	if lock.Labels[lceSuiteLabel] != lceSuiteValue {
+		report("live-run lock %s/%s is not owned by this suite", lceLockNamespace, lceLockConfigMap)
+		return
+	}
+	if !allRuns && lock.Data[lceRunLabel] != cfg.runID {
+		report("live-run lock belongs to run %s, not %s; leaving it alone",
+			lock.Data[lceRunLabel], cfg.runID)
+		return
+	}
+	uid := lock.UID
+	if err := c.Delete(ctx, lock, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
+		report("delete live-run lock: %v", err)
+	}
 }
 
 // lceCleanupStale removes objects left by interrupted runs. With allRuns it
@@ -254,12 +326,13 @@ func lceCleanupNamespacedObjects(
 	if !lceNamespaceMatches(t, ctx, c, namespace, namespaceUID, report) {
 		return
 	}
+	var objects []client.Object
 	bmhs := &bmov1alpha1.BareMetalHostList{}
 	if err := c.List(ctx, bmhs, client.InNamespace(namespace)); err != nil {
 		report("list BMHs in %s: %v", namespace, err)
 	} else {
 		for i := range bmhs.Items {
-			lceStripAndDelete(t, ctx, c, &bmhs.Items[i], report)
+			objects = append(objects, &bmhs.Items[i])
 		}
 	}
 	hfcs := &bmov1alpha1.HostFirmwareComponentsList{}
@@ -267,7 +340,7 @@ func lceCleanupNamespacedObjects(
 		report("list HFCs in %s: %v", namespace, err)
 	} else {
 		for i := range hfcs.Items {
-			lceStripAndDelete(t, ctx, c, &hfcs.Items[i], report)
+			objects = append(objects, &hfcs.Items[i])
 		}
 	}
 	for _, kind := range []string{"AgentList", "MachineList"} {
@@ -282,8 +355,16 @@ func lceCleanupNamespacedObjects(
 			continue
 		}
 		for i := range list.Items {
-			lceStripAndDelete(t, ctx, c, &list.Items[i], report)
+			objects = append(objects, &list.Items[i])
 		}
+	}
+	// The namespace may have been replaced while the child lists were read.
+	// Recheck before deleting anything from the replacement namespace.
+	if !lceNamespaceMatches(t, ctx, c, namespace, namespaceUID, report) {
+		return
+	}
+	for _, obj := range objects {
+		lceStripAndDelete(t, ctx, c, obj, report)
 	}
 }
 

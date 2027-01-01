@@ -65,9 +65,11 @@ apply-crds-for-e2e: generate-crds-for-e2e ## [E2E] Generate and install external
 .PHONY: apply-host-reboot-crds-for-e2e
 apply-host-reboot-crds-for-e2e: ## [E2E] Install or refresh stub CRDs for the host-mapping suite.
 	@set -e; for crd in test/e2e/manifests/host-reboot-crds/*.yaml; do \
-		uid=$$($(KUBECTL) get -f "$$crd" --ignore-not-found -o jsonpath='{.metadata.uid}') || { \
+		identity=$$($(KUBECTL) get -f "$$crd" --ignore-not-found \
+			-o jsonpath='{.metadata.uid}{" "}{.metadata.resourceVersion}') || { \
 			echo "Failed to query $$crd"; exit 1; \
 		}; \
+		uid=$${identity%% *}; rv=$${identity#* }; \
 		if [ -z "$$uid" ]; then \
 			$(KUBECTL) create -f "$$crd"; \
 			continue; \
@@ -84,7 +86,18 @@ apply-host-reboot-crds-for-e2e: ## [E2E] Install or refresh stub CRDs for the ho
 			exit 1; \
 		fi; \
 		echo "Kind: refreshing test-owned stub $$crd"; \
-		$(KUBECTL) apply -f "$$crd"; \
+		tmp=$$(mktemp); \
+		awk -v uid="$$uid" -v rv="$$rv" '\
+			/^metadata:/ { \
+				print; \
+				printf "  uid: %s\n", uid; \
+				printf "  resourceVersion: \"%s\"\n", rv; \
+				next; \
+			} \
+			{ print } \
+		' "$$crd" > "$$tmp"; \
+		$(KUBECTL) replace -f "$$tmp"; \
+		rm -f "$$tmp"; \
 	done
 	$(KUBECTL) wait --for=condition=Established -f test/e2e/manifests/host-reboot-crds/ --timeout=60s
 

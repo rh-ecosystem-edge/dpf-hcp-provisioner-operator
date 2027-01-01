@@ -34,13 +34,16 @@ import (
 // association, Metal3 firmware inventory fallback, dependency updates and the
 // feature flag. Kind only: it installs stub BMH/HFC/Agent/CAPI CRDs.
 var _ = Describe("Host reboot E2E", Ordered, func() {
+	var active bool
+
 	BeforeAll(func() {
 		if testingOnOCP {
 			Skip("Host reboot tests require Kind — they install stub BMH, HFC, Agent and CAPI CRDs")
 		}
 
-		By("verifying host-mapping CRD versions and status endpoints")
-		verifyHostMappingCRDs()
+		By("verifying host-mapping CRDs are test-owned and compatible")
+		verifyHostMappingCRDsOwned()
+		active = true
 
 		By("removing leftovers from a previous run")
 		hrCleanup()
@@ -62,7 +65,7 @@ var _ = Describe("Host reboot E2E", Ordered, func() {
 	})
 
 	AfterAll(func() {
-		if testingOnOCP {
+		if testingOnOCP || !active {
 			return
 		}
 		By("restoring the host mapping feature flag")

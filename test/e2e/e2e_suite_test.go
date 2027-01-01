@@ -107,16 +107,28 @@ func imageDigest(image string) string {
 
 func verifyHostMappingCRDs() {
 	GinkgoHelper()
-	verifyHostMappingCRD("baremetalhosts.metal3.io", ztAssistedFlowBMHGVK, false)
-	verifyHostMappingCRD("hostfirmwarecomponents.metal3.io", ztAssistedFlowHFCGVK, true)
-	verifyHostMappingCRD("agents.agent-install.openshift.io", ztAssistedFlowAgentGVK, false)
-	verifyHostMappingCRD("machines.cluster.x-k8s.io", ztAssistedFlowMachineGVK, true)
+	verifyHostMappingCRDsWithOwnership(false)
+}
+
+func verifyHostMappingCRDsOwned() {
+	GinkgoHelper()
+	verifyHostMappingCRDsWithOwnership(true)
+}
+
+func verifyHostMappingCRDsWithOwnership(requireTestOwned bool) {
+	GinkgoHelper()
+	verifyHostMappingCRD("baremetalhosts.metal3.io", ztAssistedFlowBMHGVK, false, requireTestOwned)
+	verifyHostMappingCRD("hostfirmwarecomponents.metal3.io", ztAssistedFlowHFCGVK, true, requireTestOwned)
+	verifyHostMappingCRD("agents.agent-install.openshift.io", ztAssistedFlowAgentGVK, false, requireTestOwned)
+	verifyHostMappingCRD("machines.cluster.x-k8s.io", ztAssistedFlowMachineGVK, true, requireTestOwned)
 }
 
 // verifyHostMappingCRD checks the served version and, for CRDs whose status the
 // suite writes, the status subresource. Existing OCP CRDs are never modified,
 // so an incompatible pre-existing CRD must fail before the operator starts.
-func verifyHostMappingCRD(name string, gvk schema.GroupVersionKind, requireStatus bool) {
+func verifyHostMappingCRD(
+	name string, gvk schema.GroupVersionKind, requireStatus, requireTestOwned bool,
+) {
 	GinkgoHelper()
 	crd := &unstructured.Unstructured{}
 	crd.SetGroupVersionKind(schema.GroupVersionKind{
@@ -124,6 +136,10 @@ func verifyHostMappingCRD(name string, gvk schema.GroupVersionKind, requireStatu
 	})
 	Expect(k8sClient.Get(context.Background(), client.ObjectKey{Name: name}, crd)).To(
 		Succeed(), "get CRD %s", name)
+	if requireTestOwned {
+		Expect(crd.GetLabels()["e2e-test-owned"]).To(Equal(ztAssistedFlowTrue),
+			"CRD %s is not owned by the e2e suite", name)
+	}
 
 	versions, found, err := unstructured.NestedSlice(crd.Object, "spec", "versions")
 	Expect(err).NotTo(HaveOccurred(), "read CRD %s versions", name)
