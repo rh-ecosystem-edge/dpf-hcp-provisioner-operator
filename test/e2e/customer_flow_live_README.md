@@ -28,8 +28,10 @@ Cleanup runs through `t.Cleanup` on success and failure, including finalizer
 removal for test objects. Object names use the `e2e-cust-<run>-` prefix, and
 objects carry the `e2e-cust-suite=customer-flow` label. Startup and per-test
 cleanup only touch the current run, so a second live invocation cannot delete
-another active run's fixtures. The cleanup-only target removes all runs' objects
-and restores the feature flag; run it only when no live test is active.
+another active run's fixtures. The state ConfigMap records the owning run, and
+a second live invocation refuses to start until that run finishes or the
+cleanup-only target clears the state. The cleanup-only target removes all runs'
+objects and restores the feature flag; run it only when no live test is active.
 
 The original `DPFHCPProvisionerConfig/default` `dpuHostMappingEnabled` value is
 stored in a labeled ConfigMap in the DPF namespace, so an interrupted run can

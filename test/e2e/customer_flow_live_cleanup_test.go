@@ -260,6 +260,10 @@ func lceInitState(t *testing.T, cfg lceConfig, c client.Client) {
 		if state.Labels[lceSuiteLabel] != lceSuiteValue {
 			t.Fatalf("state ConfigMap %s is not owned by this suite", lceStateConfigMap)
 		}
+		if state.Labels[lceRunLabel] != cfg.runID {
+			t.Fatalf("another live run (%s) is active; run make test-e2e-live-cleanup after it finishes",
+				state.Labels[lceRunLabel])
+		}
 		if _, ok := state.Data["wasSet"]; !ok {
 			t.Fatalf("state ConfigMap %s is missing wasSet", lceStateConfigMap)
 		}
@@ -283,7 +287,10 @@ func lceInitState(t *testing.T, cfg lceConfig, c client.Client) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      lceStateConfigMap,
 			Namespace: cfg.dpfNamespace,
-			Labels:    map[string]string{lceSuiteLabel: lceSuiteValue},
+			Labels: map[string]string{
+				lceSuiteLabel: lceSuiteValue,
+				lceRunLabel:   cfg.runID,
+			},
 		},
 		Data: map[string]string{
 			"wasSet": strconv.FormatBool(original.wasSet),

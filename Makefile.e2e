@@ -76,7 +76,7 @@ apply-host-reboot-crds-for-e2e: ## [E2E] Install or refresh stub CRDs for the ho
 			echo "$$crd already exists, leaving it untouched"; \
 			continue; \
 		fi; \
-		owned=$$($(KUBECTL) get -f "$$crd" -o go-template='{{index .metadata.labels "e2e-test-owned"}}') || { \
+		owned=$$($(KUBECTL) get -f "$$crd" -o go-template='{{if .metadata.labels}}{{index .metadata.labels "e2e-test-owned"}}{{end}}') || { \
 			echo "Failed to read ownership label on $$crd"; exit 1; \
 		}; \
 		if [ "$$owned" != "true" ]; then \
