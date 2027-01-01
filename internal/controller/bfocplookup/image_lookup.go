@@ -88,7 +88,7 @@ func NewImageLookup(c client.Client, recorder record.EventRecorder) *ImageLookup
 // It extracts the OCP version from the ocpReleaseImage, resolves the DOCA version for
 // the installed DPF version, queries the container registry for a tag matching both,
 // and updates the CR status with the found image reference.
-func (r *ImageLookup) LookupBlueFieldOCPLayerImage(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner) (ctrl.Result, error) {
+func (r *ImageLookup) LookupBlueFieldOCPLayerImage(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner, dpfVersion string) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 	logger = logger.WithValues("feature", "bluefield-ocp-layer-lookup")
 
@@ -138,7 +138,7 @@ func (r *ImageLookup) LookupBlueFieldOCPLayerImage(ctx context.Context, cr *prov
 	}
 	logger.V(1).Info("Extracted OCP version", "version", version)
 
-	docaMajorMinor, err := r.docaVersion(ctx)
+	docaMajorMinor, err := r.docaVersion(ctx, dpfVersion)
 	if err != nil {
 		logger.Error(err, "Failed to resolve the DOCA version for the installed DPF version")
 		return r.handleTransientError(ctx, cr, &DPFVersionError{Err: err})
@@ -174,14 +174,10 @@ func (r *ImageLookup) LookupBlueFieldOCPLayerImage(ctx context.Context, cr *prov
 	return r.updateStatusOnSuccess(ctx, cr, blueFieldOCPLayerImage, version)
 }
 
-// docaVersion returns the DOCA major.minor for the installed DPF version, read
-// from DPFOperatorConfig. Unknown DPF versions (e.g. DPF main) get the DOCA
-// version of the default row in the dpfdefaults table.
-func (r *ImageLookup) docaVersion(ctx context.Context) (string, error) {
-	dpfVersion, err := common.GetDPFVersion(ctx, r.Client)
-	if err != nil {
-		return "", err
-	}
+// docaVersion returns the DOCA major.minor for the given DPF version. Unknown
+// DPF versions (e.g. DPF main) get the DOCA version of the default row in the
+// dpfdefaults table.
+func (r *ImageLookup) docaVersion(ctx context.Context, dpfVersion string) (string, error) {
 	dpfMajorMinor, err := common.DPFMajorMinorFromVersion(dpfVersion)
 	if err != nil {
 		return "", err

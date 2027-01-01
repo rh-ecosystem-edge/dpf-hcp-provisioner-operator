@@ -37,25 +37,26 @@ import (
 	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/controller/secrets"
 )
 
-func dpfVersionClient(t *testing.T, version *string) client.Client {
+func dpfOperatorScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 
 	scheme := runtime.NewScheme()
 	if err := operatorv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatalf("adding DPF operator types to scheme: %v", err)
 	}
+	return scheme
+}
 
-	builder := fake.NewClientBuilder().WithScheme(scheme)
-	if version != nil {
-		builder = builder.WithObjects(&operatorv1alpha1.DPFOperatorConfig{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "dpfoperatorconfig",
-				Namespace: "dpf-operator-system",
-			},
-			Status: operatorv1alpha1.DPFOperatorConfigStatus{Version: version},
-		})
-	}
-	return builder.Build()
+func dpfVersionClient(t *testing.T, version *string) client.Client {
+	t.Helper()
+
+	return fake.NewClientBuilder().WithScheme(dpfOperatorScheme(t)).WithObjects(&operatorv1alpha1.DPFOperatorConfig{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "dpfoperatorconfig",
+			Namespace: "dpf-operator-system",
+		},
+		Status: operatorv1alpha1.DPFOperatorConfigStatus{Version: version},
+	}).Build()
 }
 
 func dpfVersionGateClient(t *testing.T, version string, objects ...client.Object) client.Client {
@@ -135,9 +136,12 @@ func TestEnforceMinimumDPFVersion(t *testing.T) {
 			cr := &provisioningv1alpha1.DPFHCPProvisioner{}
 			cr.Generation = 3
 
-			unsupported, err := r.enforceMinimumDPFVersion(context.Background(), cr)
+			gotVersion, unsupported, err := r.enforceMinimumDPFVersion(context.Background(), cr)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
+			}
+			if gotVersion != tc.version {
+				t.Fatalf("version = %q, want %q", gotVersion, tc.version)
 			}
 			if unsupported != tc.wantUnsupported {
 				t.Fatalf("unsupported = %t, want %t", unsupported, tc.wantUnsupported)
@@ -161,15 +165,31 @@ func TestEnforceMinimumDPFVersion(t *testing.T) {
 }
 
 func TestEnforceMinimumDPFVersionReadError(t *testing.T) {
-	r := &DPFHCPProvisionerReconciler{Client: dpfVersionClient(t, nil)}
-	cr := &provisioningv1alpha1.DPFHCPProvisioner{}
+	for _, tc := range []struct {
+		name   string
+		client client.Client
+	}{
+		{
+			name:   "no DPFOperatorConfig",
+			client: fake.NewClientBuilder().WithScheme(dpfOperatorScheme(t)).Build(),
+		},
+		{
+			name:   "status.version not set",
+			client: dpfVersionClient(t, nil),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &DPFHCPProvisionerReconciler{Client: tc.client}
+			cr := &provisioningv1alpha1.DPFHCPProvisioner{}
 
-	unsupported, err := r.enforceMinimumDPFVersion(context.Background(), cr)
-	if err == nil {
-		t.Fatal("expected an error when the version cannot be read")
-	}
-	if unsupported {
-		t.Fatal("a read error must not be reported as an unsupported version")
+			_, unsupported, err := r.enforceMinimumDPFVersion(context.Background(), cr)
+			if err == nil {
+				t.Fatal("expected an error when the version cannot be read")
+			}
+			if unsupported {
+				t.Fatal("a read error must not be reported as an unsupported version")
+			}
+		})
 	}
 }
 
@@ -178,7 +198,7 @@ func TestEnforceMinimumDPFVersionUnparseable(t *testing.T) {
 	r := &DPFHCPProvisionerReconciler{Client: dpfVersionClient(t, &version)}
 	cr := &provisioningv1alpha1.DPFHCPProvisioner{}
 
-	unsupported, err := r.enforceMinimumDPFVersion(context.Background(), cr)
+	_, unsupported, err := r.enforceMinimumDPFVersion(context.Background(), cr)
 	if err == nil {
 		t.Fatal("expected an error when the version cannot be parsed")
 	}

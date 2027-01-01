@@ -82,7 +82,7 @@ type versionEntry struct {
 	HBN         HBNTemplateValues `json:"hbn"`
 }
 
-// byMajorMinor maps DPF major.minor versions (e.g. "30.0") to their row.
+// byMajorMinor maps DPF major.minor versions (e.g. "99.9") to their row.
 // When a new DPF version is released, add an entry to dpfversions.json and
 // keep "default" pointing at the values to use for versions without one.
 var byMajorMinor map[string]versionEntry

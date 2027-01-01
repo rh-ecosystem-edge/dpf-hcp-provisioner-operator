@@ -30,10 +30,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/record"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	operatorv1alpha1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
 )
 
@@ -150,21 +148,15 @@ var _ = Describe("BlueField OCP Layer Image Lookup", func() {
 	Describe("LookupBlueFieldOCPLayerImage", func() {
 		var cr *provisioningv1alpha1.DPFHCPProvisioner
 
-		// newLookup returns an ImageLookup whose cluster holds cr, a pull secret
-		// and a DPFOperatorConfig reporting dpfVersion.
-		newLookup := func(dpfVersion *string) *ImageLookup {
+		// newLookup returns an ImageLookup whose cluster holds cr and a pull secret.
+		newLookup := func() *ImageLookup {
 			s := runtime.NewScheme()
 			Expect(clientgoscheme.AddToScheme(s)).To(Succeed())
 			Expect(provisioningv1alpha1.AddToScheme(s)).To(Succeed())
-			Expect(operatorv1alpha1.AddToScheme(s)).To(Succeed())
 			return &ImageLookup{
 				Client: fake.NewClientBuilder().
 					WithScheme(s).
 					WithObjects(cr,
-						&operatorv1alpha1.DPFOperatorConfig{
-							ObjectMeta: metav1.ObjectMeta{Name: "dpfoperatorconfig", Namespace: "dpf-operator-system"},
-							Status:     operatorv1alpha1.DPFOperatorConfigStatus{Version: dpfVersion},
-						},
 						&corev1.Secret{
 							ObjectMeta: metav1.ObjectMeta{Name: "pull-secret", Namespace: "test-ns"},
 							Data:       map[string][]byte{".dockerconfigjson": []byte(`{"auths":{}}`)},
@@ -189,7 +181,7 @@ var _ = Describe("BlueField OCP Layer Image Lookup", func() {
 
 		DescribeTable("should select the tag for the DOCA version of the installed DPF version",
 			func(dpfVersion, expected string) {
-				result, err := newLookup(&dpfVersion).LookupBlueFieldOCPLayerImage(context.Background(), cr)
+				result, err := newLookup().LookupBlueFieldOCPLayerImage(context.Background(), cr, dpfVersion)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(result.RequeueAfter).To(BeZero())
 				Expect(cr.Status.BlueFieldOCPLayerImage).To(Equal(testRepository + ":" + expected))
@@ -204,8 +196,8 @@ var _ = Describe("BlueField OCP Layer Image Lookup", func() {
 		)
 
 		DescribeTable("should retry when the DPF version is not available",
-			func(dpfVersion *string) {
-				_, err := newLookup(dpfVersion).LookupBlueFieldOCPLayerImage(context.Background(), cr)
+			func(dpfVersion string) {
+				_, err := newLookup().LookupBlueFieldOCPLayerImage(context.Background(), cr, dpfVersion)
 				Expect(err).To(HaveOccurred())
 
 				cond := meta.FindStatusCondition(cr.Status.Conditions, provisioningv1alpha1.BlueFieldOCPLayerImageFound)
@@ -213,8 +205,8 @@ var _ = Describe("BlueField OCP Layer Image Lookup", func() {
 				Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 				Expect(cond.Reason).To(Equal("DPFVersionNotFound"))
 			},
-			Entry("status.version not set", nil),
-			Entry("status.version without a minor version", ptr.To("v26")),
+			Entry("DPF version empty", ""),
+			Entry("DPF version without a minor version", "v26"),
 		)
 	})
 

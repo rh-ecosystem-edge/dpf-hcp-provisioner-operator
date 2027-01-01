@@ -16,7 +16,11 @@ limitations under the License.
 
 package common
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/internal/dpfdefaults"
+)
 
 func TestDPFVersionAtLeast(t *testing.T) {
 	for _, tc := range []struct {
@@ -114,4 +118,15 @@ func TestDPFMajorMinorFromVersion(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMinimumSupportedDPFVersionHasDefaultsRow(t *testing.T) {
+	dedicated := dpfdefaults.SupportedDPFVersions()
+	for _, v := range dedicated {
+		if v == MinimumSupportedDPFVersion {
+			return
+		}
+	}
+	t.Fatalf("MinimumSupportedDPFVersion %q has no dedicated row in dpfversions.json (dedicated rows: %v); add a row or update the constant",
+		MinimumSupportedDPFVersion, dedicated)
 }

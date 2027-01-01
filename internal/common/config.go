@@ -90,8 +90,6 @@ func GetSingletonDPFOperatorConfig(ctx context.Context, c client.Client) (*opera
 	return &list.Items[0], nil
 }
 
-// GetDPFVersion returns the DPF operator version string from
-// DPFOperatorConfig.status.version (e.g. "v30.0.0").
 func GetDPFVersion(ctx context.Context, c client.Client) (string, error) {
 	config, err := GetSingletonDPFOperatorConfig(ctx, c)
 	if err != nil {
@@ -106,7 +104,7 @@ func GetDPFVersion(ctx context.Context, c client.Client) (string, error) {
 }
 
 // DPFMajorMinorFromVersion returns the major.minor component of a DPF version
-// string (e.g. "v30.0.0" -> "30.0").
+// string (e.g. "v999.0.0" -> "999.0").
 func DPFMajorMinorFromVersion(version string) (string, error) {
 	v := strings.TrimPrefix(version, "v")
 	parts := strings.SplitN(v, ".", 3)
@@ -135,7 +133,7 @@ func CheckInstalledDPFVersion(ctx context.Context, c client.Client) (string, boo
 }
 
 // DPFVersionAtLeast reports whether the given DPF version string
-// (e.g. "v30.0.0") is at least the given major.minor version (e.g. "30.0").
+// (e.g. "v999.0.0") is at least the given major.minor version (e.g. "999.0").
 // Only major and minor are compared, so any patch release or development build
 // of the threshold minor satisfies the requirement. Returns an error when
 // either version is empty or unparseable, so callers can treat it as transient

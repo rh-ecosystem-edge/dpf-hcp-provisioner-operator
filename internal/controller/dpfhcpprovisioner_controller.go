@@ -106,19 +106,14 @@ const (
 // +kubebuilder:rbac:groups=provisioning.dpu.hcp.io,resources=dpfhcpprovisionerconfigs,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
 
-// Reconcile is part of the main kubernetes reconciliation loop which aims to
-// move the current state of the cluster closer to the desired state.
-//
-// For more details, check Reconcile and its Result here:
-// - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.21.0/pkg/reconcile
 // enforceMinimumDPFVersion sets the DPFVersionSupported condition on cr and
-// reports whether the installed DPF version is below the minimum supported
-// version. A version that cannot be read is returned as an error so the caller
-// can retry.
-func (r *DPFHCPProvisionerReconciler) enforceMinimumDPFVersion(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner) (bool, error) {
+// returns the installed DPF version and whether it is below the minimum
+// supported version. A version that cannot be read or parsed is returned as an
+// error so the caller can retry.
+func (r *DPFHCPProvisionerReconciler) enforceMinimumDPFVersion(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner) (string, bool, error) {
 	version, supported, err := common.CheckInstalledDPFVersion(ctx, r.Client)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
 	condition := metav1.Condition{
 		Type:               provisioningv1alpha1.DPFVersionSupported,
@@ -138,9 +133,14 @@ func (r *DPFHCPProvisionerReconciler) enforceMinimumDPFVersion(ctx context.Conte
 	if !supported && changed && r.Recorder != nil {
 		r.Recorder.Event(cr, corev1.EventTypeWarning, provisioningv1alpha1.ReasonUnsupportedDPFVersion, condition.Message)
 	}
-	return !supported, nil
+	return version, !supported, nil
 }
 
+// Reconcile is part of the main kubernetes reconciliation loop which aims to
+// move the current state of the cluster closer to the desired state.
+//
+// For more details, check Reconcile and its Result here:
+// - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.21.0/pkg/reconcile
 func (r *DPFHCPProvisionerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 	log.Info("Reconciling DPFHCPProvisioner", "namespace", req.Namespace, "name", req.Name)
@@ -187,7 +187,7 @@ func (r *DPFHCPProvisionerReconciler) Reconcile(ctx context.Context, req ctrl.Re
 
 	// Enforce the minimum supported DPF version before any feature that depends
 	// on the DPF API.
-	unsupported, err := r.enforceMinimumDPFVersion(ctx, &cr)
+	dpfVersion, unsupported, err := r.enforceMinimumDPFVersion(ctx, &cr)
 	if err != nil {
 		log.Error(err, "Failed to check the installed DPF version")
 		return ctrl.Result{}, err
@@ -228,7 +228,7 @@ func (r *DPFHCPProvisionerReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	}
 
 	// Feature: BlueField OCP Layer Image Lookup
-	if result, err := r.lookupBlueFieldOCPLayerImage(ctx, &cr, operatorConfig); err != nil || result.RequeueAfter > 0 {
+	if result, err := r.lookupBlueFieldOCPLayerImage(ctx, &cr, operatorConfig, dpfVersion); err != nil || result.RequeueAfter > 0 {
 		return result, err
 	}
 
@@ -866,7 +866,7 @@ func conditionsEqual(oldConds, newConds []metav1.Condition) bool {
 // Skips lookup if machineOSURL is provided in the CR spec.
 // Runs lookup during initial creation/retry and ignition generation phases.
 // Skips during Provisioning/Ready to avoid false failures when old OCP versions are removed from registry.
-func (r *DPFHCPProvisionerReconciler) lookupBlueFieldOCPLayerImage(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner, operatorConfig *common.OperatorConfig) (ctrl.Result, error) {
+func (r *DPFHCPProvisionerReconciler) lookupBlueFieldOCPLayerImage(ctx context.Context, cr *provisioningv1alpha1.DPFHCPProvisioner, operatorConfig *common.OperatorConfig, dpfVersion string) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
 	// Skip lookup if machineOSURL is provided directly
@@ -892,7 +892,7 @@ func (r *DPFHCPProvisionerReconciler) lookupBlueFieldOCPLayerImage(ctx context.C
 	r.ImageLookup.Repository = operatorConfig.BlueFieldOCPLayerRepo
 	if cr.Status.Phase == provisioningv1alpha1.PhasePending || cr.Status.Phase == provisioningv1alpha1.PhaseFailed || cr.Status.Phase == provisioningv1alpha1.PhaseGeneratingIgnition {
 		log.V(1).Info("Running BlueField OCP layer image lookup")
-		if result, err := r.ImageLookup.LookupBlueFieldOCPLayerImage(ctx, cr); err != nil || result.RequeueAfter > 0 {
+		if result, err := r.ImageLookup.LookupBlueFieldOCPLayerImage(ctx, cr, dpfVersion); err != nil || result.RequeueAfter > 0 {
 			return result, err
 		}
 	} else {
