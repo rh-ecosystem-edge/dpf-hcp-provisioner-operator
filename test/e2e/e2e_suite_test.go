@@ -226,8 +226,10 @@ func e2eIsMakeAssignment(field, name string) bool {
 	if idx < 0 {
 		return false
 	}
-	suffix := strings.TrimLeft(normalized[idx+len(name):], " ")
-	return strings.HasPrefix(suffix, "=") || strings.HasPrefix(suffix, ":")
+	suffix := strings.TrimSpace(normalized[idx+len(name):])
+	return strings.HasPrefix(suffix, "=") || strings.HasPrefix(suffix, ":") ||
+		strings.HasPrefix(suffix, "!=") || strings.HasPrefix(suffix, "+=") ||
+		strings.HasPrefix(suffix, "?=")
 }
 
 func e2eStripMakeVariable(makeflags, name string) string {
@@ -242,12 +244,65 @@ func e2eStripMakeVariable(makeflags, name string) string {
 	return strings.Join(out, " ")
 }
 
-// e2eRun runs a setup command with a watchdog that kills its process group if
-// the test process exits, including a hard go test timeout.
+// e2eConfigureProcess runs the command behind a shell supervisor in its own
+// process group. The supervisor kills the whole group if the test process
+// exits or the lease deadline passes, so make/kubectl/helm cannot outlive the
+// run that owns the hub lock.
+func e2eConfigureProcess(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	script := `
+E2E_PGID=$$
+export E2E_PGID
+(
+  while kill -0 "$E2E_TEST_PID" 2>/dev/null; do
+    if [ -f "$E2E_DONE_FILE" ]; then exit 0; fi
+    if [ -n "$E2E_LEASE_FILE" ] && [ -f "$E2E_LEASE_FILE" ]; then
+      deadline=$(cat "$E2E_LEASE_FILE" 2>/dev/null)
+      now=$(date +%s)
+      if [ -n "$deadline" ] && [ "$now" -gt "$deadline" ]; then
+        kill -KILL -"$E2E_PGID" 2>/dev/null
+        exit 0
+      fi
+    fi
+    sleep 1
+  done
+  kill -KILL -"$E2E_PGID" 2>/dev/null
+) &
+watchdog=$!
+if [ -z "$watchdog" ]; then exit 1; fi
+trap 'kill "$watchdog" 2>/dev/null' EXIT
+"$@" &
+child=$!
+wait "$child"
+`
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		shell = "/bin/sh"
+	}
+	cmd.Path = shell
+	cmd.Args = append([]string{"sh", "-c", script, "sh"}, cmd.Args...)
+}
+
+// e2eRun runs a setup command with the lease-aware supervisor. The command's
+// environment carries the test PID, a completion marker, and the lease file.
 func e2eRun(cmd *exec.Cmd) (string, error) {
 	dir, _ := utils.GetProjectDir()
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GO111MODULE=on")
+	doneFile, err := os.CreateTemp("", "e2e-cmd-done-*")
+	if err != nil {
+		return "", err
+	}
+	donePath := doneFile.Name()
+	_ = doneFile.Close()
+	_ = os.Remove(donePath)
+	defer func() { _ = os.Remove(donePath) }()
+
+	cmd.Env = append(os.Environ(),
+		"GO111MODULE=on",
+		"E2E_TEST_PID="+strconv.Itoa(os.Getpid()),
+		"E2E_DONE_FILE="+donePath,
+		"E2E_LEASE_FILE="+e2eLeaseFilePath,
+	)
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	cmd.Stderr = &output
@@ -256,34 +311,8 @@ func e2eRun(cmd *exec.Cmd) (string, error) {
 	if err := cmd.Start(); err != nil {
 		return output.String(), err
 	}
-
-	doneFile, err := os.CreateTemp("", "e2e-cmd-done-*")
-	if err != nil {
-		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
-		return output.String(), err
-	}
-	donePath := doneFile.Name()
-	_ = doneFile.Close()
-	_ = os.Remove(donePath)
-
-	watchdog := exec.Command("sh", "-c", `
-while kill -0 "$1" 2>/dev/null; do
-  if [ -f "$2" ]; then exit 0; fi
-  sleep 1
-done
-kill -KILL -"$3" 2>/dev/null
-`, "sh", strconv.Itoa(os.Getpid()), donePath, strconv.Itoa(cmd.Process.Pid))
-	watchdog.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	_ = watchdog.Start()
-
 	cmdErr := cmd.Wait()
 	_ = os.WriteFile(donePath, []byte("done"), 0o600)
-	if watchdog.Process != nil {
-		_ = watchdog.Process.Kill()
-		_, _ = watchdog.Process.Wait()
-	}
-	_ = os.Remove(donePath)
 	if cmdErr != nil {
 		return output.String(), fmt.Errorf("%q failed: %w", command, cmdErr)
 	}
@@ -336,6 +365,7 @@ func acquireGinkgoHubLock(c client.WithWatch) (types.UID, string, func()) {
 		}
 		Expect(err).NotTo(HaveOccurred(), "acquire E2E hub lock")
 	}
+	e2eWriteLeaseDeadline()
 	return lock.UID, owner, lceStartLockHeartbeat(c, lock.UID, owner)
 }
 
@@ -358,6 +388,7 @@ func releaseGinkgoHubLock(c client.WithWatch, uid types.UID, owner string) {
 	}
 	rv := lock.ResourceVersion
 	e2eStopCommandWatchdog()
+	e2eRemoveLeaseFile()
 	Expect(c.Delete(ctx, lock, client.Preconditions{
 		UID: &uid, ResourceVersion: &rv,
 	})).To(Succeed(), "release E2E hub lock")
@@ -441,7 +472,7 @@ var _ = BeforeSuite(func() {
 	pinnedKubeconfig := e2ePinKubeconfig()
 	ExpectWithOffset(1, os.Setenv("KUBECONFIG", pinnedKubeconfig)).To(Succeed())
 	var err error
-	k8sConfig, err = config.GetConfig()
+	k8sConfig, err = clientcmd.BuildConfigFromFlags("", pinnedKubeconfig)
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to get kubeconfig")
 	// Helm must use the same current context as the Go client. A different
 	// Helm endpoint or context would mutate a hub that does not hold our lock.

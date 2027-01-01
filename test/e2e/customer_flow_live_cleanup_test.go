@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"errors"
+	"os"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -34,7 +35,29 @@ var (
 	e2eCmdCtx          context.Context
 	e2eCmdCancel       context.CancelFunc
 	e2eWatchdogStop    chan struct{}
+	e2eLeaseFilePath   string
 )
+
+func e2eWriteLeaseDeadline() {
+	if e2eLeaseFilePath == "" {
+		file, err := os.CreateTemp("", "e2e-lease-*")
+		if err != nil {
+			return
+		}
+		e2eLeaseFilePath = file.Name()
+		_ = file.Close()
+	}
+	deadline := time.Now().Add(lceLockLease).Unix()
+	_ = os.WriteFile(e2eLeaseFilePath, []byte(strconv.FormatInt(deadline, 10)), 0o600)
+}
+
+func e2eRemoveLeaseFile() {
+	if e2eLeaseFilePath == "" {
+		return
+	}
+	_ = os.Remove(e2eLeaseFilePath)
+	e2eLeaseFilePath = ""
+}
 
 func e2eResetCommandContext() {
 	if e2eWatchdogStop != nil {
@@ -294,6 +317,7 @@ func lceAcquireLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, st
 		t.Fatalf("another E2E run (%s) is active; run make test-e2e-live-cleanup after it finishes",
 			existing.Data[lceRunLabel])
 	}
+	e2eWriteLeaseDeadline()
 	return lock.UID, owner, lceStartLockHeartbeat(c, lock.UID, owner)
 }
 
@@ -326,6 +350,7 @@ func lceTakeOverLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, s
 		},
 	}
 	if err := c.Create(ctx, lock); err == nil {
+		e2eWriteLeaseDeadline()
 		return lock.UID, cfg.dpfNamespace, owner, lceStartLockHeartbeat(c, lock.UID, owner)
 	} else if !apierrors.IsAlreadyExists(err) {
 		t.Fatalf("acquire cleanup lock: %v", err)
@@ -368,6 +393,7 @@ func lceTakeOverLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, s
 	// Give the previous owner's heartbeat time to observe the ownership change
 	// and stop its writes before cleanup starts.
 	time.Sleep(lceLockHeartbeat)
+	e2eWriteLeaseDeadline()
 	return uid, stateNamespace, owner, lceStartLockHeartbeat(c, uid, owner)
 }
 
@@ -450,6 +476,7 @@ func lceStartLockHeartbeat(c client.Client, uid types.UID, owner string) func() 
 						}
 						lastOK = attempt
 						e2eLastRenew.Store(attempt.UnixNano())
+						e2eWriteLeaseDeadline()
 					}
 				}
 				cancel()
@@ -486,6 +513,7 @@ func lceReleaseLock(t *testing.T, c client.Client, uid types.UID, owner string, 
 	}
 	rv := lock.ResourceVersion
 	e2eStopCommandWatchdog()
+	e2eRemoveLeaseFile()
 	if err := c.Delete(ctx, lock, client.Preconditions{
 		UID: &uid, ResourceVersion: &rv,
 	}); err != nil && !apierrors.IsNotFound(err) {

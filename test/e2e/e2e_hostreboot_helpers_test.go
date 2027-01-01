@@ -88,11 +88,16 @@ func hrNewUnstructured(gvk schema.GroupVersionKind, ns, name string) *unstructur
 	return obj
 }
 
+func hrFixtureLabels() map[string]string {
+	return map[string]string{lceSuiteLabel: lceSuiteValue}
+}
+
 // CAPA labels the Agent with the reference CAPI puts on the Machine.
 // The mapping controller must work without the AgentMachine CRD.
 func hrCreateMachineChain() {
 	ctx := context.Background()
 	machine := hrNewUnstructured(hrMachineGVK, hrTenantNS, hrMachineName)
+	machine.SetLabels(hrFixtureLabels())
 	machine.Object["spec"] = map[string]any{
 		"clusterName": hrClusterName,
 		"providerID":  "agent://" + hrAgentName,
@@ -113,6 +118,7 @@ func hrCreateMachineChain() {
 	agent.SetLabels(map[string]string{
 		"agent-install.openshift.io/bmh": hrBMHName,
 		"agentMachineRef":                hrAgentMachine,
+		lceSuiteLabel:                    lceSuiteValue,
 	})
 	agent.SetAnnotations(map[string]string{"agentMachineRefNamespace": hrTenantNS})
 	agent.Object["spec"] = map[string]any{
@@ -137,6 +143,7 @@ func hrCreateHFC(bmhName, serial string) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      bmhName,
 			Namespace: hrTenantNS,
+			Labels:    hrFixtureLabels(),
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: bmov1alpha1.GroupVersion.String(),
 				Kind:       "BareMetalHost",
@@ -159,7 +166,9 @@ func hrCreateHFC(bmhName, serial string) {
 // hrCreateBMH creates an unannotated host and its firmware inventory.
 func hrCreateBMH() {
 	bmh := &bmov1alpha1.BareMetalHost{
-		ObjectMeta: metav1.ObjectMeta{Name: hrBMHName, Namespace: hrTenantNS},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: hrBMHName, Namespace: hrTenantNS, Labels: hrFixtureLabels(),
+		},
 	}
 	ExpectWithOffset(1, k8sClient.Create(context.Background(), bmh)).To(Succeed())
 	hrCreateHFC(hrBMHName, hrSerial)
@@ -186,7 +195,9 @@ func hrDeleteHFC(name string) {
 // lists the DPU serial. Two hosts for one serial are a conflict.
 func hrCreateStaleClaimant() {
 	bmh := &bmov1alpha1.BareMetalHost{
-		ObjectMeta: metav1.ObjectMeta{Name: hrStaleBMHName, Namespace: hrTenantNS},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: hrStaleBMHName, Namespace: hrTenantNS, Labels: hrFixtureLabels(),
+		},
 	}
 	ExpectWithOffset(1, k8sClient.Create(context.Background(), bmh)).To(Succeed())
 	hrCreateHFC(hrStaleBMHName, hrSerial)
@@ -201,8 +212,10 @@ func hrCreateDPUDevice() {
 func hrCreateDPUDeviceNamed(name, serial string) {
 	ctx := context.Background()
 	device := &dpuprovisioningv1.DPUDevice{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: hrDPFNS},
-		Spec:       dpuprovisioningv1.DPUDeviceSpec{SerialNumber: serial},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: hrDPFNS, Labels: hrFixtureLabels(),
+		},
+		Spec: dpuprovisioningv1.DPUDeviceSpec{SerialNumber: serial},
 	}
 	ExpectWithOffset(1, k8sClient.Create(ctx, device)).To(Succeed())
 	device.Status.SerialNumber = ptr.To(serial)
@@ -218,7 +231,9 @@ func hrCreateDPUDeviceNamed(name, serial string) {
 
 func hrCreateDPU() {
 	dpu := &dpuprovisioningv1.DPU{
-		ObjectMeta: metav1.ObjectMeta{Name: hrDPUName, Namespace: hrDPFNS},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: hrDPUName, Namespace: hrDPFNS, Labels: hrFixtureLabels(),
+		},
 		Spec: dpuprovisioningv1.DPUSpec{
 			DPUNodeName:   hrDPUNodeName,
 			DPUDeviceName: hrDPUDeviceName,
@@ -237,7 +252,9 @@ func hrCreateDPU() {
 // live external-reboot request.
 func hrCreateDPUNode(name string, requestReboot bool, deviceNames ...string) {
 	node := &dpuprovisioningv1.DPUNode{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: hrDPFNS},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: hrDPFNS, Labels: hrFixtureLabels(),
+		},
 		Spec: dpuprovisioningv1.DPUNodeSpec{
 			DPUs: make([]dpuprovisioningv1.DPURef, 0, len(deviceNames)),
 		},
@@ -523,9 +540,66 @@ func hrDeleteIgnoringNotFound(obj client.Object) {
 	hrDeleteObserved(obj)
 }
 
-// hrCleanup deletes only the objects this spec creates. The tenant and DPF
-// namespaces are left in place.
+func hrDeleteIfLabeled(obj client.Object) {
+	ctx := context.Background()
+	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			return
+		}
+		warnError("failed to get %T %s/%s: %v", obj, obj.GetNamespace(), obj.GetName(), err)
+		return
+	}
+	if obj.GetLabels()[lceSuiteLabel] != lceSuiteValue {
+		return
+	}
+	hrDeleteObserved(obj)
+}
+
+// hrCleanup deletes only objects labeled by this suite. Mappings are removed
+// before their devices so the device UID can prove ownership. The tenant and
+// DPF namespaces are left in place.
 func hrCleanup() {
+	for _, name := range []string{hrDPUDeviceName, hrSecondDPUDeviceName} {
+		device := &dpuprovisioningv1.DPUDevice{}
+		err := k8sClient.Get(context.Background(), types.NamespacedName{
+			Name: name, Namespace: hrDPFNS,
+		}, device)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			warnError("failed to get DPUDevice %s/%s: %v", hrDPFNS, name, err)
+			continue
+		}
+		if device.Labels[lceSuiteLabel] != lceSuiteValue {
+			continue
+		}
+		mapping := &provisioningv1alpha1.DPUHostMapping{}
+		err = k8sClient.Get(context.Background(), types.NamespacedName{
+			Name: name, Namespace: hrDPFNS,
+		}, mapping)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			warnError("failed to get DPUHostMapping %s/%s: %v", hrDPFNS, name, err)
+			continue
+		}
+		if mapping.Spec.DPUDeviceName != name {
+			continue
+		}
+		owned := false
+		for _, ref := range mapping.OwnerReferences {
+			if ref.UID == device.UID {
+				owned = true
+				break
+			}
+		}
+		if owned {
+			hrDeleteObserved(mapping)
+		}
+	}
+
 	objs := []client.Object{
 		&dpuprovisioningv1.DPUNode{ObjectMeta: metav1.ObjectMeta{Name: hrDPUNodeName, Namespace: hrDPFNS}},
 		&dpuprovisioningv1.DPUNode{ObjectMeta: metav1.ObjectMeta{Name: hrSecondDPUNodeName, Namespace: hrDPFNS}},
@@ -540,25 +614,6 @@ func hrCleanup() {
 		&bmov1alpha1.HostFirmwareComponents{ObjectMeta: metav1.ObjectMeta{Name: hrStaleBMHName, Namespace: hrTenantNS}},
 	}
 	for _, obj := range objs {
-		hrDeleteIgnoringNotFound(obj)
-	}
-
-	// Remove only mappings created by this suite for the fixture devices.
-	for _, name := range []string{hrDPUDeviceName, hrSecondDPUDeviceName} {
-		mapping := &provisioningv1alpha1.DPUHostMapping{}
-		err := k8sClient.Get(context.Background(), types.NamespacedName{
-			Name: name, Namespace: hrDPFNS,
-		}, mapping)
-		if apierrors.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
-			warnError("failed to get DPUHostMapping %s/%s: %v", hrDPFNS, name, err)
-			continue
-		}
-		if mapping.Spec.DPUDeviceName != name {
-			continue
-		}
-		hrDeleteObserved(mapping)
+		hrDeleteIfLabeled(obj)
 	}
 }

@@ -721,11 +721,22 @@ func (f *ztAssistedFlowFixture) expectBMHLabel(bmhName, key, value string) {
 
 func (f *ztAssistedFlowFixture) delete(obj client.Object) {
 	GinkgoHelper()
-	var opts []client.DeleteOption
-	if uid, rv := obj.GetUID(), obj.GetResourceVersion(); uid != "" && rv != "" {
-		opts = append(opts, client.Preconditions{UID: &uid, ResourceVersion: &rv})
+	ctx := context.Background()
+	originalUID := obj.GetUID()
+	latest := obj.DeepCopyObject().(client.Object)
+	if err := f.client.Get(ctx, client.ObjectKeyFromObject(obj), latest); err != nil {
+		if apierrors.IsNotFound(err) {
+			return
+		}
+		Fail(fmt.Sprintf("get %T %s before delete: %v", obj, obj.GetName(), err))
 	}
-	if err := f.client.Delete(context.Background(), obj, opts...); err != nil && !apierrors.IsNotFound(err) {
+	if originalUID != "" && latest.GetUID() != originalUID {
+		Fail(fmt.Sprintf("%T %s was replaced before delete", obj, obj.GetName()))
+	}
+	uid, resourceVersion := latest.GetUID(), latest.GetResourceVersion()
+	if err := f.client.Delete(ctx, latest, client.Preconditions{
+		UID: &uid, ResourceVersion: &resourceVersion,
+	}); err != nil && !apierrors.IsNotFound(err) {
 		Fail(fmt.Sprintf("delete %T %s: %v", obj, obj.GetName(), err))
 	}
 }

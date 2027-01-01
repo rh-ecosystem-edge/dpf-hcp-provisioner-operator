@@ -3,10 +3,12 @@
 These tests exercise PR 429's mapping behavior and the customer's
 annotation-driven host flow against a live hub. They are standard Go tests in
 the `test/e2e` package. `make test-e2e-live` uses a `-run` filter so the
-Ginkgo `TestE2E` suite and its Kind/OCP setup never execute. Both live test
-entry points require `LIVE_E2E_ENABLED=true`, which the Make targets set, so a
-plain `go test ./test/e2e` skips them instead of touching the current
-kubeconfig.
+Ginkgo `TestE2E` suite and its Kind/OCP setup never execute. The live entry
+point requires `LIVE_E2E_ENABLED=true`, and the all-runs cleanup entry point
+requires `LIVE_E2E_CLEANUP_ENABLED=true`; the Make targets set the matching
+variable. A plain `go test ./test/e2e` skips both live entry points, but it
+still runs the Ginkgo `TestE2E` suite, which mutates the cluster. Use the
+Make targets or an explicit `-run` filter.
 
 ## Safety model
 

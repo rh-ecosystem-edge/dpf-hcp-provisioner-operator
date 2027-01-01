@@ -346,7 +346,22 @@ func (f *lceFixture) expectBMHLabel(bmhName, key, value string) {
 
 func (f *lceFixture) delete(obj client.Object) {
 	f.t.Helper()
-	if err := f.client.Delete(context.Background(), obj); err != nil && !apierrors.IsNotFound(err) {
+	ctx := context.Background()
+	originalUID := obj.GetUID()
+	latest := obj.DeepCopyObject().(client.Object)
+	if err := f.client.Get(ctx, client.ObjectKeyFromObject(obj), latest); err != nil {
+		if apierrors.IsNotFound(err) {
+			return
+		}
+		f.t.Fatalf("get %T %s before delete: %v", obj, obj.GetName(), err)
+	}
+	if originalUID != "" && latest.GetUID() != originalUID {
+		f.t.Fatalf("%T %s was replaced before delete", obj, obj.GetName())
+	}
+	uid, resourceVersion := latest.GetUID(), latest.GetResourceVersion()
+	if err := f.client.Delete(ctx, latest, client.Preconditions{
+		UID: &uid, ResourceVersion: &resourceVersion,
+	}); err != nil && !apierrors.IsNotFound(err) {
 		f.t.Fatalf("delete %T %s: %v", obj, obj.GetName(), err)
 	}
 }
