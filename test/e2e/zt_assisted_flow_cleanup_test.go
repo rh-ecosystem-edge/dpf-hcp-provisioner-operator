@@ -179,6 +179,28 @@ func cleanupZTAssistedFlowLegacyState(
 	}
 }
 
+func ztAssistedFlowNamespaceMatches(
+	ctx context.Context,
+	c client.Client,
+	name string,
+	uid types.UID,
+	report func(string, ...any),
+) bool {
+	GinkgoHelper()
+	ns := &corev1.Namespace{}
+	if err := c.Get(ctx, types.NamespacedName{Name: name}, ns); err != nil {
+		if !apierrors.IsNotFound(err) {
+			report("get namespace %s: %v", name, err)
+		}
+		return false
+	}
+	if ns.UID != uid {
+		report("namespace %s was replaced during cleanup; leaving it alone", name)
+		return false
+	}
+	return true
+}
+
 func cleanupZTAssistedFlowTestNamespaces(
 	ctx context.Context,
 	c client.Client,
@@ -196,8 +218,11 @@ func cleanupZTAssistedFlowTestNamespaces(
 		if !ztAssistedFlowIsSuiteObject(ns.Labels, cfg) {
 			continue
 		}
-		cleanupZTAssistedFlowNamespacedObjects(ctx, c, ns.Name, report)
-		deleteZTAssistedFlowNamespace(ctx, c, ns.Name, report)
+		if !ztAssistedFlowNamespaceMatches(ctx, c, ns.Name, ns.UID, report) {
+			continue
+		}
+		cleanupZTAssistedFlowNamespacedObjects(ctx, c, ns.Name, ns.UID, report)
+		deleteZTAssistedFlowNamespace(ctx, c, ns.Name, ns.UID, report)
 	}
 }
 
@@ -205,6 +230,7 @@ func deleteZTAssistedFlowNamespace(
 	ctx context.Context,
 	c client.Client,
 	name string,
+	uid types.UID,
 	report func(string, ...any),
 ) {
 	GinkgoHelper()
@@ -215,7 +241,11 @@ func deleteZTAssistedFlowNamespace(
 		}
 		return
 	}
-	if err := c.Delete(ctx, ns); err != nil && !apierrors.IsNotFound(err) {
+	if ns.UID != uid {
+		report("namespace %s was replaced before deletion; leaving it alone", name)
+		return
+	}
+	if err := c.Delete(ctx, ns, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
 		report("delete namespace %s: %v", name, err)
 	}
 
@@ -228,6 +258,10 @@ func deleteZTAssistedFlowNamespace(
 		}
 		if err != nil {
 			report("get namespace %s: %v", name, err)
+			return
+		}
+		if latest.UID != uid {
+			report("namespace %s was replaced during deletion; leaving it alone", name)
 			return
 		}
 		if time.Now().After(deadline) {
@@ -245,9 +279,13 @@ func cleanupZTAssistedFlowNamespacedObjects(
 	ctx context.Context,
 	c client.Client,
 	namespace string,
+	namespaceUID types.UID,
 	report func(string, ...any),
 ) {
 	GinkgoHelper()
+	if !ztAssistedFlowNamespaceMatches(ctx, c, namespace, namespaceUID, report) {
+		return
+	}
 	for _, gvk := range []schema.GroupVersionKind{
 		ztAssistedFlowBMHGVK,
 		ztAssistedFlowHFCGVK,

@@ -46,6 +46,9 @@ then run:
 make test-e2e-live-cleanup
 ```
 
+The cleanup entry point has its own `LIVE_E2E_CLEANUP_ENABLED` opt-in so a
+shared `LIVE_E2E_ENABLED=true` cannot accidentally select all-runs cleanup.
+
 ## Running
 
 ```bash
@@ -58,7 +61,8 @@ Optional environment variables:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `LIVE_E2E_ENABLED` | unset | Must be `true` to run either live test entry point. Set by the Make targets. |
+| `LIVE_E2E_ENABLED` | unset | Must be `true` to run the live test entry point. Set by `make test-e2e-live`. |
+| `LIVE_E2E_CLEANUP_ENABLED` | unset | Must be `true` to run the all-runs cleanup entry point. Set by `make test-e2e-live-cleanup`. |
 | `LIVE_E2E_DPF_NAMESPACE` | `dpf-operator-system` | Namespace for DPUDevice, DPUNode, and DPUHostMapping |
 | `LIVE_E2E_TEST_NAMESPACE` | `dpf-customer-e2e` | Prefix for per-test namespaces holding BMH, HFC, Agent, and Machine stubs |
 | `LIVE_E2E_RUN_ID` | random | Unique suffix for object names |

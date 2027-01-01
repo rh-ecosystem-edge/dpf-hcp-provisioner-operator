@@ -51,12 +51,13 @@ var (
 )
 
 type lceFixture struct {
-	t         *testing.T
-	g         *gomega.GomegaWithT
-	cfg       lceConfig
-	client    client.Client
-	prefix    string
-	createdNS bool
+	t            *testing.T
+	g            *gomega.GomegaWithT
+	cfg          lceConfig
+	client       client.Client
+	prefix       string
+	createdNS    bool
+	namespaceUID types.UID
 }
 
 func lceNewFixture(t *testing.T, cfg lceConfig, c client.Client) *lceFixture {
@@ -88,8 +89,10 @@ func lceNewFixture(t *testing.T, cfg lceConfig, c client.Client) *lceFixture {
 		if existing.Labels[lceSuiteLabel] != lceSuiteValue || existing.Labels[lceRunLabel] != cfg.runID {
 			t.Fatalf("namespace %s already exists and is not owned by this run", f.cfg.testNamespace)
 		}
+		f.namespaceUID = existing.UID
 	} else {
 		f.createdNS = true
+		f.namespaceUID = ns.UID
 	}
 
 	lceEnsureMappingEnabled(t, cfg, c)
@@ -102,8 +105,8 @@ func (f *lceFixture) cleanup() {
 	report := func(format string, args ...any) { f.t.Logf(format, args...) }
 	lceCleanupDPFObjects(f.t, ctx, f.client, f.cfg, false, report)
 	if f.createdNS {
-		lceCleanupNamespacedObjects(f.t, ctx, f.client, f.cfg.testNamespace, report)
-		lceDeleteNamespace(f.t, ctx, f.client, f.cfg.testNamespace, report)
+		lceCleanupNamespacedObjects(f.t, ctx, f.client, f.cfg.testNamespace, f.namespaceUID, report)
+		lceDeleteNamespace(f.t, ctx, f.client, f.cfg.testNamespace, f.namespaceUID, report)
 	}
 }
 

@@ -197,11 +197,16 @@ var _ = BeforeSuite(func() {
 	// the operator discovers these APIs at startup and starts the mapping
 	// controller. Kind refreshes only test-owned CRDs, and OCP creates each CRD
 	// only when it is missing, so real BMH/HFC/Agent/Machine CRDs are never
-	// overwritten.
+	// overwritten. A foreign CRD makes the installer refuse to continue; that
+	// must not block unrelated focused suites, so the suites that need these
+	// APIs verify them in their own setup.
 	By("installing host-mapping stub CRDs when missing")
 	cmd = exec.Command("make", "apply-host-reboot-crds-for-e2e")
-	_, err = utils.Run(cmd)
-	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to install host-mapping stub CRDs")
+	stubOutput, stubErr := utils.Run(cmd)
+	if stubErr != nil {
+		_, _ = fmt.Fprintf(GinkgoWriter,
+			"host-mapping stub setup did not complete: %v\n%s\n", stubErr, stubOutput)
+	}
 
 	// Determine operator image and chart.
 	// In CI, IMAGE_DPF_HCP_PROVISIONER_OPERATOR_CI is injected automatically via the

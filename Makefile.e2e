@@ -14,7 +14,7 @@ test-e2e-live: ## Run live-hub customer-flow tests.
 
 .PHONY: test-e2e-live-cleanup
 test-e2e-live-cleanup: ## Remove objects left by interrupted live-hub tests.
-	LIVE_E2E_ENABLED=true go test ./test/e2e/ -run '^TestCustomerFlowCleanup$$' -v -count=1 -timeout $(LIVE_E2E_SUITE_TIMEOUT)
+	LIVE_E2E_CLEANUP_ENABLED=true go test ./test/e2e/ -run '^TestCustomerFlowCleanup$$' -v -count=1 -timeout $(LIVE_E2E_SUITE_TIMEOUT)
 
 # Run e2e tests on an existing OCP cluster.
 # Required env vars:

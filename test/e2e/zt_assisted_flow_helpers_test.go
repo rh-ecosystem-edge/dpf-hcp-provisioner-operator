@@ -100,12 +100,14 @@ func ztAssistedFlowPreflight(cfg ztAssistedFlowConfig, c client.Client) {
 }
 
 type ztAssistedFlowFixture struct {
-	cfg             ztAssistedFlowConfig
-	client          client.Client
-	prefix          string
-	namespace       string
-	createdNS       bool
-	extraNamespaces []string
+	cfg               ztAssistedFlowConfig
+	client            client.Client
+	prefix            string
+	namespace         string
+	namespaceUID      types.UID
+	createdNS         bool
+	extraNamespaces   []string
+	extraNamespaceUID map[string]types.UID
 }
 
 // ztAssistedFlowBMHObject builds the BareMetalHost shape written by
@@ -231,10 +233,11 @@ func ztAssistedFlowMachineObject(
 func newZTAssistedFlowFixture(cfg ztAssistedFlowConfig, c client.Client) *ztAssistedFlowFixture {
 	GinkgoHelper()
 	f := &ztAssistedFlowFixture{
-		cfg:       cfg,
-		client:    c,
-		prefix:    fmt.Sprintf("e2e-zt-%s-", cfg.runID),
-		namespace: fmt.Sprintf("%s-%s", cfg.testNamespace, utilrand.String(5)),
+		cfg:               cfg,
+		client:            c,
+		prefix:            fmt.Sprintf("e2e-zt-%s-", cfg.runID),
+		namespace:         fmt.Sprintf("%s-%s", cfg.testNamespace, utilrand.String(5)),
+		extraNamespaceUID: make(map[string]types.UID),
 	}
 
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
@@ -249,9 +252,11 @@ func newZTAssistedFlowFixture(cfg ztAssistedFlowConfig, c client.Client) *ztAssi
 			"namespace %s already exists and is not owned by this suite", f.namespace)
 		Expect(existing.Labels[ztAssistedFlowRunLabel]).To(Equal(cfg.runID),
 			"namespace %s already exists and is not owned by this run", f.namespace)
+		f.namespaceUID = existing.UID
 	} else {
 		Expect(err).NotTo(HaveOccurred(), "create test namespace")
 		f.createdNS = true
+		f.namespaceUID = ns.UID
 	}
 
 	DeferCleanup(f.cleanup)
@@ -281,8 +286,10 @@ func (f *ztAssistedFlowFixture) newExtraNamespace(name string) string {
 			"namespace %s already exists and is not owned by this suite", namespace)
 		Expect(existing.Labels[ztAssistedFlowRunLabel]).To(Equal(f.cfg.runID),
 			"namespace %s already exists and is not owned by this run", namespace)
+		f.extraNamespaceUID[namespace] = existing.UID
 	} else {
 		Expect(err).NotTo(HaveOccurred(), "create extra namespace")
+		f.extraNamespaceUID[namespace] = ns.UID
 	}
 	f.extraNamespaces = append(f.extraNamespaces, namespace)
 	return namespace
@@ -297,13 +304,14 @@ func (f *ztAssistedFlowFixture) cleanup() {
 	}
 
 	cleanupZTAssistedFlowDPFObjects(f.cfg, ctx, f.client, report)
-	cleanupZTAssistedFlowNamespacedObjects(ctx, f.client, f.namespace, report)
+	cleanupZTAssistedFlowNamespacedObjects(ctx, f.client, f.namespace, f.namespaceUID, report)
 	if f.createdNS {
-		deleteZTAssistedFlowNamespace(ctx, f.client, f.namespace, report)
+		deleteZTAssistedFlowNamespace(ctx, f.client, f.namespace, f.namespaceUID, report)
 	}
 	for _, namespace := range f.extraNamespaces {
-		cleanupZTAssistedFlowNamespacedObjects(ctx, f.client, namespace, report)
-		deleteZTAssistedFlowNamespace(ctx, f.client, namespace, report)
+		uid := f.extraNamespaceUID[namespace]
+		cleanupZTAssistedFlowNamespacedObjects(ctx, f.client, namespace, uid, report)
+		deleteZTAssistedFlowNamespace(ctx, f.client, namespace, uid, report)
 	}
 	for _, err := range errs {
 		GinkgoWriter.Printf("zt-assisted-flow cleanup: %s\n", err)

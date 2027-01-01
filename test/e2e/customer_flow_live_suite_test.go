@@ -120,6 +120,13 @@ func lceRequireOptIn(t *testing.T) {
 	}
 }
 
+func lceRequireCleanupOptIn(t *testing.T) {
+	t.Helper()
+	if os.Getenv("LIVE_E2E_CLEANUP_ENABLED") != lceTrue {
+		t.Skip("set LIVE_E2E_CLEANUP_ENABLED=true to remove all live-hub test runs")
+	}
+}
+
 func TestCustomerFlowLive(t *testing.T) {
 	lceRequireOptIn(t)
 	cfg := lceLoadConfig(t)
@@ -127,11 +134,14 @@ func TestCustomerFlowLive(t *testing.T) {
 	// Only touch this run's objects. A second live invocation must not delete
 	// another active run's fixtures; use the explicit cleanup target for that.
 	lceCleanupStale(t, cfg, c, false, false)
+	lceInitState(t, cfg, c)
+	// Register cleanup only after this run owns the state snapshot. If another
+	// run is active, lceInitState fails and this run must not restore or delete
+	// that run's snapshot.
 	t.Cleanup(func() {
-		lceRestoreState(t, cfg, c, false)
+		lceRestoreState(t, cfg, c, false, false)
 		lceCleanupStale(t, cfg, c, false, false)
 	})
-	lceInitState(t, cfg, c)
 
 	t.Run("ExplicitBMHAssociation", func(t *testing.T) {
 		lceTestExplicitBMHAssociation(t, cfg, c)

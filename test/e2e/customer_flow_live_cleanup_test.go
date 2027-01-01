@@ -27,11 +27,11 @@ type lceOriginalState struct {
 }
 
 func TestCustomerFlowCleanup(t *testing.T) {
-	lceRequireOptIn(t)
+	lceRequireCleanupOptIn(t)
 	cfg := lceLoadConfig(t)
 	c := lceNewClient(t)
 	// Restore the feature flag first so a cleanup timeout cannot leave it changed.
-	lceRestoreState(t, cfg, c, true)
+	lceRestoreState(t, cfg, c, true, true)
 	lceCleanupStale(t, cfg, c, true, true)
 }
 
@@ -156,6 +156,25 @@ func lceCleanupDPFObjects(
 	}
 }
 
+func lceNamespaceMatches(
+	t *testing.T, ctx context.Context, c client.Client, name string, uid types.UID,
+	report func(string, ...any),
+) bool {
+	t.Helper()
+	ns := &corev1.Namespace{}
+	if err := c.Get(ctx, types.NamespacedName{Name: name}, ns); err != nil {
+		if !apierrors.IsNotFound(err) {
+			report("get namespace %s: %v", name, err)
+		}
+		return false
+	}
+	if ns.UID != uid {
+		report("namespace %s was replaced during cleanup; leaving it alone", name)
+		return false
+	}
+	return true
+}
+
 func lceCleanupTestNamespaces(
 	t *testing.T, ctx context.Context, c client.Client, cfg lceConfig, allRuns bool,
 	report func(string, ...any),
@@ -174,12 +193,18 @@ func lceCleanupTestNamespaces(
 		if !allRuns && ns.Labels[lceRunLabel] != cfg.runID {
 			continue
 		}
-		lceCleanupNamespacedObjects(t, ctx, c, ns.Name, report)
-		lceDeleteNamespace(t, ctx, c, ns.Name, report)
+		if !lceNamespaceMatches(t, ctx, c, ns.Name, ns.UID, report) {
+			continue
+		}
+		lceCleanupNamespacedObjects(t, ctx, c, ns.Name, ns.UID, report)
+		lceDeleteNamespace(t, ctx, c, ns.Name, ns.UID, report)
 	}
 }
 
-func lceDeleteNamespace(t *testing.T, ctx context.Context, c client.Client, name string, report func(string, ...any)) {
+func lceDeleteNamespace(
+	t *testing.T, ctx context.Context, c client.Client, name string, uid types.UID,
+	report func(string, ...any),
+) {
 	t.Helper()
 	ns := &corev1.Namespace{}
 	if err := c.Get(ctx, types.NamespacedName{Name: name}, ns); err != nil {
@@ -188,7 +213,11 @@ func lceDeleteNamespace(t *testing.T, ctx context.Context, c client.Client, name
 		}
 		return
 	}
-	if err := c.Delete(ctx, ns); err != nil && !apierrors.IsNotFound(err) {
+	if ns.UID != uid {
+		report("namespace %s was replaced before deletion; leaving it alone", name)
+		return
+	}
+	if err := c.Delete(ctx, ns, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
 		report("delete namespace %s: %v", name, err)
 	}
 	deadline := time.Now().Add(60 * time.Second)
@@ -200,6 +229,10 @@ func lceDeleteNamespace(t *testing.T, ctx context.Context, c client.Client, name
 		}
 		if err != nil {
 			report("get namespace %s: %v", name, err)
+			return
+		}
+		if latest.UID != uid {
+			report("namespace %s was replaced during deletion; leaving it alone", name)
 			return
 		}
 		if time.Now().After(deadline) {
@@ -214,10 +247,13 @@ func lceDeleteNamespace(t *testing.T, ctx context.Context, c client.Client, name
 }
 
 func lceCleanupNamespacedObjects(
-	t *testing.T, ctx context.Context, c client.Client, namespace string,
+	t *testing.T, ctx context.Context, c client.Client, namespace string, namespaceUID types.UID,
 	report func(string, ...any),
 ) {
 	t.Helper()
+	if !lceNamespaceMatches(t, ctx, c, namespace, namespaceUID, report) {
+		return
+	}
 	bmhs := &bmov1alpha1.BareMetalHostList{}
 	if err := c.List(ctx, bmhs, client.InNamespace(namespace)); err != nil {
 		report("list BMHs in %s: %v", namespace, err)
@@ -302,7 +338,7 @@ func lceInitState(t *testing.T, cfg lceConfig, c client.Client) {
 	}
 }
 
-func lceRestoreState(t *testing.T, cfg lceConfig, c client.Client, fail bool) {
+func lceRestoreState(t *testing.T, cfg lceConfig, c client.Client, fail, allRuns bool) {
 	t.Helper()
 	report := lceReport(t, fail)
 	ctx := context.Background()
@@ -315,6 +351,11 @@ func lceRestoreState(t *testing.T, cfg lceConfig, c client.Client, fail bool) {
 	}
 	if state.Labels[lceSuiteLabel] != lceSuiteValue {
 		report("state ConfigMap %s is not owned by this suite", lceStateConfigMap)
+		return
+	}
+	if !allRuns && state.Labels[lceRunLabel] != cfg.runID {
+		report("state ConfigMap %s belongs to run %s, not %s; leaving it alone",
+			lceStateConfigMap, state.Labels[lceRunLabel], cfg.runID)
 		return
 	}
 	wasSet, err := strconv.ParseBool(state.Data["wasSet"])
