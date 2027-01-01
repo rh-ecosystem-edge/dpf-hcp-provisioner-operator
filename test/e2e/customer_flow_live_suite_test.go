@@ -89,7 +89,7 @@ func lceSanitizeRunID(value string) string {
 	return result
 }
 
-func lceNewClient(t *testing.T) client.Client {
+func lceNewClient(t *testing.T) client.WithWatch {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	for name, add := range map[string]func(*runtime.Scheme) error{
@@ -106,7 +106,7 @@ func lceNewClient(t *testing.T) client.Client {
 	if err != nil {
 		t.Fatalf("load kubeconfig: %v", err)
 	}
-	c, err := client.New(cfg, client.Options{Scheme: scheme})
+	c, err := client.NewWithWatch(cfg, client.Options{Scheme: scheme})
 	if err != nil {
 		t.Fatalf("create client: %v", err)
 	}
@@ -130,23 +130,27 @@ func lceRequireCleanupOptIn(t *testing.T) {
 func TestCustomerFlowLive(t *testing.T) {
 	lceRequireOptIn(t)
 	cfg := lceLoadConfig(t)
-	c := lceNewClient(t)
+	rawClient := lceNewClient(t)
 	// The lock is hub-wide because dpuHostMappingEnabled is cluster-scoped.
 	// Acquire it before any cleanup so a second invocation cannot touch the
 	// active run's fixtures or state.
-	lockUID, lockOwner, stopHeartbeat := lceAcquireLock(t, cfg, c)
+	lockUID, lockOwner, stopHeartbeat := lceAcquireLock(t, cfg, rawClient)
+	c := e2eGuardedClient(rawClient)
 	initialized := false
 	t.Cleanup(func() {
-		stopHeartbeat()
 		if !initialized {
-			lceReleaseLock(t, c, lockUID, lockOwner, false)
+			stopHeartbeat()
+			lceReleaseLock(t, rawClient, lockUID, lockOwner, false)
 			return
 		}
-		// Restore the snapshot before releasing the lock. If restoration fails,
-		// keep the lock so the explicit cleanup target can retry safely.
+		// Restore the snapshot and clean fixtures while the heartbeat still
+		// holds the lease. Stop renewal only after the last protected write.
 		if lceRestoreState(t, cfg, c, true, false) {
 			lceCleanupStale(t, cfg, c, false, false)
-			lceReleaseLock(t, c, lockUID, lockOwner, false)
+			stopHeartbeat()
+			lceReleaseLock(t, rawClient, lockUID, lockOwner, false)
+		} else {
+			stopHeartbeat()
 		}
 	})
 	// Only touch this run's objects. A second live invocation must not delete

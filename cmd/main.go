@@ -380,7 +380,8 @@ func main() {
 		os.Exit(1)
 	} else if supported {
 		if err := (&dpuhostmapping.Reconciler{
-			Client: client,
+			Client:    client,
+			APIReader: mgr.GetAPIReader(),
 		}).SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create controller", "controller", "DPUHostMapping")
 			os.Exit(1)

@@ -66,8 +66,18 @@ var (
 // Reconciler reconciles one DPUDevice into its DPUHostMapping object.
 type Reconciler struct {
 	client.Client
+	// APIReader bypasses the cache for ownership checks that must not race
+	// informer lag. Leave it nil to use Client.
+	APIReader client.Reader
 	// Now stamps condition transitions. Leave it nil to use the wall clock.
 	Now func() time.Time
+}
+
+func (r *Reconciler) reader() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
 }
 
 func (r *Reconciler) now() metav1.Time {

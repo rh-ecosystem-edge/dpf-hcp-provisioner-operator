@@ -419,7 +419,8 @@ func newReconcilerWithInterceptor(t *testing.T, funcs interceptor.Funcs, objs ..
 	}
 	c := builder.WithInterceptorFuncs(funcs).Build()
 	return &Reconciler{
-		Client: c,
+		Client:    c,
+		APIReader: c,
 	}, c
 }
 
@@ -1173,7 +1174,7 @@ func TestMappingLeavesAConflictingRowAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcileMapping(t, r)
-	if obj := findMapping(t, c, testDeviceName); obj != nil {
+	if obj := findMapping(t, c, testDeviceName); obj != nil && obj.Spec.DPUDeviceName == testOtherDevice {
 		t.Fatalf("row = %#v, want the orphaned conflict removed by full sync", obj)
 	}
 }

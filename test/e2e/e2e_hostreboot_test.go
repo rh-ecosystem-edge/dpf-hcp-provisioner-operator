@@ -70,9 +70,15 @@ var _ = Describe("Host reboot E2E", Ordered, func() {
 			return
 		}
 		By("restoring the host mapping feature flag")
-		hrRestoreState()
+		restored := hrRestoreState()
+		if !restored {
+			e2eReleaseHubLock = false
+		}
 		By("cleaning up host reboot test resources")
 		hrCleanup()
+		if !restored {
+			Fail("failed to restore the host mapping feature flag; the hub lock is retained for cleanup")
+		}
 	})
 
 	It("creates the mapping from the DPUDevice, then adds the DPU and DPUNode", func() {

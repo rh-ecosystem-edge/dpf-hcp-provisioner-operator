@@ -144,7 +144,7 @@ func (r *Reconciler) deleteMapping(ctx context.Context, key types.NamespacedName
 	// it names; the orphan path below still removes it if that device is gone.
 	if obj.Spec.DPUDeviceName != "" && obj.Spec.DPUDeviceName != key.Name {
 		var device provisioningv1alpha1.DPUDevice
-		err := r.Get(ctx, types.NamespacedName{
+		err := r.reader().Get(ctx, types.NamespacedName{
 			Namespace: key.Namespace, Name: obj.Spec.DPUDeviceName,
 		}, &device)
 		if err == nil {

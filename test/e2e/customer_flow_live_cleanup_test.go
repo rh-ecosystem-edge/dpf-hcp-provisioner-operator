@@ -2,8 +2,10 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,12 +15,19 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	operatorv1alpha1 "github.com/rh-ecosystem-edge/dpf-hcp-provisioner-operator/api/v1alpha1"
+)
+
+var (
+	errE2ELockLost = errors.New("E2E hub lock lost")
+	e2eLockLost    atomic.Bool
 )
 
 const (
@@ -29,8 +38,8 @@ const (
 	lceLockAcquiredDataKey = "acquired"
 	lceLockOwnerKey        = "owner"
 	lceLockRenewKey        = "renewTime"
-	lceLockLease           = 60 * time.Second
-	lceLockHeartbeat       = 20 * time.Second
+	lceLockLease           = 30 * time.Second
+	lceLockHeartbeat       = 5 * time.Second
 )
 
 type lceOriginalState struct {
@@ -41,9 +50,10 @@ type lceOriginalState struct {
 func TestCustomerFlowCleanup(t *testing.T) {
 	lceRequireCleanupOptIn(t)
 	cfg := lceLoadConfig(t)
-	c := lceNewClient(t)
-	lockUID, stateNamespace, lockOwner, stopHeartbeat := lceTakeOverLock(t, cfg, c)
+	rawClient := lceNewClient(t)
+	lockUID, stateNamespace, lockOwner, stopHeartbeat := lceTakeOverLock(t, cfg, rawClient)
 	defer stopHeartbeat()
+	c := e2eGuardedClient(rawClient)
 	restoreCfg := cfg
 	restoreCfg.dpfNamespace = stateNamespace
 	// Restore the feature flag first so a cleanup timeout cannot leave it changed.
@@ -51,7 +61,7 @@ func TestCustomerFlowCleanup(t *testing.T) {
 	lceCleanupStale(t, restoreCfg, c, true, true)
 	stopHeartbeat()
 	if restored {
-		lceReleaseLock(t, c, lockUID, lockOwner, true)
+		lceReleaseLock(t, rawClient, lockUID, lockOwner, true)
 	}
 }
 
@@ -63,12 +73,96 @@ func lceReport(t *testing.T, fail bool) func(string, ...any) {
 	return func(format string, args ...any) { t.Logf(format, args...) }
 }
 
+// e2eGuardedClient blocks writes after the hub lock is lost. Reads continue so
+// diagnostics still work, but no fixture or feature-flag write can race a new
+// lock owner.
+func e2eGuardedClient(c client.WithWatch) client.WithWatch {
+	blocked := func() error {
+		if e2eLockLost.Load() {
+			return errE2ELockLost
+		}
+		return nil
+	}
+	return interceptor.NewClient(c, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if err := blocked(); err != nil {
+				return err
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if err := blocked(); err != nil {
+				return err
+			}
+			return c.Delete(ctx, obj, opts...)
+		},
+		DeleteAllOf: func(
+			ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteAllOfOption,
+		) error {
+			if err := blocked(); err != nil {
+				return err
+			}
+			return c.DeleteAllOf(ctx, obj, opts...)
+		},
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if err := blocked(); err != nil {
+				return err
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+		Patch: func(
+			ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption,
+		) error {
+			if err := blocked(); err != nil {
+				return err
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+		Apply: func(
+			ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption,
+		) error {
+			if err := blocked(); err != nil {
+				return err
+			}
+			return c.Apply(ctx, obj, opts...)
+		},
+		SubResourceCreate: func(
+			ctx context.Context, c client.Client, sub string, obj, subObj client.Object,
+			opts ...client.SubResourceCreateOption,
+		) error {
+			if err := blocked(); err != nil {
+				return err
+			}
+			return c.SubResource(sub).Create(ctx, obj, subObj, opts...)
+		},
+		SubResourceUpdate: func(
+			ctx context.Context, c client.Client, sub string, obj client.Object,
+			opts ...client.SubResourceUpdateOption,
+		) error {
+			if err := blocked(); err != nil {
+				return err
+			}
+			return c.SubResource(sub).Update(ctx, obj, opts...)
+		},
+		SubResourcePatch: func(
+			ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch,
+			opts ...client.SubResourcePatchOption,
+		) error {
+			if err := blocked(); err != nil {
+				return err
+			}
+			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+		},
+	})
+}
+
 // lceAcquireLock serializes E2E runs across the whole hub. The feature flag is
 // cluster-scoped, so a per-DPF-namespace state ConfigMap is not enough. The
 // lock lives in kube-system and records the DPF namespace holding the state
 // snapshot.
 func lceAcquireLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, string, func()) {
 	t.Helper()
+	e2eLockLost.Store(false)
 	ctx := context.Background()
 	owner := cfg.runID + "-" + utilrand.String(8)
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -113,6 +207,7 @@ func lceAcquireLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, st
 // heartbeat stop function.
 func lceTakeOverLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, string, string, func()) {
 	t.Helper()
+	e2eLockLost.Store(false)
 	ctx := context.Background()
 	owner := cfg.runID + "-" + utilrand.String(8)
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -170,6 +265,9 @@ func lceTakeOverLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, s
 	if err != nil {
 		t.Fatalf("take over live-run lock: %v", err)
 	}
+	// Give the previous owner's heartbeat time to observe the ownership change
+	// and stop its writes before cleanup starts.
+	time.Sleep(lceLockHeartbeat)
 	return uid, stateNamespace, owner, lceStartLockHeartbeat(c, uid, owner)
 }
 
@@ -211,12 +309,14 @@ func lceStartLockHeartbeat(c client.Client, uid types.UID, owner string) func() 
 				}, lock)
 				if apierrors.IsNotFound(err) {
 					cancel()
-					return
+					e2eLockLost.Store(true)
+					panic("E2E hub lock was deleted")
 				}
 				if err == nil {
 					if lock.UID != uid || lock.Data[lceLockOwnerKey] != owner {
 						cancel()
-						return
+						e2eLockLost.Store(true)
+						panic("E2E hub lock ownership was lost")
 					}
 					lock.Data[lceLockRenewKey] = time.Now().UTC().Format(time.RFC3339)
 					_ = c.Update(ctx, lock)

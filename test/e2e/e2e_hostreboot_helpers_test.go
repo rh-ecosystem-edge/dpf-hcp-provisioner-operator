@@ -315,7 +315,7 @@ func hrSaveState() {
 	Expect(err).NotTo(HaveOccurred(), "save host-mapping feature state")
 }
 
-func hrRestoreState() {
+func hrRestoreState() bool {
 	GinkgoHelper()
 	ctx := context.Background()
 	state := &corev1.ConfigMap{}
@@ -323,17 +323,28 @@ func hrRestoreState() {
 		Name: lceStateConfigMap, Namespace: hrDPFNS,
 	}, state)
 	if apierrors.IsNotFound(err) {
-		return
+		return true
 	}
-	Expect(err).NotTo(HaveOccurred(), "get host-mapping state snapshot")
-	Expect(state.Labels[lceSuiteLabel]).To(Equal(lceSuiteValue),
-		"state ConfigMap %s is not owned by this suite", lceStateConfigMap)
+	if err != nil {
+		GinkgoWriter.Printf("get host-mapping state snapshot: %v\n", err)
+		return false
+	}
+	if state.Labels[lceSuiteLabel] != lceSuiteValue {
+		GinkgoWriter.Printf("state ConfigMap %s is not owned by this suite\n", lceStateConfigMap)
+		return false
+	}
 	wasSet, err := strconv.ParseBool(state.Data["wasSet"])
-	Expect(err).NotTo(HaveOccurred(), "parse state wasSet")
+	if err != nil {
+		GinkgoWriter.Printf("parse state wasSet: %v\n", err)
+		return false
+	}
 	value, err := strconv.ParseBool(state.Data["value"])
-	Expect(err).NotTo(HaveOccurred(), "parse state value")
+	if err != nil {
+		GinkgoWriter.Printf("parse state value: %v\n", err)
+		return false
+	}
 	config := &provisioningv1alpha1.DPFHCPProvisionerConfig{}
-	Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if err := k8sClient.Get(ctx, types.NamespacedName{Name: "default"}, config); err != nil {
 			return err
 		}
@@ -343,8 +354,15 @@ func hrRestoreState() {
 			config.Spec.DPUHostMappingEnabled = nil
 		}
 		return k8sClient.Update(ctx, config)
-	})).To(Succeed(), "restore host-mapping feature state")
-	Expect(k8sClient.Delete(ctx, state)).To(Succeed(), "delete host-mapping state snapshot")
+	}); err != nil {
+		GinkgoWriter.Printf("restore host-mapping feature state: %v\n", err)
+		return false
+	}
+	if err := k8sClient.Delete(ctx, state); err != nil && !apierrors.IsNotFound(err) {
+		GinkgoWriter.Printf("delete host-mapping state snapshot: %v\n", err)
+		return false
+	}
+	return true
 }
 
 // hrSetHostMappingEnabled patches only the mapping flag on the shared config.

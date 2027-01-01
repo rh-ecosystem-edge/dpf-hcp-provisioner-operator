@@ -79,7 +79,7 @@ func (r *Reconciler) updateMapping(ctx context.Context, got *operatorv1alpha1.DP
 		// controller restart, when the absent device produces no watch event.
 		if got.Spec.DPUDeviceName != "" {
 			var device provisioningv1alpha1.DPUDevice
-			err := r.Get(ctx, types.NamespacedName{
+			err := r.reader().Get(ctx, types.NamespacedName{
 				Namespace: got.Namespace, Name: got.Spec.DPUDeviceName,
 			}, &device)
 			if apierrors.IsNotFound(err) {

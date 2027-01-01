@@ -18,6 +18,7 @@ package e2e
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -51,10 +52,11 @@ import (
 )
 
 var (
-	k8sClient     client.Client
-	k8sConfig     *rest.Config
-	runtimeScheme *runtime.Scheme
-	testingOnOCP  bool
+	k8sClient         client.WithWatch
+	k8sConfig         *rest.Config
+	runtimeScheme     *runtime.Scheme
+	testingOnOCP      bool
+	e2eReleaseHubLock = true
 )
 
 // imageRepository extracts the repository from a full image reference.
@@ -107,8 +109,9 @@ func imageDigest(image string) string {
 	return ""
 }
 
-func acquireGinkgoHubLock() (types.UID, string, func()) {
+func acquireGinkgoHubLock(c client.WithWatch) (types.UID, string, func()) {
 	GinkgoHelper()
+	e2eLockLost.Store(false)
 	runID := "ginkgo-" + utilrand.String(5)
 	owner := runID + "-" + utilrand.String(8)
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -126,10 +129,10 @@ func acquireGinkgoHubLock() (types.UID, string, func()) {
 			lceLockOwnerKey:        owner,
 		},
 	}
-	if err := k8sClient.Create(context.Background(), lock); err != nil {
+	if err := c.Create(context.Background(), lock); err != nil {
 		if apierrors.IsAlreadyExists(err) {
 			existing := &corev1.ConfigMap{}
-			Expect(k8sClient.Get(context.Background(), types.NamespacedName{
+			Expect(c.Get(context.Background(), types.NamespacedName{
 				Name: lceLockConfigMap, Namespace: lceLockNamespace,
 			}, existing)).To(Succeed())
 			Fail(fmt.Sprintf("another E2E run (%s) is active; run make test-e2e-live-cleanup after it finishes",
@@ -137,17 +140,17 @@ func acquireGinkgoHubLock() (types.UID, string, func()) {
 		}
 		Expect(err).NotTo(HaveOccurred(), "acquire E2E hub lock")
 	}
-	return lock.UID, owner, lceStartLockHeartbeat(k8sClient, lock.UID, owner)
+	return lock.UID, owner, lceStartLockHeartbeat(c, lock.UID, owner)
 }
 
-func releaseGinkgoHubLock(uid types.UID, owner string) {
+func releaseGinkgoHubLock(c client.WithWatch, uid types.UID, owner string) {
 	GinkgoHelper()
 	if uid == "" {
 		return
 	}
 	ctx := context.Background()
 	lock := &corev1.ConfigMap{}
-	err := k8sClient.Get(ctx, types.NamespacedName{
+	err := c.Get(ctx, types.NamespacedName{
 		Name: lceLockConfigMap, Namespace: lceLockNamespace,
 	}, lock)
 	if apierrors.IsNotFound(err) {
@@ -158,7 +161,7 @@ func releaseGinkgoHubLock(uid types.UID, owner string) {
 		return
 	}
 	rv := lock.ResourceVersion
-	Expect(k8sClient.Delete(ctx, lock, client.Preconditions{
+	Expect(c.Delete(ctx, lock, client.Preconditions{
 		UID: &uid, ResourceVersion: &rv,
 	})).To(Succeed(), "release E2E hub lock")
 }
@@ -232,6 +235,11 @@ var _ = BeforeSuite(func() {
 	var err error
 	k8sConfig, err = config.GetConfig()
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to get kubeconfig")
+	// Make subprocesses (make, helm, kubectl) use the same kubeconfig as the
+	// Go client when --kubeconfig was passed on the test command line.
+	if f := flag.Lookup(config.KubeconfigFlagName); f != nil && f.Value.String() != "" {
+		ExpectWithOffset(1, os.Setenv("KUBECONFIG", f.Value.String())).To(Succeed())
+	}
 
 	// Initialize scheme with all required types
 	runtimeScheme = runtime.NewScheme()
@@ -252,15 +260,20 @@ var _ = BeforeSuite(func() {
 	err = bmov1alpha1.AddToScheme(runtimeScheme)
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to add Metal3 BareMetalHost types to scheme")
 
-	k8sClient, err = client.New(k8sConfig, client.Options{Scheme: runtimeScheme})
+	k8sClient, err = client.NewWithWatch(k8sConfig, client.Options{Scheme: runtimeScheme})
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to create controller-runtime client")
 
 	// The suite mutates cluster-scoped resources (Helm release, CRDs, feature
 	// flag), so serialize it with every other E2E run on this hub.
-	suiteLockUID, suiteLockOwner, stopHeartbeat := acquireGinkgoHubLock()
+	rawClient := k8sClient
+	suiteLockUID, suiteLockOwner, stopHeartbeat := acquireGinkgoHubLock(rawClient)
+	k8sClient = e2eGuardedClient(rawClient)
+	e2eReleaseHubLock = true
 	DeferCleanup(func() {
 		stopHeartbeat()
-		releaseGinkgoHubLock(suiteLockUID, suiteLockOwner)
+		if e2eReleaseHubLock {
+			releaseGinkgoHubLock(rawClient, suiteLockUID, suiteLockOwner)
+		}
 	})
 
 	if testingOnOCP {
