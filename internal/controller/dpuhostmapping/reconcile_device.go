@@ -23,6 +23,7 @@ const (
 	dpuNodeByDeviceIndexField = "dpuhostmapping-dpu-node-device"
 	dpuByDeviceIndexField     = "dpuhostmapping-dpu-device"
 	mappingRoutingIndexField  = "dpuhostmapping-routing"
+	mappingDeviceIndexField   = "dpuhostmapping-device"
 	agentBMHIndexField        = "dpuhostmapping-agent-bmh"
 	agentMachineIndexField    = "dpuhostmapping-agent-machine"
 )
@@ -67,7 +68,10 @@ func (r *Reconciler) syncDevice(ctx context.Context, key types.NamespacedName) e
 	var device provisioningv1alpha1.DPUDevice
 	if err := r.Get(ctx, key, &device); err != nil {
 		if apierrors.IsNotFound(err) {
-			return r.deleteMapping(ctx, key)
+			if err := r.deleteMapping(ctx, key); err != nil {
+				return err
+			}
+			return r.deleteMappingsForDevice(ctx, key)
 		}
 		return err
 	}
@@ -133,6 +137,28 @@ func (r *Reconciler) deleteMapping(ctx context.Context, key types.NamespacedName
 		}
 	}
 	return client.IgnoreNotFound(r.Delete(ctx, &obj, client.Preconditions{UID: &obj.UID}))
+}
+
+// deleteMappingsForDevice removes mappings whose immutable spec names a
+// DPUDevice that no longer exists, even when the mapping's metadata.name is
+// different. This is the orphan path for a conflicting same-name object.
+func (r *Reconciler) deleteMappingsForDevice(ctx context.Context, key types.NamespacedName) error {
+	mappings := &operatorv1alpha1.DPUHostMappingList{}
+	if err := r.List(ctx, mappings, client.InNamespace(key.Namespace),
+		client.MatchingFields{mappingDeviceIndexField: key.Name}); err != nil {
+		return err
+	}
+	errs := make([]error, 0, len(mappings.Items))
+	for i := range mappings.Items {
+		obj := &mappings.Items[i]
+		if obj.Name == key.Name || obj.Spec.DPUDeviceName != key.Name {
+			continue
+		}
+		errs = append(errs, client.IgnoreNotFound(
+			r.Delete(ctx, obj, client.Preconditions{UID: &obj.UID}),
+		))
+	}
+	return errors.Join(errs...)
 }
 
 func (r *Reconciler) nodesForDevice(ctx context.Context, key client.ObjectKey) ([]provisioningv1alpha1.DPUNode, error) {
@@ -244,6 +270,14 @@ func (r *Reconciler) agentsForAgentMachine(ctx context.Context, key client.Objec
 	agents := newUnstructuredList(agentGVK)
 	err := r.List(ctx, agents, client.MatchingFields{agentMachineIndexField: key.String()})
 	return agents.Items, err
+}
+
+func mappingDeviceIndex(obj client.Object) []string {
+	name := obj.(*operatorv1alpha1.DPUHostMapping).Spec.DPUDeviceName
+	if name == "" {
+		return nil
+	}
+	return []string{name}
 }
 
 // The index only routes events. Resolution reads the current source objects.

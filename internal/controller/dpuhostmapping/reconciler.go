@@ -214,6 +214,7 @@ var mappingIndexes = []struct {
 	{&provisioningv1alpha1.DPUNode{}, dpuNodeByDeviceIndexField, dpuNodeByDeviceIndex},
 	{&provisioningv1alpha1.DPU{}, dpuByDeviceIndexField, dpuByDeviceIndex},
 	{&operatorv1alpha1.DPUHostMapping{}, mappingRoutingIndexField, mappingRoutingKeys},
+	{&operatorv1alpha1.DPUHostMapping{}, mappingDeviceIndexField, mappingDeviceIndex},
 	{newUnstructured(agentGVK), agentBMHIndexField, agentBMHIndex},
 	{newUnstructured(agentGVK), agentMachineIndexField, agentMachineIndex},
 	{newUnstructured(machineGVK), agentMachineIndexField, agentMachineIndex},

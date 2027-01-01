@@ -36,9 +36,11 @@ objects and restores the feature flag; run it only when no live test is active.
 The original `DPFHCPProvisionerConfig/default` `dpuHostMappingEnabled` value is
 stored in a labeled ConfigMap in the DPF namespace, so an interrupted run can
 be restored by the cleanup target. A separate lock ConfigMap in `kube-system`
-serializes live runs across the whole hub, including runs with different DPF
-namespaces or the same run ID. If a run is interrupted, the cleanup target
-releases that lock.
+serializes the Ginkgo suite and live runs across the whole hub, including runs
+with different DPF namespaces or the same run ID. If a run is interrupted, the
+cleanup target atomically takes over the lock, restores the snapshot from the
+namespace recorded in it, and releases the lock only after a successful
+restore.
 
 An interrupted run can leave objects behind because `t.Cleanup` does not run
 when the test process is killed. To remove all runs' objects and restore the

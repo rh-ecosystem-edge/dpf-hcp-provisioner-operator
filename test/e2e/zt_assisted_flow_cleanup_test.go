@@ -46,23 +46,37 @@ func ztAssistedFlowIsSuiteObject(labels map[string]string, cfg ztAssistedFlowCon
 
 // ztAssistedFlowShouldDeleteMapping requires positive suite ownership. The
 // operator creates mappings without suite labels, so an unlabeled mapping is
-// removed only when both its name and immutable spec.dpuDeviceName match a
-// synthetic DPUDevice selected by this cleanup. A matching name alone is not
-// enough because the lifecycle specs deliberately create conflicting mappings.
+// removed only when its name and immutable spec.dpuDeviceName match a synthetic
+// DPUDevice selected by this cleanup and its owner reference still carries that
+// device's UID. A recreated device with the same name does not make the old
+// mapping ours.
 func ztAssistedFlowShouldDeleteMapping(
 	obj *unstructured.Unstructured,
 	cfg ztAssistedFlowConfig,
 	deviceListOK bool,
-	suiteDeviceNames map[string]bool,
+	suiteDevices map[string]types.UID,
 ) bool {
 	if obj.GetLabels()[ztAssistedFlowSuiteLabel] == ztAssistedFlowSuiteValue {
 		return ztAssistedFlowIsSuiteObject(obj.GetLabels(), cfg)
 	}
-	if !deviceListOK || !suiteDeviceNames[obj.GetName()] {
+	if !deviceListOK {
+		return false
+	}
+	uid, selected := suiteDevices[obj.GetName()]
+	if !selected {
 		return false
 	}
 	deviceName, _, _ := unstructured.NestedString(obj.Object, "spec", "dpuDeviceName")
-	return deviceName == obj.GetName()
+	if deviceName != obj.GetName() {
+		return false
+	}
+	for _, ref := range obj.GetOwnerReferences() {
+		if ref.APIVersion == provisioningv1.DPUDeviceGroupVersionKind.GroupVersion().String() &&
+			ref.Kind == provisioningv1.DPUDeviceGroupVersionKind.Kind && ref.UID == uid {
+			return true
+		}
+	}
+	return false
 }
 
 func stripAndDeleteZTAssistedFlowObject(
@@ -103,7 +117,7 @@ func cleanupZTAssistedFlowDPFObjects(
 	namespace := cfg.dpfNamespace
 
 	devices := &provisioningv1.DPUDeviceList{}
-	suiteDeviceNames := make(map[string]bool)
+	suiteDevices := make(map[string]types.UID)
 	deviceListOK := false
 	if err := c.List(ctx, devices, client.InNamespace(namespace)); err != nil {
 		report("list DPUDevices: %v", err)
@@ -112,7 +126,7 @@ func cleanupZTAssistedFlowDPFObjects(
 		for i := range devices.Items {
 			obj := &devices.Items[i]
 			if ztAssistedFlowIsSuiteObject(obj.Labels, cfg) {
-				suiteDeviceNames[obj.Name] = true
+				suiteDevices[obj.Name] = obj.UID
 				stripAndDeleteZTAssistedFlowObject(ctx, c, obj, report)
 			}
 		}
@@ -141,7 +155,7 @@ func cleanupZTAssistedFlowDPFObjects(
 	} else {
 		for i := range mappings.Items {
 			obj := &mappings.Items[i]
-			if ztAssistedFlowShouldDeleteMapping(obj, cfg, deviceListOK, suiteDeviceNames) {
+			if ztAssistedFlowShouldDeleteMapping(obj, cfg, deviceListOK, suiteDevices) {
 				stripAndDeleteZTAssistedFlowObject(ctx, c, obj, report)
 			}
 		}

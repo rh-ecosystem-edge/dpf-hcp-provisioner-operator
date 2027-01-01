@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -20,9 +21,12 @@ import (
 )
 
 const (
-	lceStateConfigMap = "e2e-cust-state"
-	lceLockConfigMap  = "e2e-cust-live-lock"
-	lceLockNamespace  = "kube-system"
+	lceStateConfigMap      = "e2e-cust-state"
+	lceLockConfigMap       = "e2e-hub-lock"
+	lceLockNamespace       = "kube-system"
+	lceStateNamespaceKey   = "stateNamespace"
+	lceLockAcquiredDataKey = "acquired"
+	lceLockOwnerKey        = "owner"
 )
 
 type lceOriginalState struct {
@@ -34,10 +38,15 @@ func TestCustomerFlowCleanup(t *testing.T) {
 	lceRequireCleanupOptIn(t)
 	cfg := lceLoadConfig(t)
 	c := lceNewClient(t)
-	defer lceReleaseLock(t, cfg, c, true, true)
+	lockUID, stateNamespace, lockOwner := lceTakeOverLock(t, cfg, c)
+	restoreCfg := cfg
+	restoreCfg.dpfNamespace = stateNamespace
 	// Restore the feature flag first so a cleanup timeout cannot leave it changed.
-	lceRestoreState(t, cfg, c, true, true)
-	lceCleanupStale(t, cfg, c, true, true)
+	restored := lceRestoreState(t, restoreCfg, c, true, true)
+	lceCleanupStale(t, restoreCfg, c, true, true)
+	if restored {
+		lceReleaseLock(t, c, lockUID, lockOwner, true)
+	}
 }
 
 func lceReport(t *testing.T, fail bool) func(string, ...any) {
@@ -48,13 +57,14 @@ func lceReport(t *testing.T, fail bool) func(string, ...any) {
 	return func(format string, args ...any) { t.Logf(format, args...) }
 }
 
-// lceAcquireLock serializes live runs across the whole hub. The feature flag is
+// lceAcquireLock serializes E2E runs across the whole hub. The feature flag is
 // cluster-scoped, so a per-DPF-namespace state ConfigMap is not enough. The
-// lock lives in kube-system and is released by the owning run or by the
-// explicit cleanup target.
-func lceAcquireLock(t *testing.T, cfg lceConfig, c client.Client) {
+// lock lives in kube-system and records the DPF namespace holding the state
+// snapshot.
+func lceAcquireLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, string) {
 	t.Helper()
 	ctx := context.Background()
+	owner := cfg.runID + "-" + utilrand.String(8)
 	lock := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      lceLockConfigMap,
@@ -62,33 +72,95 @@ func lceAcquireLock(t *testing.T, cfg lceConfig, c client.Client) {
 			Labels:    map[string]string{lceSuiteLabel: lceSuiteValue},
 		},
 		Data: map[string]string{
-			lceRunLabel: cfg.runID,
-			"acquired":  time.Now().UTC().Format(time.RFC3339),
+			lceRunLabel:            cfg.runID,
+			lceStateNamespaceKey:   cfg.dpfNamespace,
+			lceLockAcquiredDataKey: time.Now().UTC().Format(time.RFC3339),
+			lceLockOwnerKey:        owner,
 		},
 	}
-	err := c.Create(ctx, lock)
-	if err == nil {
-		return
+	if err := c.Create(ctx, lock); err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			t.Fatalf("acquire live-run lock: %v", err)
+		}
+		existing := &corev1.ConfigMap{}
+		if getErr := c.Get(ctx, types.NamespacedName{
+			Name: lceLockConfigMap, Namespace: lceLockNamespace,
+		}, existing); getErr != nil {
+			t.Fatalf("get live-run lock: %v", getErr)
+		}
+		if existing.Labels[lceSuiteLabel] != lceSuiteValue {
+			t.Fatalf("ConfigMap %s/%s exists and is not owned by this suite",
+				lceLockNamespace, lceLockConfigMap)
+		}
+		t.Fatalf("another E2E run (%s) is active; run make test-e2e-live-cleanup after it finishes",
+			existing.Data[lceRunLabel])
 	}
-	if !apierrors.IsAlreadyExists(err) {
-		t.Fatalf("acquire live-run lock: %v", err)
-	}
-	existing := &corev1.ConfigMap{}
-	if getErr := c.Get(ctx, types.NamespacedName{
-		Name: lceLockConfigMap, Namespace: lceLockNamespace,
-	}, existing); getErr != nil {
-		t.Fatalf("get live-run lock: %v", getErr)
-	}
-	if existing.Labels[lceSuiteLabel] != lceSuiteValue {
-		t.Fatalf("ConfigMap %s/%s exists and is not owned by this suite",
-			lceLockNamespace, lceLockConfigMap)
-	}
-	t.Fatalf("another live run (%s) is active; run make test-e2e-live-cleanup after it finishes",
-		existing.Data[lceRunLabel])
+	return lock.UID, owner
 }
 
-func lceReleaseLock(t *testing.T, cfg lceConfig, c client.Client, allRuns, fail bool) {
+// lceTakeOverLock atomically takes ownership of the hub lock for the explicit
+// cleanup target. It returns the lock UID, the DPF namespace that holds the
+// interrupted run's state snapshot, and a unique ownership token.
+func lceTakeOverLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, string, string) {
 	t.Helper()
+	ctx := context.Background()
+	owner := cfg.runID + "-" + utilrand.String(8)
+	lock := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      lceLockConfigMap,
+			Namespace: lceLockNamespace,
+			Labels:    map[string]string{lceSuiteLabel: lceSuiteValue},
+		},
+		Data: map[string]string{
+			lceRunLabel:            cfg.runID,
+			lceStateNamespaceKey:   cfg.dpfNamespace,
+			lceLockAcquiredDataKey: time.Now().UTC().Format(time.RFC3339),
+			lceLockOwnerKey:        owner,
+		},
+	}
+	if err := c.Create(ctx, lock); err == nil {
+		return lock.UID, cfg.dpfNamespace, owner
+	} else if !apierrors.IsAlreadyExists(err) {
+		t.Fatalf("acquire cleanup lock: %v", err)
+	}
+
+	var uid types.UID
+	stateNamespace := cfg.dpfNamespace
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		existing := &corev1.ConfigMap{}
+		if err := c.Get(ctx, types.NamespacedName{
+			Name: lceLockConfigMap, Namespace: lceLockNamespace,
+		}, existing); err != nil {
+			return err
+		}
+		if existing.Labels[lceSuiteLabel] != lceSuiteValue {
+			t.Fatalf("ConfigMap %s/%s exists and is not owned by this suite",
+				lceLockNamespace, lceLockConfigMap)
+		}
+		uid = existing.UID
+		if existing.Data[lceStateNamespaceKey] != "" {
+			stateNamespace = existing.Data[lceStateNamespaceKey]
+		}
+		if existing.Data == nil {
+			existing.Data = map[string]string{}
+		}
+		existing.Data[lceRunLabel] = cfg.runID
+		existing.Data[lceStateNamespaceKey] = stateNamespace
+		existing.Data[lceLockAcquiredDataKey] = time.Now().UTC().Format(time.RFC3339)
+		existing.Data[lceLockOwnerKey] = owner
+		return c.Update(ctx, existing)
+	})
+	if err != nil {
+		t.Fatalf("take over live-run lock: %v", err)
+	}
+	return uid, stateNamespace, owner
+}
+
+func lceReleaseLock(t *testing.T, c client.Client, uid types.UID, owner string, fail bool) {
+	t.Helper()
+	if uid == "" {
+		return
+	}
 	report := lceReport(t, fail)
 	ctx := context.Background()
 	lock := &corev1.ConfigMap{}
@@ -100,16 +172,10 @@ func lceReleaseLock(t *testing.T, cfg lceConfig, c client.Client, allRuns, fail 
 		}
 		return
 	}
-	if lock.Labels[lceSuiteLabel] != lceSuiteValue {
-		report("live-run lock %s/%s is not owned by this suite", lceLockNamespace, lceLockConfigMap)
+	if lock.UID != uid || lock.Data[lceLockOwnerKey] != owner {
+		report("live-run lock %s/%s changed ownership; leaving it alone", lceLockNamespace, lceLockConfigMap)
 		return
 	}
-	if !allRuns && lock.Data[lceRunLabel] != cfg.runID {
-		report("live-run lock belongs to run %s, not %s; leaving it alone",
-			lock.Data[lceRunLabel], cfg.runID)
-		return
-	}
-	uid := lock.UID
 	if err := c.Delete(ctx, lock, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
 		report("delete live-run lock: %v", err)
 	}
@@ -135,21 +201,33 @@ func lceIsSuiteObject(labels map[string]string, cfg lceConfig, allRuns bool) boo
 
 // lceShouldDeleteMapping requires positive suite ownership. The operator
 // creates mappings without suite labels, so an unlabeled mapping is removed
-// only when both its name and immutable spec.dpuDeviceName match a synthetic
-// DPUDevice selected by this cleanup.
+// only when its name and immutable spec.dpuDeviceName match a synthetic
+// DPUDevice selected by this cleanup and its owner reference still carries that
+// device's UID. A recreated device with the same name does not make the old
+// mapping ours.
 func lceShouldDeleteMapping(
 	obj *operatorv1alpha1.DPUHostMapping,
 	cfg lceConfig,
 	allRuns, deviceListOK bool,
-	suiteDeviceNames map[string]bool,
+	suiteDevices map[string]types.UID,
 ) bool {
 	if obj.Labels[lceSuiteLabel] == lceSuiteValue {
 		return allRuns || obj.Labels[lceRunLabel] == cfg.runID
 	}
-	if !deviceListOK || !suiteDeviceNames[obj.Name] {
+	if !deviceListOK {
 		return false
 	}
-	return obj.Spec.DPUDeviceName == obj.Name
+	uid, selected := suiteDevices[obj.Name]
+	if !selected || obj.Spec.DPUDeviceName != obj.Name {
+		return false
+	}
+	for _, ref := range obj.GetOwnerReferences() {
+		if ref.APIVersion == dpuprovisioningv1.DPUDeviceGroupVersionKind.GroupVersion().String() &&
+			ref.Kind == dpuprovisioningv1.DPUDeviceGroupVersionKind.Kind && ref.UID == uid {
+			return true
+		}
+	}
+	return false
 }
 
 func lceStripAndDelete(
@@ -185,7 +263,7 @@ func lceCleanupDPFObjects(
 	t.Helper()
 	namespace := cfg.dpfNamespace
 	devices := &dpuprovisioningv1.DPUDeviceList{}
-	suiteDeviceNames := make(map[string]bool)
+	suiteDevices := make(map[string]types.UID)
 	deviceListOK := false
 	if err := c.List(ctx, devices, client.InNamespace(namespace)); err != nil {
 		report("list DPUDevices: %v", err)
@@ -194,7 +272,7 @@ func lceCleanupDPFObjects(
 		for i := range devices.Items {
 			obj := &devices.Items[i]
 			if lceIsSuiteObject(obj.Labels, cfg, allRuns) {
-				suiteDeviceNames[obj.Name] = true
+				suiteDevices[obj.Name] = obj.UID
 				lceStripAndDelete(t, ctx, c, obj, report)
 			}
 		}
@@ -221,7 +299,7 @@ func lceCleanupDPFObjects(
 	} else {
 		for i := range mappings.Items {
 			obj := &mappings.Items[i]
-			if lceShouldDeleteMapping(obj, cfg, allRuns, deviceListOK, suiteDeviceNames) {
+			if lceShouldDeleteMapping(obj, cfg, allRuns, deviceListOK, suiteDevices) {
 				lceStripAndDelete(t, ctx, c, obj, report)
 			}
 		}
@@ -419,35 +497,36 @@ func lceInitState(t *testing.T, cfg lceConfig, c client.Client) {
 	}
 }
 
-func lceRestoreState(t *testing.T, cfg lceConfig, c client.Client, fail, allRuns bool) {
+func lceRestoreState(t *testing.T, cfg lceConfig, c client.Client, fail, allRuns bool) bool {
 	t.Helper()
 	report := lceReport(t, fail)
 	ctx := context.Background()
 	state := &corev1.ConfigMap{}
 	if err := c.Get(ctx, types.NamespacedName{Name: lceStateConfigMap, Namespace: cfg.dpfNamespace}, state); err != nil {
-		if !apierrors.IsNotFound(err) {
-			report("get state ConfigMap: %v", err)
+		if apierrors.IsNotFound(err) {
+			return true
 		}
-		return
+		report("get state ConfigMap: %v", err)
+		return false
 	}
 	if state.Labels[lceSuiteLabel] != lceSuiteValue {
 		report("state ConfigMap %s is not owned by this suite", lceStateConfigMap)
-		return
+		return false
 	}
 	if !allRuns && state.Labels[lceRunLabel] != cfg.runID {
 		report("state ConfigMap %s belongs to run %s, not %s; leaving it alone",
 			lceStateConfigMap, state.Labels[lceRunLabel], cfg.runID)
-		return
+		return true
 	}
 	wasSet, err := strconv.ParseBool(state.Data["wasSet"])
 	if err != nil {
 		report("parse state wasSet: %v", err)
-		return
+		return false
 	}
 	value, err := strconv.ParseBool(state.Data["value"])
 	if err != nil {
 		report("parse state value: %v", err)
-		return
+		return false
 	}
 	config := &operatorv1alpha1.DPFHCPProvisionerConfig{}
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -463,11 +542,13 @@ func lceRestoreState(t *testing.T, cfg lceConfig, c client.Client, fail, allRuns
 	})
 	if err != nil {
 		report("restore dpuHostMappingEnabled: %v", err)
-		return
+		return false
 	}
 	if err := c.Delete(ctx, state); err != nil && !apierrors.IsNotFound(err) {
 		report("delete state ConfigMap: %v", err)
+		return false
 	}
+	return true
 }
 
 func lceEnsureMappingEnabled(t *testing.T, cfg lceConfig, c client.Client) {

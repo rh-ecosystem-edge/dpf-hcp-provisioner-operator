@@ -39,6 +39,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -103,6 +105,58 @@ func imageDigest(image string) string {
 		return image[idx+1:]
 	}
 	return ""
+}
+
+func acquireGinkgoHubLock() (types.UID, string) {
+	GinkgoHelper()
+	runID := "ginkgo-" + utilrand.String(5)
+	owner := runID + "-" + utilrand.String(8)
+	lock := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      lceLockConfigMap,
+			Namespace: lceLockNamespace,
+			Labels:    map[string]string{lceSuiteLabel: lceSuiteValue},
+		},
+		Data: map[string]string{
+			lceRunLabel:            runID,
+			lceStateNamespaceKey:   dpfOperatorConfigNamespace,
+			lceLockAcquiredDataKey: time.Now().UTC().Format(time.RFC3339),
+			lceLockOwnerKey:        owner,
+		},
+	}
+	if err := k8sClient.Create(context.Background(), lock); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			existing := &corev1.ConfigMap{}
+			Expect(k8sClient.Get(context.Background(), types.NamespacedName{
+				Name: lceLockConfigMap, Namespace: lceLockNamespace,
+			}, existing)).To(Succeed())
+			Fail(fmt.Sprintf("another E2E run (%s) is active; run make test-e2e-live-cleanup after it finishes",
+				existing.Data[lceRunLabel]))
+		}
+		Expect(err).NotTo(HaveOccurred(), "acquire E2E hub lock")
+	}
+	return lock.UID, owner
+}
+
+func releaseGinkgoHubLock(uid types.UID, owner string) {
+	GinkgoHelper()
+	if uid == "" {
+		return
+	}
+	ctx := context.Background()
+	lock := &corev1.ConfigMap{}
+	err := k8sClient.Get(ctx, types.NamespacedName{
+		Name: lceLockConfigMap, Namespace: lceLockNamespace,
+	}, lock)
+	if apierrors.IsNotFound(err) {
+		return
+	}
+	Expect(err).NotTo(HaveOccurred(), "get E2E hub lock")
+	if lock.UID != uid || lock.Data[lceLockOwnerKey] != owner {
+		return
+	}
+	Expect(k8sClient.Delete(ctx, lock, client.Preconditions{UID: &uid})).To(
+		Succeed(), "release E2E hub lock")
 }
 
 func verifyHostMappingCRDs() {
@@ -196,6 +250,11 @@ var _ = BeforeSuite(func() {
 
 	k8sClient, err = client.New(k8sConfig, client.Options{Scheme: runtimeScheme})
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to create controller-runtime client")
+
+	// The suite mutates cluster-scoped resources (Helm release, CRDs, feature
+	// flag), so serialize it with every other E2E run on this hub.
+	suiteLockUID, suiteLockOwner := acquireGinkgoHubLock()
+	DeferCleanup(releaseGinkgoHubLock, suiteLockUID, suiteLockOwner)
 
 	if testingOnOCP {
 		By("deploying HyperShift operator on management cluster")

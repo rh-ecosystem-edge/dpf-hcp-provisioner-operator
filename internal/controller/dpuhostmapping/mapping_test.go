@@ -436,6 +436,14 @@ func reconcileMapping(t *testing.T, r *Reconciler) {
 	}
 }
 
+func reconcileKey(t *testing.T, r *Reconciler, name string) {
+	t.Helper()
+	key := types.NamespacedName{Namespace: testDPFNamespace, Name: name}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func findMapping(t *testing.T, c client.Client, name string) *operatorv1alpha1.DPUHostMapping {
 	t.Helper()
 	var obj operatorv1alpha1.DPUHostMapping
@@ -1115,14 +1123,14 @@ func TestMappingLeavesAConflictingRowAlone(t *testing.T) {
 	deleteObject(t, c, &provisioningv1alpha1.DPUDevice{ObjectMeta: metav1.ObjectMeta{
 		Name: testDeviceName, Namespace: testDPFNamespace,
 	}})
-	reconcileMapping(t, r)
+	reconcileKey(t, r, testDeviceName)
 	obj = findMapping(t, c, testDeviceName)
 	if obj == nil || obj.Spec.DPUDeviceName != "another-device" {
 		t.Fatalf("row = %#v, want the conflicting object preserved", obj)
 	}
 
 	deleteObject(t, c, otherDevice)
-	reconcileMapping(t, r)
+	reconcileKey(t, r, "another-device")
 	if obj := findMapping(t, c, testDeviceName); obj != nil {
 		t.Fatalf("row = %#v, want the conflict removed after its device is gone", obj)
 	}
@@ -1134,7 +1142,7 @@ func TestMappingLeavesAConflictingRowAlone(t *testing.T) {
 	if err := c.Create(context.Background(), recreated); err != nil {
 		t.Fatal(err)
 	}
-	reconcileMapping(t, r)
+	reconcileKey(t, r, testDeviceName)
 	obj = findMapping(t, c, testDeviceName)
 	if obj == nil || obj.Spec.DPUDeviceName != testDeviceName {
 		t.Fatalf("row = %#v, want the correct row after the conflict is removed", obj)

@@ -134,21 +134,25 @@ func TestCustomerFlowLive(t *testing.T) {
 	// The lock is hub-wide because dpuHostMappingEnabled is cluster-scoped.
 	// Acquire it before any cleanup so a second invocation cannot touch the
 	// active run's fixtures or state.
-	lceAcquireLock(t, cfg, c)
+	lockUID, lockOwner := lceAcquireLock(t, cfg, c)
+	initialized := false
 	t.Cleanup(func() {
-		lceReleaseLock(t, cfg, c, false, false)
+		if !initialized {
+			lceReleaseLock(t, c, lockUID, lockOwner, false)
+			return
+		}
+		// Restore the snapshot before releasing the lock. If restoration fails,
+		// keep the lock so the explicit cleanup target can retry safely.
+		if lceRestoreState(t, cfg, c, false, false) {
+			lceCleanupStale(t, cfg, c, false, false)
+			lceReleaseLock(t, c, lockUID, lockOwner, false)
+		}
 	})
 	// Only touch this run's objects. A second live invocation must not delete
 	// another active run's fixtures; use the explicit cleanup target for that.
 	lceCleanupStale(t, cfg, c, false, false)
 	lceInitState(t, cfg, c)
-	// Register cleanup only after this run owns the state snapshot. If another
-	// run is active, lceInitState fails and this run must not restore or delete
-	// that run's snapshot.
-	t.Cleanup(func() {
-		lceRestoreState(t, cfg, c, false, false)
-		lceCleanupStale(t, cfg, c, false, false)
-	})
+	initialized = true
 
 	t.Run("ExplicitBMHAssociation", func(t *testing.T) {
 		lceTestExplicitBMHAssociation(t, cfg, c)
