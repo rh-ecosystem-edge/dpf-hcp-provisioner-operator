@@ -17,12 +17,14 @@ limitations under the License.
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -121,7 +123,7 @@ func e2ePinKubeconfig() string {
 	GinkgoHelper()
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	if f := flag.Lookup(config.KubeconfigFlagName); f != nil && f.Value.String() != "" {
-		rules.ExplicitPath = f.Value.String()
+		rules.ExplicitPath = e2eAbsoluteKubeconfig(f.Value.String())
 	}
 	raw, err := rules.Load()
 	Expect(err).NotTo(HaveOccurred(), "load kubeconfig for pinning")
@@ -197,16 +199,95 @@ func e2eSplitMakeFlags(value string) []string {
 	return fields
 }
 
+func e2eUnescapeMakeToken(value string) string {
+	var out strings.Builder
+	escaped := false
+	for _, r := range value {
+		if escaped {
+			out.WriteRune(r)
+			escaped = false
+			continue
+		}
+		if r == '\\' {
+			escaped = true
+			continue
+		}
+		out.WriteRune(r)
+	}
+	if escaped {
+		out.WriteRune('\\')
+	}
+	return out.String()
+}
+
+func e2eIsMakeAssignment(field, name string) bool {
+	normalized := e2eUnescapeMakeToken(field)
+	idx := strings.Index(normalized, name)
+	if idx < 0 {
+		return false
+	}
+	suffix := strings.TrimLeft(normalized[idx+len(name):], " ")
+	return strings.HasPrefix(suffix, "=") || strings.HasPrefix(suffix, ":")
+}
+
 func e2eStripMakeVariable(makeflags, name string) string {
 	fields := e2eSplitMakeFlags(makeflags)
 	out := fields[:0]
 	for _, field := range fields {
-		if strings.Contains(field, name+"=") || strings.Contains(field, name+":") {
+		if e2eIsMakeAssignment(field, name) {
 			continue
 		}
 		out = append(out, field)
 	}
 	return strings.Join(out, " ")
+}
+
+// e2eRun runs a setup command with a watchdog that kills its process group if
+// the test process exits, including a hard go test timeout.
+func e2eRun(cmd *exec.Cmd) (string, error) {
+	dir, _ := utils.GetProjectDir()
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GO111MODULE=on")
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	cmd.Stderr = &output
+	command := strings.Join(cmd.Args, " ")
+	_, _ = fmt.Fprintf(GinkgoWriter, "running: %q\n", command)
+	if err := cmd.Start(); err != nil {
+		return output.String(), err
+	}
+
+	doneFile, err := os.CreateTemp("", "e2e-cmd-done-*")
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+		return output.String(), err
+	}
+	donePath := doneFile.Name()
+	_ = doneFile.Close()
+	_ = os.Remove(donePath)
+
+	watchdog := exec.Command("sh", "-c", `
+while kill -0 "$1" 2>/dev/null; do
+  if [ -f "$2" ]; then exit 0; fi
+  sleep 1
+done
+kill -KILL -"$3" 2>/dev/null
+`, "sh", strconv.Itoa(os.Getpid()), donePath, strconv.Itoa(cmd.Process.Pid))
+	watchdog.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	_ = watchdog.Start()
+
+	cmdErr := cmd.Wait()
+	_ = os.WriteFile(donePath, []byte("done"), 0o600)
+	if watchdog.Process != nil {
+		_ = watchdog.Process.Kill()
+		_, _ = watchdog.Process.Wait()
+	}
+	_ = os.Remove(donePath)
+	if cmdErr != nil {
+		return output.String(), fmt.Errorf("%q failed: %w", command, cmdErr)
+	}
+	return output.String(), nil
 }
 
 func e2eCommand(name string, args ...string) *exec.Cmd {
@@ -348,9 +429,6 @@ var _ = BeforeSuite(func() {
 	testingOnOCP = os.Getenv("KIND_ONLY_TESTS") != "true"
 
 	By("initializing Kubernetes client")
-	var err error
-	k8sConfig, err = config.GetConfig()
-	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to get kubeconfig")
 	// Make subprocesses (make, helm, kubectl) use the same kubeconfig as the
 	// Go client when --kubeconfig was passed on the test command line.
 	if f := flag.Lookup(config.KubeconfigFlagName); f != nil && f.Value.String() != "" {
@@ -358,8 +436,13 @@ var _ = BeforeSuite(func() {
 	} else if value := os.Getenv("KUBECONFIG"); value != "" {
 		ExpectWithOffset(1, os.Setenv("KUBECONFIG", e2eAbsoluteKubeconfig(value))).To(Succeed())
 	}
+	// Pin the current context first, then load the Go client from that same
+	// snapshot so the lock and every subprocess target one hub.
 	pinnedKubeconfig := e2ePinKubeconfig()
 	ExpectWithOffset(1, os.Setenv("KUBECONFIG", pinnedKubeconfig)).To(Succeed())
+	var err error
+	k8sConfig, err = config.GetConfig()
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to get kubeconfig")
 	// Helm must use the same current context as the Go client. A different
 	// Helm endpoint or context would mutate a hub that does not hold our lock.
 	for _, name := range []string{
@@ -415,13 +498,13 @@ var _ = BeforeSuite(func() {
 	if testingOnOCP {
 		By("deploying HyperShift operator on management cluster")
 		cmd := e2eCommand("make", "e2e-deploy-hypershift")
-		_, err = utils.Run(cmd)
+		_, err = e2eRun(cmd)
 		ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to deploy HyperShift operator")
 	}
 
 	By("installing external CRDs")
 	cmd := e2eCommand("make", "apply-crds-for-e2e")
-	_, err = utils.Run(cmd)
+	_, err = e2eRun(cmd)
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to install external CRDs")
 
 	// Stub CRDs for the synthetic host-mapping suite. Installed before Helm so
@@ -433,7 +516,7 @@ var _ = BeforeSuite(func() {
 	// APIs verify them in their own setup.
 	By("installing host-mapping stub CRDs when missing")
 	cmd = e2eCommand("make", "apply-host-reboot-crds-for-e2e")
-	stubOutput, stubErr := utils.Run(cmd)
+	stubOutput, stubErr := e2eRun(cmd)
 	if stubErr != nil {
 		_, _ = fmt.Fprintf(GinkgoWriter,
 			"host-mapping stub setup did not complete: %v\n%s\n", stubErr, stubOutput)
@@ -460,7 +543,7 @@ var _ = BeforeSuite(func() {
 	// Uninstall previous helm release (if exists) to ensure clean slate.
 	uninstallCmd := e2eCommand("helm", "uninstall", "dpf-hcp-provisioner-operator",
 		"--namespace", "dpf-hcp-provisioner-system", "--ignore-not-found", "--timeout=2m")
-	_, _ = utils.Run(uninstallCmd) // Ignore errors - might not exist on first run
+	_, _ = e2eRun(uninstallCmd) // Ignore errors - might not exist on first run
 
 	// Wait for operator pods to be fully terminated
 	By("waiting for operator pods to terminate")
@@ -515,7 +598,7 @@ var _ = BeforeSuite(func() {
 	}
 
 	cmd = e2eCommand("helm", helmArgs...)
-	_, err = utils.Run(cmd)
+	_, err = e2eRun(cmd)
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to deploy operator via helm")
 })
 

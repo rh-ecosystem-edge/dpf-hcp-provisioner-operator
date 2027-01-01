@@ -491,18 +491,11 @@ func hrExpectUnattributed(g Gomega, obj *provisioningv1alpha1.DPUHostMapping, re
 	g.Expect(obj.Status.TenantNodeName).To(BeEmpty())
 }
 
-// hrDeleteIgnoringNotFound deletes obj and waits until it is gone. The
-// UID and resourceVersion preconditions prevent deleting a replacement created
-// after the caller listed the object.
-func hrDeleteIgnoringNotFound(obj client.Object) {
+// hrDeleteObserved deletes the exact object version the caller observed and
+// waits until it is gone. UID and resourceVersion preconditions prevent
+// deleting a replacement created after the caller's read.
+func hrDeleteObserved(obj client.Object) {
 	ctx := context.Background()
-	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
-		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
-			return
-		}
-		warnError("failed to get %T %s/%s: %v", obj, obj.GetNamespace(), obj.GetName(), err)
-		return
-	}
 	uid := obj.GetUID()
 	resourceVersion := obj.GetResourceVersion()
 	if err := k8sClient.Delete(ctx, obj, client.Preconditions{
@@ -515,6 +508,19 @@ func hrDeleteIgnoringNotFound(obj client.Object) {
 		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)
 		return apierrors.IsNotFound(err) || meta.IsNoMatchError(err)
 	}, time.Minute, time.Second).Should(BeTrue(), "%T %s/%s was not deleted", obj, obj.GetNamespace(), obj.GetName())
+}
+
+// hrDeleteIgnoringNotFound fetches obj, then deletes that exact version.
+func hrDeleteIgnoringNotFound(obj client.Object) {
+	ctx := context.Background()
+	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			return
+		}
+		warnError("failed to get %T %s/%s: %v", obj, obj.GetNamespace(), obj.GetName(), err)
+		return
+	}
+	hrDeleteObserved(obj)
 }
 
 // hrCleanup deletes only the objects this spec creates. The tenant and DPF
@@ -553,6 +559,6 @@ func hrCleanup() {
 		if mapping.Spec.DPUDeviceName != name {
 			continue
 		}
-		hrDeleteIgnoringNotFound(mapping)
+		hrDeleteObserved(mapping)
 	}
 }

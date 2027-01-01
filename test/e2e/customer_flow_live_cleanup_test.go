@@ -440,7 +440,7 @@ func lceStartLockHeartbeat(c client.Client, uid types.UID, owner string) func() 
 					}
 					lock.Data[lceLockRenewKey] = time.Now().UTC().Format(time.RFC3339)
 					if err := c.Update(ctx, lock); err == nil {
-						if e2eLeaseExpired.Load() || time.Since(attempt) > lceLockLease {
+						if e2eLeaseExpired.Load() || time.Since(lastOK) > lceLockLease {
 							e2eLeaseExpired.Store(true)
 							e2eLockLost.Store(true)
 							e2eCancelCommands()

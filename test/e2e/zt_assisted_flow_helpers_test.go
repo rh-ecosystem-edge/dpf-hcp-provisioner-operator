@@ -721,7 +721,11 @@ func (f *ztAssistedFlowFixture) expectBMHLabel(bmhName, key, value string) {
 
 func (f *ztAssistedFlowFixture) delete(obj client.Object) {
 	GinkgoHelper()
-	if err := f.client.Delete(context.Background(), obj); err != nil && !apierrors.IsNotFound(err) {
+	var opts []client.DeleteOption
+	if uid, rv := obj.GetUID(), obj.GetResourceVersion(); uid != "" && rv != "" {
+		opts = append(opts, client.Preconditions{UID: &uid, ResourceVersion: &rv})
+	}
+	if err := f.client.Delete(context.Background(), obj, opts...); err != nil && !apierrors.IsNotFound(err) {
 		Fail(fmt.Sprintf("delete %T %s: %v", obj, obj.GetName(), err))
 	}
 }
