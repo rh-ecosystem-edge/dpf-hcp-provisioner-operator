@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -38,17 +39,54 @@ var (
 	e2eLeaseFilePath   string
 )
 
+func e2eLeaseFileFailed() {
+	e2eLeaseExpired.Store(true)
+	e2eLockLost.Store(true)
+	e2eCancelCommands()
+	panic("failed to write the E2E lease deadline")
+}
+
+// e2eWriteLeaseDeadline atomically replaces the lease file so the shell
+// watchdog never observes an empty or partial deadline.
 func e2eWriteLeaseDeadline() {
 	if e2eLeaseFilePath == "" {
 		file, err := os.CreateTemp("", "e2e-lease-*")
 		if err != nil {
+			e2eLeaseFileFailed()
 			return
 		}
 		e2eLeaseFilePath = file.Name()
 		_ = file.Close()
 	}
-	deadline := time.Now().Add(lceLockLease).Unix()
-	_ = os.WriteFile(e2eLeaseFilePath, []byte(strconv.FormatInt(deadline, 10)), 0o600)
+	deadline := []byte(strconv.FormatInt(time.Now().Add(lceLockLease).Unix(), 10))
+	tmp, err := os.CreateTemp(filepath.Dir(e2eLeaseFilePath), ".e2e-lease-*")
+	if err != nil {
+		e2eLeaseFileFailed()
+		return
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(deadline); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		e2eLeaseFileFailed()
+		return
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		e2eLeaseFileFailed()
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		e2eLeaseFileFailed()
+		return
+	}
+	if err := os.Rename(tmpName, e2eLeaseFilePath); err != nil {
+		_ = os.Remove(tmpName)
+		e2eLeaseFileFailed()
+		return
+	}
 }
 
 func e2eRemoveLeaseFile() {
@@ -430,19 +468,15 @@ func lceStartLockHeartbeat(c client.Client, uid types.UID, owner string) func() 
 				return
 			case <-ticker.C:
 				attempt := time.Now()
-				if e2eLeaseExpired.Load() {
-					e2eCancelCommands()
-					time.Sleep(time.Second)
-					panic("E2E hub lease expired")
-				}
-				if time.Since(lastOK) > lceLockLease {
+				deadline := lastOK.Add(lceLockLease)
+				if e2eLeaseExpired.Load() || !time.Now().Before(deadline) {
 					e2eLeaseExpired.Store(true)
 					e2eLockLost.Store(true)
 					e2eCancelCommands()
 					time.Sleep(time.Second)
 					panic("E2E hub lease expired before it could be renewed")
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), time.Until(deadline))
 				lock := &corev1.ConfigMap{}
 				err := c.Get(ctx, types.NamespacedName{
 					Name: lceLockConfigMap, Namespace: lceLockNamespace,
@@ -464,9 +498,17 @@ func lceStartLockHeartbeat(c client.Client, uid types.UID, owner string) func() 
 						time.Sleep(time.Second)
 						panic("E2E hub lock ownership was lost")
 					}
+					if e2eLeaseExpired.Load() || !time.Now().Before(deadline) {
+						cancel()
+						e2eLeaseExpired.Store(true)
+						e2eLockLost.Store(true)
+						e2eCancelCommands()
+						time.Sleep(time.Second)
+						panic("E2E hub lease expired before renewal completed")
+					}
 					lock.Data[lceLockRenewKey] = time.Now().UTC().Format(time.RFC3339)
 					if err := c.Update(ctx, lock); err == nil {
-						if e2eLeaseExpired.Load() || time.Since(lastOK) > lceLockLease {
+						if e2eLeaseExpired.Load() || !time.Now().Before(deadline) {
 							e2eLeaseExpired.Store(true)
 							e2eLockLost.Store(true)
 							e2eCancelCommands()

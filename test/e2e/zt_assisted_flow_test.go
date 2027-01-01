@@ -1287,6 +1287,17 @@ func (f *ztAssistedFlowFixture) createConflictingMapping(
 		if err == nil {
 			g.Expect(ztAssistedFlowMappingDeviceName(existing)).To(Equal(name),
 				"refusing to delete mapping %s owned by a different device", name)
+			device := &provisioningv1.DPUDevice{}
+			g.Expect(f.client.Get(ctx, ztAssistedFlowObjectKey(f.cfg.dpfNamespace, name), device)).To(Succeed())
+			owned := false
+			for _, ref := range existing.GetOwnerReferences() {
+				if ref.UID == device.UID {
+					owned = true
+					break
+				}
+			}
+			g.Expect(owned).To(BeTrue(),
+				"refusing to delete mapping %s not owned by fixture device %s", name, device.UID)
 			uid := existing.GetUID()
 			rv := existing.GetResourceVersion()
 			g.Expect(client.IgnoreNotFound(f.client.Delete(ctx, existing,

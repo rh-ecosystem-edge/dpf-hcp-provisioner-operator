@@ -256,13 +256,27 @@ export E2E_PGID
 (
   while kill -0 "$E2E_TEST_PID" 2>/dev/null; do
     if [ -f "$E2E_DONE_FILE" ]; then exit 0; fi
-    if [ -n "$E2E_LEASE_FILE" ] && [ -f "$E2E_LEASE_FILE" ]; then
-      deadline=$(cat "$E2E_LEASE_FILE" 2>/dev/null)
-      now=$(date +%s)
-      if [ -n "$deadline" ] && [ "$now" -gt "$deadline" ]; then
+    if [ -z "$E2E_LEASE_FILE" ] || [ ! -s "$E2E_LEASE_FILE" ]; then
+      kill -KILL -"$E2E_PGID" 2>/dev/null
+      exit 0
+    fi
+    deadline=$(cat "$E2E_LEASE_FILE" 2>/dev/null)
+    now=$(date +%s)
+    case "$deadline" in
+      ''|*[!0-9]*)
         kill -KILL -"$E2E_PGID" 2>/dev/null
         exit 0
-      fi
+        ;;
+    esac
+    case "$now" in
+      ''|*[!0-9]*)
+        kill -KILL -"$E2E_PGID" 2>/dev/null
+        exit 0
+        ;;
+    esac
+    if [ "$now" -gt "$deadline" ]; then
+      kill -KILL -"$E2E_PGID" 2>/dev/null
+      exit 0
     fi
     sleep 1
   done
@@ -482,14 +496,17 @@ var _ = BeforeSuite(func() {
 	} {
 		ExpectWithOffset(1, os.Unsetenv(name)).To(Succeed())
 	}
-	// A command-line KUBECONFIG from the outer make is propagated through
-	// MAKEFLAGS and would override the absolute path in nested make calls.
-	// Remove it so the environment value wins.
-	for _, name := range []string{"MAKEFLAGS", "GNUMAKEFLAGS"} {
-		if value := os.Getenv(name); value != "" {
-			ExpectWithOffset(1, os.Setenv(name, e2eStripMakeVariable(value, "KUBECONFIG"))).To(Succeed())
+	// Command-line KUBECONFIG and KUBECTL from the outer make are propagated
+	// through MAKEFLAGS and would override the pinned values in nested make
+	// calls. Remove them so the environment wins.
+	for _, variable := range []string{"KUBECONFIG", "KUBECTL"} {
+		for _, name := range []string{"MAKEFLAGS", "GNUMAKEFLAGS"} {
+			if value := os.Getenv(name); value != "" {
+				ExpectWithOffset(1, os.Setenv(name, e2eStripMakeVariable(value, variable))).To(Succeed())
+			}
 		}
 	}
+	ExpectWithOffset(1, os.Setenv("KUBECTL", "kubectl")).To(Succeed())
 
 	// Initialize scheme with all required types
 	runtimeScheme = runtime.NewScheme()

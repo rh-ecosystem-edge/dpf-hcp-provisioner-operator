@@ -522,8 +522,15 @@ func hrDeleteObserved(obj client.Object) {
 		return
 	}
 	Eventually(func() bool {
-		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)
-		return apierrors.IsNotFound(err) || meta.IsNoMatchError(err)
+		latest := obj.DeepCopyObject().(client.Object)
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), latest)
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			return true
+		}
+		if err != nil {
+			return false
+		}
+		return latest.GetUID() != uid
 	}, time.Minute, time.Second).Should(BeTrue(), "%T %s/%s was not deleted", obj, obj.GetNamespace(), obj.GetName())
 }
 
