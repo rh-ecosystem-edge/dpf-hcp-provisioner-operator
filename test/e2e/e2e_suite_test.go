@@ -22,7 +22,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -109,9 +111,39 @@ func imageDigest(image string) string {
 	return ""
 }
 
+func e2eAbsoluteKubeconfig(value string) string {
+	parts := filepath.SplitList(value)
+	for i, part := range parts {
+		if part == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(part); err == nil {
+			parts[i] = abs
+		}
+	}
+	return strings.Join(parts, string(filepath.ListSeparator))
+}
+
+// e2eCommand runs a subprocess in its own process group and kills the whole
+// group when the hub lock is lost, so make/kubectl/helm cannot keep mutating
+// the cluster after the test process stops.
+func e2eCommand(name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(e2eCommandContext(), name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	return cmd
+}
+
 func acquireGinkgoHubLock(c client.WithWatch) (types.UID, string, func()) {
 	GinkgoHelper()
 	e2eLockLost.Store(false)
+	e2eLastRenew.Store(time.Now().UnixNano())
+	e2eResetCommandContext()
 	runID := "ginkgo-" + utilrand.String(5)
 	owner := runID + "-" + utilrand.String(8)
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -238,7 +270,9 @@ var _ = BeforeSuite(func() {
 	// Make subprocesses (make, helm, kubectl) use the same kubeconfig as the
 	// Go client when --kubeconfig was passed on the test command line.
 	if f := flag.Lookup(config.KubeconfigFlagName); f != nil && f.Value.String() != "" {
-		ExpectWithOffset(1, os.Setenv("KUBECONFIG", f.Value.String())).To(Succeed())
+		ExpectWithOffset(1, os.Setenv("KUBECONFIG", e2eAbsoluteKubeconfig(f.Value.String()))).To(Succeed())
+	} else if value := os.Getenv("KUBECONFIG"); value != "" {
+		ExpectWithOffset(1, os.Setenv("KUBECONFIG", e2eAbsoluteKubeconfig(value))).To(Succeed())
 	}
 
 	// Initialize scheme with all required types
@@ -278,13 +312,13 @@ var _ = BeforeSuite(func() {
 
 	if testingOnOCP {
 		By("deploying HyperShift operator on management cluster")
-		cmd := exec.Command("make", "e2e-deploy-hypershift")
+		cmd := e2eCommand("make", "e2e-deploy-hypershift")
 		_, err = utils.Run(cmd)
 		ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to deploy HyperShift operator")
 	}
 
 	By("installing external CRDs")
-	cmd := exec.Command("make", "apply-crds-for-e2e")
+	cmd := e2eCommand("make", "apply-crds-for-e2e")
 	_, err = utils.Run(cmd)
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to install external CRDs")
 
@@ -296,7 +330,7 @@ var _ = BeforeSuite(func() {
 	// must not block unrelated focused suites, so the suites that need these
 	// APIs verify them in their own setup.
 	By("installing host-mapping stub CRDs when missing")
-	cmd = exec.Command("make", "apply-host-reboot-crds-for-e2e")
+	cmd = e2eCommand("make", "apply-host-reboot-crds-for-e2e")
 	stubOutput, stubErr := utils.Run(cmd)
 	if stubErr != nil {
 		_, _ = fmt.Fprintf(GinkgoWriter,
@@ -322,7 +356,7 @@ var _ = BeforeSuite(func() {
 
 	By("uninstalling any previous operator helm release")
 	// Uninstall previous helm release (if exists) to ensure clean slate.
-	uninstallCmd := exec.Command("helm", "uninstall", "dpf-hcp-provisioner-operator",
+	uninstallCmd := e2eCommand("helm", "uninstall", "dpf-hcp-provisioner-operator",
 		"--namespace", "dpf-hcp-provisioner-system", "--ignore-not-found", "--timeout=2m")
 	_, _ = utils.Run(uninstallCmd) // Ignore errors - might not exist on first run
 
@@ -378,7 +412,7 @@ var _ = BeforeSuite(func() {
 		helmArgs = append(helmArgs, "--set", "placement.target=custom")
 	}
 
-	cmd = exec.Command("helm", helmArgs...)
+	cmd = e2eCommand("helm", helmArgs...)
 	_, err = utils.Run(cmd)
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to deploy operator via helm")
 })

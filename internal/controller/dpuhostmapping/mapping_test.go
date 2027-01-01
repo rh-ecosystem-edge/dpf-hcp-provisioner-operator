@@ -1174,7 +1174,7 @@ func TestMappingLeavesAConflictingRowAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcileMapping(t, r)
-	if obj := findMapping(t, c, testDeviceName); obj != nil && obj.Spec.DPUDeviceName == testOtherDevice {
+	if obj := findMapping(t, c, testDeviceName); obj != nil && obj.Spec.DPUDeviceName == "missing-device" {
 		t.Fatalf("row = %#v, want the orphaned conflict removed by full sync", obj)
 	}
 }

@@ -74,6 +74,16 @@ func (r *Reconciler) syncDevice(ctx context.Context, key types.NamespacedName) e
 	var device provisioningv1alpha1.DPUDevice
 	if err := r.Get(ctx, key, &device); err != nil {
 		if apierrors.IsNotFound(err) {
+			// The cache can lag a newly created device. Confirm the absence
+			// through the API reader before deleting anything that depends on it.
+			var current provisioningv1alpha1.DPUDevice
+			apiErr := r.reader().Get(ctx, key, &current)
+			if apiErr == nil {
+				return nil
+			}
+			if !apierrors.IsNotFound(apiErr) {
+				return apiErr
+			}
 			if err := r.deleteMapping(ctx, key); err != nil {
 				return err
 			}

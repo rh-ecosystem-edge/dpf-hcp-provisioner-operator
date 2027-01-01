@@ -26,9 +26,30 @@ import (
 )
 
 var (
-	errE2ELockLost = errors.New("E2E hub lock lost")
-	e2eLockLost    atomic.Bool
+	errE2ELockLost     = errors.New("E2E hub lock lost")
+	errE2ELeaseExpired = errors.New("E2E hub lease expired")
+	e2eLockLost        atomic.Bool
+	e2eLastRenew       atomic.Int64
+	e2eCmdCtx          context.Context
+	e2eCmdCancel       context.CancelFunc
 )
+
+func e2eResetCommandContext() {
+	e2eCmdCtx, e2eCmdCancel = context.WithCancel(context.Background())
+}
+
+func e2eCommandContext() context.Context {
+	if e2eCmdCtx == nil {
+		return context.Background()
+	}
+	return e2eCmdCtx
+}
+
+func e2eCancelCommands() {
+	if e2eCmdCancel != nil {
+		e2eCmdCancel()
+	}
+}
 
 const (
 	lceStateConfigMap      = "e2e-cust-state"
@@ -80,6 +101,10 @@ func e2eGuardedClient(c client.WithWatch) client.WithWatch {
 	blocked := func() error {
 		if e2eLockLost.Load() {
 			return errE2ELockLost
+		}
+		if last := e2eLastRenew.Load(); last != 0 &&
+			time.Since(time.Unix(0, last)) > lceLockLease {
+			return errE2ELeaseExpired
 		}
 		return nil
 	}
@@ -163,6 +188,8 @@ func e2eGuardedClient(c client.WithWatch) client.WithWatch {
 func lceAcquireLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, string, func()) {
 	t.Helper()
 	e2eLockLost.Store(false)
+	e2eLastRenew.Store(time.Now().UnixNano())
+	e2eResetCommandContext()
 	ctx := context.Background()
 	owner := cfg.runID + "-" + utilrand.String(8)
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -208,6 +235,8 @@ func lceAcquireLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, st
 func lceTakeOverLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, string, string, func()) {
 	t.Helper()
 	e2eLockLost.Store(false)
+	e2eLastRenew.Store(time.Now().UnixNano())
+	e2eResetCommandContext()
 	ctx := context.Background()
 	owner := cfg.runID + "-" + utilrand.String(8)
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -297,11 +326,18 @@ func lceStartLockHeartbeat(c client.Client, uid types.UID, owner string) func() 
 		defer wg.Done()
 		ticker := time.NewTicker(lceLockHeartbeat)
 		defer ticker.Stop()
+		lastOK := time.Now()
 		for {
 			select {
 			case <-stop:
 				return
 			case <-ticker.C:
+				if time.Since(lastOK) > lceLockLease {
+					e2eLockLost.Store(true)
+					e2eCancelCommands()
+					time.Sleep(time.Second)
+					panic("E2E hub lease expired before it could be renewed")
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				lock := &corev1.ConfigMap{}
 				err := c.Get(ctx, types.NamespacedName{
@@ -310,16 +346,23 @@ func lceStartLockHeartbeat(c client.Client, uid types.UID, owner string) func() 
 				if apierrors.IsNotFound(err) {
 					cancel()
 					e2eLockLost.Store(true)
+					e2eCancelCommands()
+					time.Sleep(time.Second)
 					panic("E2E hub lock was deleted")
 				}
 				if err == nil {
 					if lock.UID != uid || lock.Data[lceLockOwnerKey] != owner {
 						cancel()
 						e2eLockLost.Store(true)
+						e2eCancelCommands()
+						time.Sleep(time.Second)
 						panic("E2E hub lock ownership was lost")
 					}
 					lock.Data[lceLockRenewKey] = time.Now().UTC().Format(time.RFC3339)
-					_ = c.Update(ctx, lock)
+					if err := c.Update(ctx, lock); err == nil {
+						lastOK = time.Now()
+						e2eLastRenew.Store(lastOK.UnixNano())
+					}
 				}
 				cancel()
 			}

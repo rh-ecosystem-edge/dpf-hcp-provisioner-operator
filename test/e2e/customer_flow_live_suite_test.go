@@ -138,6 +138,7 @@ func TestCustomerFlowLive(t *testing.T) {
 	c := e2eGuardedClient(rawClient)
 	initialized := false
 	t.Cleanup(func() {
+		defer stopHeartbeat()
 		if !initialized {
 			stopHeartbeat()
 			lceReleaseLock(t, rawClient, lockUID, lockOwner, false)
