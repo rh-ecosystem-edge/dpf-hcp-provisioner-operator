@@ -48,7 +48,7 @@ func e2eLeaseFileFailed() {
 
 // e2eWriteLeaseDeadline atomically replaces the lease file so the shell
 // watchdog never observes an empty or partial deadline.
-func e2eWriteLeaseDeadline() {
+func e2eWriteLeaseDeadline(deadline time.Time) {
 	if e2eLeaseFilePath == "" {
 		file, err := os.CreateTemp("", "e2e-lease-*")
 		if err != nil {
@@ -58,14 +58,14 @@ func e2eWriteLeaseDeadline() {
 		e2eLeaseFilePath = file.Name()
 		_ = file.Close()
 	}
-	deadline := []byte(strconv.FormatInt(time.Now().Add(lceLockLease).Unix(), 10))
+	contents := []byte(strconv.FormatInt(deadline.Unix(), 10))
 	tmp, err := os.CreateTemp(filepath.Dir(e2eLeaseFilePath), ".e2e-lease-*")
 	if err != nil {
 		e2eLeaseFileFailed()
 		return
 	}
 	tmpName := tmp.Name()
-	if _, err := tmp.Write(deadline); err != nil {
+	if _, err := tmp.Write(contents); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
 		e2eLeaseFileFailed()
@@ -319,11 +319,12 @@ func lceAcquireLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, st
 	t.Helper()
 	e2eLockLost.Store(false)
 	e2eLeaseExpired.Store(false)
-	e2eLastRenew.Store(time.Now().UnixNano())
+	acquiredAt := time.Now()
+	e2eLastRenew.Store(acquiredAt.UnixNano())
 	e2eResetCommandContext()
 	ctx := context.Background()
 	owner := cfg.runID + "-" + utilrand.String(8)
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := acquiredAt.UTC().Format(time.RFC3339)
 	lock := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      lceLockConfigMap,
@@ -355,7 +356,7 @@ func lceAcquireLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, st
 		t.Fatalf("another E2E run (%s) is active; run make test-e2e-live-cleanup after it finishes",
 			existing.Data[lceRunLabel])
 	}
-	e2eWriteLeaseDeadline()
+	e2eWriteLeaseDeadline(acquiredAt.Add(lceLockLease))
 	return lock.UID, owner, lceStartLockHeartbeat(c, lock.UID, owner)
 }
 
@@ -368,11 +369,12 @@ func lceTakeOverLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, s
 	t.Helper()
 	e2eLockLost.Store(false)
 	e2eLeaseExpired.Store(false)
-	e2eLastRenew.Store(time.Now().UnixNano())
+	acquiredAt := time.Now()
+	e2eLastRenew.Store(acquiredAt.UnixNano())
 	e2eResetCommandContext()
 	ctx := context.Background()
 	owner := cfg.runID + "-" + utilrand.String(8)
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := acquiredAt.UTC().Format(time.RFC3339)
 	lock := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      lceLockConfigMap,
@@ -388,7 +390,7 @@ func lceTakeOverLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, s
 		},
 	}
 	if err := c.Create(ctx, lock); err == nil {
-		e2eWriteLeaseDeadline()
+		e2eWriteLeaseDeadline(acquiredAt.Add(lceLockLease))
 		return lock.UID, cfg.dpfNamespace, owner, lceStartLockHeartbeat(c, lock.UID, owner)
 	} else if !apierrors.IsAlreadyExists(err) {
 		t.Fatalf("acquire cleanup lock: %v", err)
@@ -431,7 +433,7 @@ func lceTakeOverLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, s
 	// Give the previous owner's heartbeat time to observe the ownership change
 	// and stop its writes before cleanup starts.
 	time.Sleep(lceLockHeartbeat)
-	e2eWriteLeaseDeadline()
+	e2eWriteLeaseDeadline(acquiredAt.Add(lceLockLease))
 	return uid, stateNamespace, owner, lceStartLockHeartbeat(c, uid, owner)
 }
 
@@ -476,7 +478,7 @@ func lceStartLockHeartbeat(c client.Client, uid types.UID, owner string) func() 
 					time.Sleep(time.Second)
 					panic("E2E hub lease expired before it could be renewed")
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), time.Until(deadline))
+				ctx, cancel := context.WithDeadline(context.Background(), deadline)
 				lock := &corev1.ConfigMap{}
 				err := c.Get(ctx, types.NamespacedName{
 					Name: lceLockConfigMap, Namespace: lceLockNamespace,
@@ -518,7 +520,7 @@ func lceStartLockHeartbeat(c client.Client, uid types.UID, owner string) func() 
 						}
 						lastOK = attempt
 						e2eLastRenew.Store(attempt.UnixNano())
-						e2eWriteLeaseDeadline()
+						e2eWriteLeaseDeadline(attempt.Add(lceLockLease))
 					}
 				}
 				cancel()

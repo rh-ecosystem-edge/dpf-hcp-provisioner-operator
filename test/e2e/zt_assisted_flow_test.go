@@ -1277,7 +1277,7 @@ func (f *ztAssistedFlowFixture) expectMappingGone(name string) {
 // correct mapping first, so delete any occupant and retry until the
 // conflicting object exists.
 func (f *ztAssistedFlowFixture) createConflictingMapping(
-	name, dpuDeviceName string,
+	name, dpuDeviceName string, deviceUID types.UID,
 ) *unstructured.Unstructured {
 	GinkgoHelper()
 	ctx := context.Background()
@@ -1287,17 +1287,15 @@ func (f *ztAssistedFlowFixture) createConflictingMapping(
 		if err == nil {
 			g.Expect(ztAssistedFlowMappingDeviceName(existing)).To(Equal(name),
 				"refusing to delete mapping %s owned by a different device", name)
-			device := &provisioningv1.DPUDevice{}
-			g.Expect(f.client.Get(ctx, ztAssistedFlowObjectKey(f.cfg.dpfNamespace, name), device)).To(Succeed())
 			owned := false
 			for _, ref := range existing.GetOwnerReferences() {
-				if ref.UID == device.UID {
+				if ref.UID == deviceUID {
 					owned = true
 					break
 				}
 			}
 			g.Expect(owned).To(BeTrue(),
-				"refusing to delete mapping %s not owned by fixture device %s", name, device.UID)
+				"refusing to delete mapping %s not owned by fixture device %s", name, deviceUID)
 			uid := existing.GetUID()
 			rv := existing.GetResourceVersion()
 			g.Expect(client.IgnoreNotFound(f.client.Delete(ctx, existing,
@@ -1361,7 +1359,7 @@ func testConflictingMappingUntouched(cfg ztAssistedFlowConfig, c client.Client) 
 	f.newDevice("life-conflict-other", "E2E"+strings.ToUpper(cfg.runID)+"LCF1", false)
 
 	By("Creating a same-name mapping with a different immutable spec")
-	conflict := f.createConflictingMapping(device.Name, otherDevice)
+	conflict := f.createConflictingMapping(device.Name, otherDevice, device.UID)
 	f.expectMappingUntouched(device.Name, otherDevice, conflict.GetUID())
 
 	By("Forcing a device-driven reconcile")

@@ -274,7 +274,9 @@ export E2E_PGID
         exit 0
         ;;
     esac
-    if [ "$now" -gt "$deadline" ]; then
+    if [ "$now" -lt "$deadline" ] 2>/dev/null; then
+      :
+    else
       kill -KILL -"$E2E_PGID" 2>/dev/null
       exit 0
     fi
@@ -349,11 +351,12 @@ func acquireGinkgoHubLock(c client.WithWatch) (types.UID, string, func()) {
 	GinkgoHelper()
 	e2eLockLost.Store(false)
 	e2eLeaseExpired.Store(false)
-	e2eLastRenew.Store(time.Now().UnixNano())
+	acquiredAt := time.Now()
+	e2eLastRenew.Store(acquiredAt.UnixNano())
 	e2eResetCommandContext()
 	runID := "ginkgo-" + utilrand.String(5)
 	owner := runID + "-" + utilrand.String(8)
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := acquiredAt.UTC().Format(time.RFC3339)
 	lock := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      lceLockConfigMap,
@@ -379,7 +382,7 @@ func acquireGinkgoHubLock(c client.WithWatch) (types.UID, string, func()) {
 		}
 		Expect(err).NotTo(HaveOccurred(), "acquire E2E hub lock")
 	}
-	e2eWriteLeaseDeadline()
+	e2eWriteLeaseDeadline(acquiredAt.Add(lceLockLease))
 	return lock.UID, owner, lceStartLockHeartbeat(c, lock.UID, owner)
 }
 
