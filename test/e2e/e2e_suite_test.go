@@ -127,18 +127,22 @@ func e2eAbsoluteKubeconfig(value string) string {
 // e2eCommand runs a subprocess in its own process group and kills the whole
 // group when the hub lock is lost, so make/kubectl/helm cannot keep mutating
 // the cluster after the test process stops.
-func e2eCommand(name string, args ...string) *exec.Cmd {
-	if name == "make" {
-		if kubeconfig := os.Getenv("KUBECONFIG"); kubeconfig != "" {
-			// Command-line make variables override MAKEFLAGS, so this also
-			// prevents a relative KUBECONFIG from the outer make leaking into
-			// nested make invocations.
-			args = append(args, "KUBECONFIG="+kubeconfig)
+func e2eStripMakeVariable(makeflags, name string) string {
+	prefix := name + "="
+	fields := strings.Fields(makeflags)
+	out := fields[:0]
+	for _, field := range fields {
+		if strings.HasPrefix(field, prefix) {
+			continue
 		}
+		out = append(out, field)
 	}
+	return strings.Join(out, " ")
+}
+
+func e2eCommand(name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(e2eCommandContext(), name, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	e2eSetPdeathsig(cmd.SysProcAttr)
+	e2eConfigureProcess(cmd)
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil
@@ -151,6 +155,7 @@ func e2eCommand(name string, args ...string) *exec.Cmd {
 func acquireGinkgoHubLock(c client.WithWatch) (types.UID, string, func()) {
 	GinkgoHelper()
 	e2eLockLost.Store(false)
+	e2eLeaseExpired.Store(false)
 	e2eLastRenew.Store(time.Now().UnixNano())
 	e2eResetCommandContext()
 	runID := "ginkgo-" + utilrand.String(5)
@@ -283,6 +288,22 @@ var _ = BeforeSuite(func() {
 		ExpectWithOffset(1, os.Setenv("KUBECONFIG", e2eAbsoluteKubeconfig(f.Value.String()))).To(Succeed())
 	} else if value := os.Getenv("KUBECONFIG"); value != "" {
 		ExpectWithOffset(1, os.Setenv("KUBECONFIG", e2eAbsoluteKubeconfig(value))).To(Succeed())
+	}
+	// Helm must use the same current context as the Go client. A different
+	// Helm endpoint or context would mutate a hub that does not hold our lock.
+	for _, name := range []string{
+		"HELM_KUBECONTEXT", "HELM_KUBEAPISERVER", "HELM_KUBETOKEN", "HELM_KUBECAFILE",
+		"HELM_KUBEINSECURE", "HELM_KUBETLS_SERVER_NAME", "HELM_KUBEASUSER", "HELM_KUBEASGROUPS",
+	} {
+		ExpectWithOffset(1, os.Unsetenv(name)).To(Succeed())
+	}
+	// A command-line KUBECONFIG from the outer make is propagated through
+	// MAKEFLAGS and would override the absolute path in nested make calls.
+	// Remove it so the environment value wins.
+	for _, name := range []string{"MAKEFLAGS", "GNUMAKEFLAGS"} {
+		if value := os.Getenv(name); value != "" {
+			ExpectWithOffset(1, os.Setenv(name, e2eStripMakeVariable(value, "KUBECONFIG"))).To(Succeed())
+		}
 	}
 
 	// Initialize scheme with all required types

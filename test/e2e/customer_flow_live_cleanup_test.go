@@ -29,6 +29,7 @@ var (
 	errE2ELockLost     = errors.New("E2E hub lock lost")
 	errE2ELeaseExpired = errors.New("E2E hub lease expired")
 	e2eLockLost        atomic.Bool
+	e2eLeaseExpired    atomic.Bool
 	e2eLastRenew       atomic.Int64
 	e2eCmdCtx          context.Context
 	e2eCmdCancel       context.CancelFunc
@@ -54,10 +55,14 @@ func e2eWatchCommands(stop <-chan struct{}, ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if e2eLeaseExpired.Load() {
+				return
+			}
 			last := e2eLastRenew.Load()
 			if last == 0 || time.Since(time.Unix(0, last)) <= lceLockLease {
 				continue
 			}
+			e2eLeaseExpired.Store(true)
 			e2eLockLost.Store(true)
 			e2eCancelCommands()
 			return
@@ -95,6 +100,7 @@ const (
 	lceLockRenewKey        = "renewTime"
 	lceLockLease           = 30 * time.Second
 	lceLockHeartbeat       = 5 * time.Second
+	lceLockClockSkewMargin = 60 * time.Second
 )
 
 type lceOriginalState struct {
@@ -128,16 +134,27 @@ func lceReport(t *testing.T, fail bool) func(string, ...any) {
 	return func(format string, args ...any) { t.Logf(format, args...) }
 }
 
+func e2eWriteContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	writeCtx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(e2eCommandContext(), cancel)
+	return writeCtx, func() {
+		stop()
+		cancel()
+	}
+}
+
 // e2eGuardedClient blocks writes after the hub lock is lost. Reads continue so
 // diagnostics still work, but no fixture or feature-flag write can race a new
 // lock owner.
 func e2eGuardedClient(c client.WithWatch) client.WithWatch {
 	blocked := func() error {
-		if e2eLockLost.Load() {
+		if e2eLockLost.Load() || e2eLeaseExpired.Load() {
 			return errE2ELockLost
 		}
 		if last := e2eLastRenew.Load(); last != 0 &&
 			time.Since(time.Unix(0, last)) > lceLockLease {
+			e2eLeaseExpired.Store(true)
+			e2eCancelCommands()
 			return errE2ELeaseExpired
 		}
 		return nil
@@ -147,13 +164,17 @@ func e2eGuardedClient(c client.WithWatch) client.WithWatch {
 			if err := blocked(); err != nil {
 				return err
 			}
-			return c.Create(ctx, obj, opts...)
+			writeCtx, cancel := e2eWriteContext(ctx)
+			defer cancel()
+			return c.Create(writeCtx, obj, opts...)
 		},
 		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 			if err := blocked(); err != nil {
 				return err
 			}
-			return c.Delete(ctx, obj, opts...)
+			writeCtx, cancel := e2eWriteContext(ctx)
+			defer cancel()
+			return c.Delete(writeCtx, obj, opts...)
 		},
 		DeleteAllOf: func(
 			ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteAllOfOption,
@@ -161,13 +182,17 @@ func e2eGuardedClient(c client.WithWatch) client.WithWatch {
 			if err := blocked(); err != nil {
 				return err
 			}
-			return c.DeleteAllOf(ctx, obj, opts...)
+			writeCtx, cancel := e2eWriteContext(ctx)
+			defer cancel()
+			return c.DeleteAllOf(writeCtx, obj, opts...)
 		},
 		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 			if err := blocked(); err != nil {
 				return err
 			}
-			return c.Update(ctx, obj, opts...)
+			writeCtx, cancel := e2eWriteContext(ctx)
+			defer cancel()
+			return c.Update(writeCtx, obj, opts...)
 		},
 		Patch: func(
 			ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption,
@@ -175,7 +200,9 @@ func e2eGuardedClient(c client.WithWatch) client.WithWatch {
 			if err := blocked(); err != nil {
 				return err
 			}
-			return c.Patch(ctx, obj, patch, opts...)
+			writeCtx, cancel := e2eWriteContext(ctx)
+			defer cancel()
+			return c.Patch(writeCtx, obj, patch, opts...)
 		},
 		Apply: func(
 			ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption,
@@ -183,7 +210,9 @@ func e2eGuardedClient(c client.WithWatch) client.WithWatch {
 			if err := blocked(); err != nil {
 				return err
 			}
-			return c.Apply(ctx, obj, opts...)
+			writeCtx, cancel := e2eWriteContext(ctx)
+			defer cancel()
+			return c.Apply(writeCtx, obj, opts...)
 		},
 		SubResourceCreate: func(
 			ctx context.Context, c client.Client, sub string, obj, subObj client.Object,
@@ -192,7 +221,9 @@ func e2eGuardedClient(c client.WithWatch) client.WithWatch {
 			if err := blocked(); err != nil {
 				return err
 			}
-			return c.SubResource(sub).Create(ctx, obj, subObj, opts...)
+			writeCtx, cancel := e2eWriteContext(ctx)
+			defer cancel()
+			return c.SubResource(sub).Create(writeCtx, obj, subObj, opts...)
 		},
 		SubResourceUpdate: func(
 			ctx context.Context, c client.Client, sub string, obj client.Object,
@@ -201,7 +232,9 @@ func e2eGuardedClient(c client.WithWatch) client.WithWatch {
 			if err := blocked(); err != nil {
 				return err
 			}
-			return c.SubResource(sub).Update(ctx, obj, opts...)
+			writeCtx, cancel := e2eWriteContext(ctx)
+			defer cancel()
+			return c.SubResource(sub).Update(writeCtx, obj, opts...)
 		},
 		SubResourcePatch: func(
 			ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch,
@@ -210,7 +243,9 @@ func e2eGuardedClient(c client.WithWatch) client.WithWatch {
 			if err := blocked(); err != nil {
 				return err
 			}
-			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+			writeCtx, cancel := e2eWriteContext(ctx)
+			defer cancel()
+			return c.SubResource(sub).Patch(writeCtx, obj, patch, opts...)
 		},
 	})
 }
@@ -222,6 +257,7 @@ func e2eGuardedClient(c client.WithWatch) client.WithWatch {
 func lceAcquireLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, string, func()) {
 	t.Helper()
 	e2eLockLost.Store(false)
+	e2eLeaseExpired.Store(false)
 	e2eLastRenew.Store(time.Now().UnixNano())
 	e2eResetCommandContext()
 	ctx := context.Background()
@@ -269,6 +305,7 @@ func lceAcquireLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, st
 func lceTakeOverLock(t *testing.T, cfg lceConfig, c client.Client) (types.UID, string, string, func()) {
 	t.Helper()
 	e2eLockLost.Store(false)
+	e2eLeaseExpired.Store(false)
 	e2eLastRenew.Store(time.Now().UnixNano())
 	e2eResetCommandContext()
 	ctx := context.Background()
@@ -344,7 +381,7 @@ func lceLockIsStale(lock *corev1.ConfigMap) bool {
 		if err != nil {
 			continue
 		}
-		return time.Since(stamp) >= lceLockLease
+		return time.Since(stamp) >= lceLockLease+lceLockClockSkewMargin
 	}
 	return true
 }
@@ -367,7 +404,13 @@ func lceStartLockHeartbeat(c client.Client, uid types.UID, owner string) func() 
 				return
 			case <-ticker.C:
 				attempt := time.Now()
+				if e2eLeaseExpired.Load() {
+					e2eCancelCommands()
+					time.Sleep(time.Second)
+					panic("E2E hub lease expired")
+				}
 				if time.Since(lastOK) > lceLockLease {
+					e2eLeaseExpired.Store(true)
 					e2eLockLost.Store(true)
 					e2eCancelCommands()
 					time.Sleep(time.Second)
@@ -381,6 +424,7 @@ func lceStartLockHeartbeat(c client.Client, uid types.UID, owner string) func() 
 				if apierrors.IsNotFound(err) {
 					cancel()
 					e2eLockLost.Store(true)
+					e2eLeaseExpired.Store(true)
 					e2eCancelCommands()
 					time.Sleep(time.Second)
 					panic("E2E hub lock was deleted")
@@ -389,6 +433,7 @@ func lceStartLockHeartbeat(c client.Client, uid types.UID, owner string) func() 
 					if lock.UID != uid || lock.Data[lceLockOwnerKey] != owner {
 						cancel()
 						e2eLockLost.Store(true)
+						e2eLeaseExpired.Store(true)
 						e2eCancelCommands()
 						time.Sleep(time.Second)
 						panic("E2E hub lock ownership was lost")
@@ -495,6 +540,7 @@ func lceStripAndDelete(
 ) {
 	t.Helper()
 	uid := obj.GetUID()
+	resourceVersion := obj.GetResourceVersion()
 	if len(obj.GetFinalizers()) > 0 {
 		patched := obj.DeepCopyObject().(client.Object)
 		patched.SetFinalizers(nil)
@@ -505,10 +551,13 @@ func lceStripAndDelete(
 			}
 			return
 		}
+		resourceVersion = patched.GetResourceVersion()
 	}
 	var deleteOpts []client.DeleteOption
 	if uid != "" {
-		deleteOpts = append(deleteOpts, client.Preconditions{UID: &uid})
+		deleteOpts = append(deleteOpts, client.Preconditions{
+			UID: &uid, ResourceVersion: &resourceVersion,
+		})
 	}
 	if err := c.Delete(ctx, obj, deleteOpts...); err != nil && !apierrors.IsNotFound(err) {
 		report("delete %T %s: %v", obj, obj.GetName(), err)

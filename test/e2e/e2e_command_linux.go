@@ -2,10 +2,22 @@
 
 package e2e
 
-import "syscall"
+import (
+	"os/exec"
+	"syscall"
+)
 
-// e2eSetPdeathsig makes the kernel kill the subprocess if the test process
-// dies, including on a Go test timeout.
-func e2eSetPdeathsig(attr *syscall.SysProcAttr) {
-	attr.Pdeathsig = syscall.SIGKILL
+// e2eConfigureProcess runs the command in its own process group behind a
+// shell that forwards SIGTERM to the whole group. Pdeathsig sends SIGTERM to
+// the shell when the test process dies, so make and its kubectl/helm children
+// are killed even on a Go test timeout.
+func e2eConfigureProcess(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGTERM}
+	script := `trap 'kill -KILL -$$' TERM INT; "$@" & child=$!; wait $child`
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		shell = "/bin/sh"
+	}
+	cmd.Path = shell
+	cmd.Args = append([]string{"sh", "-c", script, "sh"}, cmd.Args...)
 }

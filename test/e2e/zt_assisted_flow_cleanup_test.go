@@ -87,6 +87,7 @@ func stripAndDeleteZTAssistedFlowObject(
 ) {
 	GinkgoHelper()
 	uid := obj.GetUID()
+	resourceVersion := obj.GetResourceVersion()
 	if len(obj.GetFinalizers()) > 0 {
 		patched := obj.DeepCopyObject().(client.Object)
 		patched.SetFinalizers(nil)
@@ -97,10 +98,13 @@ func stripAndDeleteZTAssistedFlowObject(
 			}
 			return
 		}
+		resourceVersion = patched.GetResourceVersion()
 	}
 	var deleteOpts []client.DeleteOption
 	if uid != "" {
-		deleteOpts = append(deleteOpts, client.Preconditions{UID: &uid})
+		deleteOpts = append(deleteOpts, client.Preconditions{
+			UID: &uid, ResourceVersion: &resourceVersion,
+		})
 	}
 	if err := c.Delete(ctx, obj, deleteOpts...); err != nil && !apierrors.IsNotFound(err) {
 		report("delete %T %s: %v", obj, obj.GetName(), err)
