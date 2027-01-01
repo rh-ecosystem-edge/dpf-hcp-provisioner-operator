@@ -27,6 +27,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode"
 
 	bmov1alpha1 "github.com/metal3-io/baremetal-operator/apis/metal3.io/v1alpha1"
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
@@ -46,6 +47,8 @@ import (
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
 
@@ -111,6 +114,40 @@ func imageDigest(image string) string {
 	return ""
 }
 
+// e2ePinKubeconfig writes a self-contained kubeconfig for the current context.
+// Subprocesses use it so a later `oc config use-context` on the shared file
+// cannot redirect Helm or kubectl to a different, unlocked hub.
+func e2ePinKubeconfig() string {
+	GinkgoHelper()
+	rules := clientcmd.NewDefaultClientConfigLoadingRules()
+	if f := flag.Lookup(config.KubeconfigFlagName); f != nil && f.Value.String() != "" {
+		rules.ExplicitPath = f.Value.String()
+	}
+	raw, err := rules.Load()
+	Expect(err).NotTo(HaveOccurred(), "load kubeconfig for pinning")
+	contextName := raw.CurrentContext
+	Expect(contextName).NotTo(BeEmpty(), "kubeconfig has no current context")
+	kubeContext := raw.Contexts[contextName]
+	Expect(kubeContext).NotTo(BeNil(), "kubeconfig context %s is missing", contextName)
+
+	pinned := clientcmdapi.NewConfig()
+	pinned.CurrentContext = contextName
+	pinned.Contexts[contextName] = kubeContext
+	if cluster := raw.Clusters[kubeContext.Cluster]; cluster != nil {
+		pinned.Clusters[kubeContext.Cluster] = cluster
+	}
+	if authInfo := raw.AuthInfos[kubeContext.AuthInfo]; authInfo != nil {
+		pinned.AuthInfos[kubeContext.AuthInfo] = authInfo
+	}
+	file, err := os.CreateTemp("", "e2e-kubeconfig-*.yaml")
+	Expect(err).NotTo(HaveOccurred(), "create pinned kubeconfig")
+	path := file.Name()
+	Expect(file.Close()).To(Succeed())
+	Expect(clientcmd.WriteToFile(*pinned, path)).To(Succeed(), "write pinned kubeconfig")
+	DeferCleanup(func() { _ = os.Remove(path) })
+	return path
+}
+
 func e2eAbsoluteKubeconfig(value string) string {
 	parts := filepath.SplitList(value)
 	for i, part := range parts {
@@ -127,12 +164,44 @@ func e2eAbsoluteKubeconfig(value string) string {
 // e2eCommand runs a subprocess in its own process group and kills the whole
 // group when the hub lock is lost, so make/kubectl/helm cannot keep mutating
 // the cluster after the test process stops.
+func e2eSplitMakeFlags(value string) []string {
+	var fields []string
+	var current strings.Builder
+	escaped := false
+	for _, r := range value {
+		if escaped {
+			current.WriteRune('\\')
+			current.WriteRune(r)
+			escaped = false
+			continue
+		}
+		if r == '\\' {
+			escaped = true
+			continue
+		}
+		if unicode.IsSpace(r) {
+			if current.Len() > 0 {
+				fields = append(fields, current.String())
+				current.Reset()
+			}
+			continue
+		}
+		current.WriteRune(r)
+	}
+	if escaped {
+		current.WriteRune('\\')
+	}
+	if current.Len() > 0 {
+		fields = append(fields, current.String())
+	}
+	return fields
+}
+
 func e2eStripMakeVariable(makeflags, name string) string {
-	prefix := name + "="
-	fields := strings.Fields(makeflags)
+	fields := e2eSplitMakeFlags(makeflags)
 	out := fields[:0]
 	for _, field := range fields {
-		if strings.HasPrefix(field, prefix) {
+		if strings.Contains(field, name+"=") || strings.Contains(field, name+":") {
 			continue
 		}
 		out = append(out, field)
@@ -289,6 +358,8 @@ var _ = BeforeSuite(func() {
 	} else if value := os.Getenv("KUBECONFIG"); value != "" {
 		ExpectWithOffset(1, os.Setenv("KUBECONFIG", e2eAbsoluteKubeconfig(value))).To(Succeed())
 	}
+	pinnedKubeconfig := e2ePinKubeconfig()
+	ExpectWithOffset(1, os.Setenv("KUBECONFIG", pinnedKubeconfig)).To(Succeed())
 	// Helm must use the same current context as the Go client. A different
 	// Helm endpoint or context would mutate a hub that does not hold our lock.
 	for _, name := range []string{

@@ -440,6 +440,14 @@ func lceStartLockHeartbeat(c client.Client, uid types.UID, owner string) func() 
 					}
 					lock.Data[lceLockRenewKey] = time.Now().UTC().Format(time.RFC3339)
 					if err := c.Update(ctx, lock); err == nil {
+						if e2eLeaseExpired.Load() || time.Since(attempt) > lceLockLease {
+							e2eLeaseExpired.Store(true)
+							e2eLockLost.Store(true)
+							e2eCancelCommands()
+							cancel()
+							time.Sleep(time.Second)
+							panic("E2E hub lease expired during renewal")
+						}
 						lastOK = attempt
 						e2eLastRenew.Store(attempt.UnixNano())
 					}

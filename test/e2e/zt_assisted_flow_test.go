@@ -1285,7 +1285,12 @@ func (f *ztAssistedFlowFixture) createConflictingMapping(
 	Eventually(func(g Gomega) {
 		existing, err := f.getMapping(name)
 		if err == nil {
-			g.Expect(client.IgnoreNotFound(f.client.Delete(ctx, existing))).To(Succeed())
+			g.Expect(ztAssistedFlowMappingDeviceName(existing)).To(Equal(name),
+				"refusing to delete mapping %s owned by a different device", name)
+			uid := existing.GetUID()
+			rv := existing.GetResourceVersion()
+			g.Expect(client.IgnoreNotFound(f.client.Delete(ctx, existing,
+				client.Preconditions{UID: &uid, ResourceVersion: &rv}))).To(Succeed())
 		} else {
 			g.Expect(apierrors.IsNotFound(err)).To(BeTrue(),
 				"get mapping %s: %v", name, err)
